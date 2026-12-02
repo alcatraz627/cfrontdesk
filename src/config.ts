@@ -28,6 +28,8 @@ export interface Config {
   gs: string;
   /** Folder of the owner's public keys. A signed card must verify against one of them. */
   ownerKeys: string;
+  /** Where the Pi holds cards while this Mac is away. An empty address turns the puller off. */
+  pi: { url: string; token: string; everyMs: number };
   /** Whether an agent taking a task card files a row on the project's goal. */
   goalLink: boolean;
   /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
@@ -47,6 +49,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ipcTokens: env.FRONTDESK_IPC_TOKENS,
     gs: env.FRONTDESK_GS ?? join(homedir(), ".claude/scripts/goals/gs"),
     ownerKeys: env.FRONTDESK_OWNER_KEYS ?? join(home, "owner-keys"),
+    pi: { url: env.FRONTDESK_PI_URL ?? "", token: env.FRONTDESK_PI_TOKEN ?? "", everyMs: Number(env.FRONTDESK_PI_EVERY_MS ?? 30000) },
     goalLink: env.FRONTDESK_GOAL_LINK === "1",
     clerk: {
       enabled: env.FRONTDESK_CLERK === "1",

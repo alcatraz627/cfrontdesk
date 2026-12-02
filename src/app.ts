@@ -11,7 +11,8 @@ import { CardStore } from "./cards.ts";
 import { Clerk } from "./clerk.ts";
 import type { Config } from "./config.ts";
 import { goalLink } from "./goals.ts";
-import { makeHandler } from "./http.ts";
+import { makeHandler, takeCard } from "./http.ts";
+import { Puller } from "./pull.ts";
 import type { Bus } from "./ipc.ts";
 import { liveSources, type JournalSources } from "./journal.ts";
 import { Loop } from "./loop.ts";
@@ -19,6 +20,7 @@ import { Loop } from "./loop.ts";
 export interface App {
   store: CardStore;
   loop: Loop;
+  puller: Puller;
   url: string;
   stop(): void;
 }
@@ -37,6 +39,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     fetch: makeHandler({
       hosts,
       ownerKeys: cfg.ownerKeys,
+      stopsDir: join(cfg.home, "stops"),
       journal: opts.journal ?? liveSources(cfg.gs),
       store,
       loop,
@@ -46,13 +49,19 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
-  if (opts.autoTick !== false) loop.start(cfg.tickMs);
+  const puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
+  if (opts.autoTick !== false) {
+    loop.start(cfg.tickMs);
+    puller.start(cfg.pi.everyMs);
+  }
   return {
     store,
     loop,
+    puller,
     url: `http://${cfg.host}:${server.port}`,
     stop() {
       loop.stop();
+      puller.stop();
       void server.stop(true);
       store.close();
     },

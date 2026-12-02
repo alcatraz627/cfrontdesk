@@ -6,7 +6,7 @@
  * the browser asking first, so a stray page cannot post cards on the owner's behalf.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb } from "./cards.ts";
 import type { Bus, Peer } from "./ipc.ts";
@@ -30,13 +30,15 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /** Folder where a stop for a session is left for that session's tool-call hook to find. */
+  stopsDir: string;
   /** Folder of the owner's public keys, one `<key name>.pem` each. */
   ownerKeys: string;
   /** Where a project's journal reads its commits and goal rows. */
   journal: JournalSources;
 }
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(
     public readonly status: number,
     public readonly code: string,
@@ -170,6 +172,24 @@ function projects(cards: Card[], peers: Peer[]): ProjectView[] {
   });
 }
 
+/**
+ * Take one card in, whoever brought it: the dashboard, the phone, or the puller that
+ * collects what the Pi held. A signed card is checked here; a card seen before is handed back.
+ */
+export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, raw: unknown): Promise<{ card: Card; created: boolean }> {
+  const incoming = parseCard(raw);
+  if (incoming.sig) {
+    const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
+    const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
+    if (!checked.ok) throw new HttpError(422, "bad_signature", checked.why);
+    // Only a new card can be too old to take.
+    if (!d.store.find(incoming.id) && fields.expires <= Math.floor(Date.now() / 1000)) throw new HttpError(409, "expired", "this signed card has passed its expiry time");
+  }
+  const { card, created } = d.store.add(incoming);
+  if (created) await d.loop.tick();
+  return { card: d.store.get(card.id), created };
+}
+
 async function body(req: Request): Promise<unknown> {
   try {
     return await req.json();
@@ -233,17 +253,27 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/cards" && write) {
-      const incoming = parseCard(await body(req));
-      if (incoming.sig) {
-        const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
-        const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
-        if (!checked.ok) throw new HttpError(422, "bad_signature", checked.why);
-        // A card seen before is handed back as it is; only a new one can be too old to take.
-        if (!d.store.find(incoming.id) && fields.expires <= Math.floor(Date.now() / 1000)) throw new HttpError(409, "expired", "this signed card has passed its expiry time");
-      }
-      const { card, created } = d.store.add(incoming);
-      if (created) await d.loop.tick();
-      return json({ card: d.store.get(card.id), created });
+      return json(await takeCard(d, await body(req)));
+    }
+
+    if (path === "/api/stops" && write) {
+      const b = (await body(req)) as Record<string, unknown>;
+      const text = typeof b?.text === "string" && b.text.trim() ? b.text.trim().slice(0, 500) : "Stop what you are doing and wait for me.";
+      const peer = (await d.bus.peers()).find((p) => p.alias === b?.session && p.live);
+      if (!peer) throw new HttpError(404, "not_found", "no live session by that name");
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(peer.sessionId)) throw new HttpError(400, "bad_session", "that session cannot be stopped from here");
+      mkdirSync(d.stopsDir, { recursive: true });
+      const until = Math.floor(Date.now() / 1000) + 3600;
+      writeFileSync(join(d.stopsDir, `${peer.sessionId}.json`), JSON.stringify({ session: peer.alias, text, until }));
+      return json({ stopped: peer.alias, until });
+    }
+
+    if (seg[1] === "stops" && seg[2] && seg[3] === "clear" && write) {
+      const peer = (await d.bus.peers()).find((p) => p.alias === seg[2]);
+      const file = peer && /^[A-Za-z0-9_-]{1,128}$/.test(peer.sessionId) ? join(d.stopsDir, `${peer.sessionId}.json`) : null;
+      const had = !!file && existsSync(file);
+      if (had) unlinkSync(file as string);
+      return json({ cleared: had });
     }
 
     if (path === "/api/cards" && req.method === "GET") {
