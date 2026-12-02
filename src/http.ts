@@ -107,6 +107,20 @@ interface ProjectView {
   held: number;
 }
 
+/**
+ * One entry per session. A session can answer to several names; the one a person
+ * chose is kept over the default name ending in a run of hex digits.
+ */
+export function oneNameEach(peers: Peer[]): Peer[] {
+  const best = new Map<string, Peer>();
+  const chosen = (p: Peer): boolean => !/-[0-9a-f]{8}$/.test(p.alias);
+  for (const p of peers) {
+    const have = best.get(p.sessionId);
+    if (!have || (chosen(p) && !chosen(have))) best.set(p.sessionId, p);
+  }
+  return [...best.values()];
+}
+
 function projects(cards: Card[], peers: Peer[]): ProjectView[] {
   const paths = new Set<string>();
   for (const c of cards) if (c.project) paths.add(c.project);
@@ -267,7 +281,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/projects" && req.method === "GET") {
-      const peers = await d.bus.peers().catch(() => [] as Peer[]);
+      const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
       return json({ projects: projects(d.store.list(), peers), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
     }
 

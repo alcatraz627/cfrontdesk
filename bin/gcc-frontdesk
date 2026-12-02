@@ -1,0 +1,9 @@
+#!/bin/bash
+# Starts frontdesk, the service that takes the owner's cards and hands them to
+# Claude Code sessions. It has its own name so macOS Login Items shows
+# "gcc-frontdesk" and not a bare interpreter.
+#
+# The port comes from the gcc port ledger (ports.sh claim frontdesk --tier 2).
+here="$(cd "$(dirname "$0")/.." && pwd)"
+export FRONTDESK_PORT="${FRONTDESK_PORT:-5127}"
+exec /opt/homebrew/bin/bun run "$here/src/main.ts"

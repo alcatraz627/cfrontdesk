@@ -156,11 +156,11 @@
 
   // Each place keeps one colour and two letters, so it can be recognised at a glance anywhere.
   // Blues through magentas only: green, amber and red are kept for "fine", "careful" and "broken".
-  const HUES = [205, 225, 250, 275, 300, 325];
+  const HUES = [220, 245, 270, 295, 320];
   function hueOf(path) { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return HUES[n % HUES.length]; }
   function tile(path, cls) {
     if (!path) return h('span', { class: 'fd-tile fd-tile-none ' + (cls || ''), 'aria-hidden': 'true' }, icon('inbox'));
-    const name = baseName(path);
+    const name = baseName(path).replace(/^[^A-Za-z0-9]+/, '') || baseName(path);
     const parts = name.split(/[-_. ]+/).filter(Boolean);
     const letters = (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
     return h('span', { class: 'fd-tile ' + (cls || ''), style: '--h:' + hueOf(path), 'aria-hidden': 'true' }, letters);

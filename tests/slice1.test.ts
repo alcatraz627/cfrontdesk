@@ -416,6 +416,13 @@ describe("guards", () => {
 });
 
 describe("projects", () => {
+  test("a session with two names is listed once, under the name someone chose", async () => {
+    await rig.peer.register("alpha-0a1b2c3d", { sessionId: "sid-one", cwd: A, pid: process.pid });
+    await rig.peer.register("fix-auth", { sessionId: "sid-one", cwd: A, pid: process.pid });
+    const r = (await rig.get("/api/projects")).json;
+    expect(r.projects[0].live.map((s: any) => s.alias)).toEqual(["fix-auth"]);
+  });
+
   test("lists folders with live sessions and open cards", async () => {
     await rig.session("worker", `${A}/pkg`);
     await rig.post("/api/cards", { id: "a", verb: "task", text: "x", project: A });

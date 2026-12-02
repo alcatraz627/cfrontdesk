@@ -208,7 +208,8 @@ export class Loop {
     for (const m of mail) {
       if (m.kind !== "response") {
         // The broker's own notices are housekeeping, not a question from an agent.
-        if (m.from !== "ipc") this.store.addInbound({ msgId: m.id, from: m.from, kind: m.kind, body: m.body, ts: m.ts });
+        // Only something that asks for an answer is listed; a plain FYI stays in the mailbox.
+        if (m.from !== "ipc" && m.kind !== "inform") this.store.addInbound({ msgId: m.id, from: m.from, kind: m.kind, body: m.body, ts: m.ts });
         continue;
       }
       const cardId = m.corrId ? this.store.cardOfMessage(m.corrId) : null;
