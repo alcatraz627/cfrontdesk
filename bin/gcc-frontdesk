@@ -8,6 +8,14 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 export FRONTDESK_PORT="${FRONTDESK_PORT:-5127}"
 # A task card an agent takes is filed on the project's goal. Set to 0 to stop that.
 export FRONTDESK_GOAL_LINK="${FRONTDESK_GOAL_LINK:-1}"
+# Cards the Pi held while this Mac was away are collected when the csync mesh token is
+# present. The token is read from its own file at start and is never written here.
+mesh_token="$HOME/.config/csync/mesh.token"
+if [ -z "${FRONTDESK_PI_URL+x}" ] && [ -r "$mesh_token" ]; then
+  export FRONTDESK_PI_URL="http://100.65.188.9:8790"
+  FRONTDESK_PI_TOKEN="$(tr -d '\n' < "$mesh_token")"
+  export FRONTDESK_PI_TOKEN
+fi
 # The clerk (a small-model call that suggests a place for unsorted cards) stays off
 # until the owner sets FRONTDESK_CLERK=1 here.
 exec /opt/homebrew/bin/bun run "$here/src/main.ts"

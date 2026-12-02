@@ -30,6 +30,8 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /** Whether the puller for the Pi's held cards is on, and why its last round failed if it did. */
+  pi?: () => { on: boolean; error: string | null };
   /** Folder where a stop for a session is left for that session's tool-call hook to find. */
   stopsDir: string;
   /** Folder of the owner's public keys, one `<key name>.pem` each. */
@@ -258,7 +260,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/health" && req.method === "GET") {
-      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, version: VERSION });
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, version: VERSION });
     }
 
     if (path === "/api/cards" && write) {

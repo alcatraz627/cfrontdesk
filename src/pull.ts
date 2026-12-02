@@ -43,7 +43,7 @@ export class Puller {
   }
 
   private call(path: string, init: RequestInit = {}): Promise<Response> {
-    return fetch(this.cfg.url.replace(/\/+$/, "") + path, { ...init, headers: { "X-Csync-Token": this.cfg.token, "content-type": "application/json" }, signal: AbortSignal.timeout(8000) });
+    return fetch(this.cfg.url.replace(/\/+$/, "") + path, { ...init, headers: { "X-Csync-Token": this.cfg.token, "content-type": "application/json" }, signal: AbortSignal.timeout(20000) });
   }
 
   /** One round: fetch what is held, take each card in order, then tell the Pi which to forget. Never throws. */

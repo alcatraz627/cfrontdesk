@@ -31,6 +31,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   const loop = new Loop(store, bus, undefined, { clerk, goals: cfg.goalLink ? goalLink(cfg.gs) : undefined });
   const web = join(import.meta.dir, "..", "web");
   const hosts = new Set<string>();
+  let puller: Puller | undefined;
   const server = Bun.serve({
     hostname: cfg.host,
     port: cfg.port,
@@ -39,6 +40,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     fetch: makeHandler({
       hosts,
       ownerKeys: cfg.ownerKeys,
+      pi: () => ({ on: !!cfg.pi.url, error: puller?.lastError ?? null }),
       stopsDir: join(cfg.home, "stops"),
       journal: opts.journal ?? liveSources(cfg.gs),
       store,
@@ -49,7 +51,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
-  const puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
+  puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
   if (opts.autoTick !== false) {
     loop.start(cfg.tickMs);
     puller.start(cfg.pi.everyMs);
