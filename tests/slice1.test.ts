@@ -448,6 +448,43 @@ describe("guards the review asked for", () => {
     expect((await rig.get("/api/search?q=3999")).json.cards.map((c: any) => c.id)).toEqual(["sr1"]);
   });
 
+  test("an agent can mark a card as waiting on the owner, and the owner acting clears it", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "g1", verb: "task", text: "ship the uploader", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "NEEDS YOU: pick the bucket region, eu or us\n\nEverything else is done.", terminal: false });
+    await rig.app.loop.tick();
+    const card = (await rig.get("/api/cards/g1")).json.card;
+    expect(card.needsOwner).toMatchObject({ why: "pick the bucket region, eu or us", by: "worker" });
+    expect((await rig.get("/api/waiting")).json.gates.map((c: any) => c.id)).toEqual(["g1"]);
+    await rig.post("/api/cards/g1/followup", { text: "eu" });
+    expect((await rig.get("/api/cards/g1")).json.card.needsOwner).toBeNull();
+    expect((await rig.get("/api/waiting")).json.gates).toEqual([]);
+  });
+
+  test("the mark can be set and lifted by route, by number, and closing a card drops it", async () => {
+    await rig.session("worker", A);
+    const ref = (await rig.post("/api/cards", { id: "g2", verb: "ask", text: "which one?", session: "worker" })).json.card.ref;
+    expect((await rig.post(`/api/cards/FD-${ref}/gate`, { why: "need the staging password", by: "worker" })).json.card.needsOwner.why).toBe("need the staging password");
+    expect((await rig.post("/api/cards/g2/ungate", {})).json.card.needsOwner).toBeNull();
+    await rig.post("/api/cards/g2/gate", { why: "again", by: "worker" });
+    await rig.post("/api/cards/g2/close", {});
+    expect((await rig.get("/api/cards/g2")).json.card.needsOwner).toBeNull();
+    expect((await rig.get("/api/waiting")).json.gates).toEqual([]);
+    expect((await rig.post("/api/cards/g2/gate", { why: "too late", by: "worker" })).status).toBe(409);
+    expect((await rig.post("/api/cards/g2/gate", { why: "", by: "worker" })).status).toBe(400);
+    expect((await rig.post("/api/cards/nope/gate", { why: "x", by: "y" })).status).toBe(404);
+  });
+
+  test("only a first line that starts with the words marks a card", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "g3", verb: "ask", text: "status?", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "All good.\nNEEDS YOU: nothing really, this is just a line in the middle", terminal: true });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/g3")).json.card.needsOwner).toBeNull();
+  });
+
   test("folders that share a name each get their own place name", async () => {
     for (const [i, p] of ["/a/alpha", "/b/alpha", "/c/alpha-2"].entries()) await rig.post("/api/cards", { id: `sl${i}`, verb: "note", text: "x", project: p });
     const places = (await rig.get("/api/projects")).json.projects as { slug: string; path: string }[];

@@ -213,6 +213,7 @@ export class Loop {
     const card = this.store.get(cardId);
     if (card.state === "closed") throw new CardError("bad_move", `card ${cardId} is already closed`);
     if (card.state !== "answered" && card.state !== "draft") await this.recall(cardId);
+    if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     return this.store.move(cardId, "closed");
   }
 
@@ -232,6 +233,8 @@ export class Loop {
     const to = lastAgent && peers.some((p) => p.alias === lastAgent && p.live) ? lastAgent : card.routedTo;
     const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`, conversationId: card.conversationId, card: stamp({ ...card, sig: null }) });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
+    // The owner has acted, so the card no longer waits on them.
+    if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     if (card.state === "routed") return this.store.get(cardId);
     return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });
   }
@@ -254,6 +257,15 @@ export class Loop {
       const fresh = this.store.addEntry({ cardId, msgId: m.id, kind: fromBroker ? "notice" : m.terminal ? "reply" : "progress", from: m.from, body, ts: m.ts });
       if (!fresh || fromBroker) continue;
       const card = this.store.get(cardId);
+      // An agent that cannot go on without the owner starts its message with "NEEDS YOU:" and the reason.
+      const stuck = /^\s*needs you:\s*(\S.*)$/im.exec(m.body.split("\n", 1)[0] ?? "");
+      if (stuck && !m.declined) {
+        try {
+          this.store.setNeedsOwner(cardId, { why: (stuck[1] as string).trim().slice(0, 300), by: m.from });
+        } catch (e) {
+          this.lastError = `card ${cardId}: ${message(e)}`;
+        }
+      }
       // Files the agent named are taken in now, while they are still where the agent left them.
       try {
         this.helpers.files?.collect(m.id, m.body, card.project ?? peers.find((p) => p.alias === m.from)?.cwd ?? null);

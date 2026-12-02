@@ -477,6 +477,24 @@ def main(url, browser):
         shot(page, f"thread-rich-{scheme}-390", full=False)
         ctx.close()
 
+    # A card an agent has marked as waiting on the owner.
+    gated = {**FLIGHT[2], "needsOwner": dict(why="pick the bucket region, eu or us", by="ledger-2a", since=NOW - 4000)}
+    GATED = {**FULL, "cards": dict(cards=[gated if c["id"] == "f3" else c for c in FULL["cards"]["cards"]])}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, data=GATED, scheme=scheme)
+        first = page.locator("#fd-view .fd-group").first.locator(".fd-row").first
+        row(f"a card an agent marked comes first under Needs you, with who and why ({scheme})", first.get_attribute("data-sel") == "card:f3" and "ledger-2a needs you: pick the bucket region, eu or us" in first.inner_text() and "Waiting on you" in first.inner_text(), first.inner_text())
+        first.click()
+        det = page.locator("#fd-detail")
+        row(f"the opened card says what is needed and how to clear it ({scheme})", "ledger-2a cannot go on without you: pick the bucket region, eu or us" in det.inner_text() and det.locator("textarea[data-draft='detail']").count() == 1)
+        row(f"text contrast holds on a marked card ({scheme})", not (bad := page.evaluate(CONTRAST)), bad)
+        shot(page, f"gated-{scheme}-1440", full=False)
+        if scheme == "dark":
+            det.get_by_role("button", name="Not needed").click()
+            row("Not needed lifts the mark without a reply", len(posts_to(mode, "cards/f3/ungate")) == 1, mode["posts"][-1:])
+        row(f"no script errors with a marked card ({scheme})", not errors, errors)
+        ctx.close()
+
     ctx, page, mode, errors = open_page(browser, url, view="journal", fail_journal=True)
     row("a journal that cannot be read says so", "could not be read" in page.locator(".fd-journal[data-journal='alpha']").inner_text() and not errors, errors)
     shot(page, "journal-failed-read-dark-1440", full=False)

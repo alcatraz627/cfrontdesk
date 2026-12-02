@@ -39,6 +39,7 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Built and tested | Files both ways. You attach by button, paste or drop. A file an agent names in a reply is copied in and shown under that reply, but only when it sits inside the card's project folder |
 | Built and tested | Search over card text and agent replies |
 | Built and tested | A read-only view of the broker for a phone, at `/api/ipc/*`. Each request must be signed with an owner key |
+| Built and tested | A mark for "this card waits on the owner". An agent sets it by starting a reply with `NEEDS YOU:` and the reason, or with `POST /api/cards/:id/gate` and `{ why, by }`. Marked cards come first under Needs you. A follow-up, a close, or `POST /api/cards/:id/ungate` clears it. Each card carries `needsOwner`, and `GET /api/waiting` lists them as `gates` |
 | Built and tested | Signed cards. A card signed with ES256 is checked against the public keys in `owner-keys`; a bad signature, an expired card and a reused nonce are refused. `docs/signing-vector.json` is a test vector for whatever does the signing |
 | Built and tested | A puller that collects cards held on an always-on machine while this one was asleep. Off until `FRONTDESK_PI_URL` is set |
 | Built and tested | A task card an agent takes is filed as a row on the project's goal, when `FRONTDESK_GOAL_LINK=1` and a goal tool is installed |

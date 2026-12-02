@@ -65,6 +65,8 @@ export interface Card {
   attempts: number;
   /** The short number shown as FD-12: unique, never reused, easy to say and paste. */
   ref: number;
+  /** Set when an agent has said this card cannot move until the owner acts. */
+  needsOwner: { why: string; by: string; since: number } | null;
 }
 
 /** A file kept by frontdesk, named by the SHA-256 of its bytes. */
@@ -155,6 +157,9 @@ interface CardRow {
   sig: string | null;
   attempts: number;
   ref: number;
+  needs_why: string | null;
+  needs_by: string | null;
+  needs_since: number | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -175,6 +180,7 @@ function toCard(r: CardRow): Card {
     sig: r.sig ? (JSON.parse(r.sig) as Signature) : null,
     attempts: r.attempts,
     ref: r.ref,
+    needsOwner: r.needs_since ? { why: r.needs_why ?? "", by: r.needs_by ?? "", since: r.needs_since } : null,
   };
 }
 
@@ -220,6 +226,8 @@ export class CardStore {
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "ref")) this.db.exec("ALTER TABLE cards ADD COLUMN ref INTEGER");
+    // An agent can mark a card as waiting on the owner: why, who said so, and since when.
+    if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
     for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");
@@ -251,6 +259,14 @@ export class CardStore {
     const out: Record<string, { sha: string; name: string; type: string; size: number }[]> = {};
     for (const r of rows) (out[r.msg] ??= []).push({ sha: r.sha, name: r.name, type: r.type, size: r.size });
     return out;
+  }
+
+  /** Mark a card as waiting on the owner, or pass null to clear the mark. A closed card cannot be marked. */
+  setNeedsOwner(id: string, mark: { why: string; by: string } | null): Card {
+    const card = this.get(id);
+    if (mark && (card.state === "closed" || card.state === "expired" || card.state === "draft")) throw new CardError("bad_move", `card ${id} is ${card.state} and cannot wait on anyone`);
+    this.db.query("UPDATE cards SET needs_why = ?, needs_by = ?, needs_since = ?, updated = ? WHERE id = ?").run(mark?.why ?? null, mark?.by ?? null, mark ? this.now() : null, mark || card.needsOwner ? this.now() : card.updated, id);
+    return this.get(id);
   }
 
   /** The card with this short number, or null. */

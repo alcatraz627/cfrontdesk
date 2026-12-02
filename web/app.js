@@ -29,6 +29,7 @@
     sent: { word: 'Sent', icon: 'send', col: 'sent' },
     seen: { word: 'Seen', icon: 'eye', col: 'agent' },
     working: { word: 'Working', icon: 'work', col: 'agent' },
+    gated: { word: 'Waiting on you', icon: 'alert', col: 'you', tone: 'warn' },
     answered: { word: 'Answered', icon: 'reply', col: 'you' },
     asked: { word: 'Asks you', icon: 'ask', col: 'you' },
     done: { word: 'Done', icon: 'check', col: 'done' },
@@ -184,6 +185,8 @@
     return card.routedTo.startsWith('proj:') ? 'whoever is working in ' + baseName(card.routedTo.slice(5)) : card.routedTo;
   }
   function stageOf(card) {
+    // An agent's "I cannot go on without you" outranks wherever the card otherwise is.
+    if (card.needsOwner && card.state !== 'closed' && card.state !== 'expired') return 'gated';
     switch (card.state) {
       case 'draft': return 'draft';
       case 'captured': case 'routed': return 'sent';
@@ -246,7 +249,7 @@
       return true;
     });
   }
-  const needsYou = (it) => it.stage === 'answered' || it.stage === 'asked' || it.stage === 'unsorted';
+  const needsYou = (it) => it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked' || it.stage === 'unsorted';
   const byTime = (a, b) => b.ts - a.ts;
 
   // actions, each usable from a button or a key
@@ -525,6 +528,7 @@
     if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
     const out = [];
     if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
+    if (it.stage === 'gated') out.push(quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r'));
     if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
     if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
     const hint = hintFor(it);
@@ -553,6 +557,7 @@
         h('span', { class: 'fd-time' }, ago(it.ts))),
       h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
       it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
+      it.type === 'card' && it.stage === 'gated' && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why) : null,
       hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
@@ -565,7 +570,8 @@
   // the four views
 
   function listView(items) {
-    const you = items.filter(needsYou).sort((a, b) => Number(b.stage === 'asked') - Number(a.stage === 'asked') || byTime(a, b));
+    const rank = (it) => it.stage === 'gated' ? 2 : it.stage === 'asked' ? 1 : 0;
+    const you = items.filter(needsYou).sort((a, b) => rank(b) - rank(a) || byTime(a, b));
     const drafts = items.filter((it) => it.stage === 'draft').sort(byTime);
     const out = items.filter((it) => !needsYou(it) && it.stage !== 'draft' && it.stage !== 'done').sort(byTime);
     const finished = items.filter((it) => it.stage === 'done').sort(byTime);
@@ -691,7 +697,7 @@
         glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, name), line ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.faces || null, line.text) : null),
         h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, icon(c.icon), String(c.n)))));
       const badges = (f) => [
-        { n: count((it) => f(it) && (it.stage === 'answered' || it.stage === 'asked')), icon: 'reply', label: 'need you', tone: 'you' },
+        { n: count((it) => f(it) && (it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked')), icon: 'reply', label: 'need you', tone: 'you' },
         { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
         { n: count((it) => f(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
         { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
@@ -773,7 +779,10 @@
     const card = it.card;
     const s = STAGES[it.stage];
     const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), refChip(card), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
-      whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
+      it.stage === 'gated'
+        ? h('p', { class: 'fd-where is-warn', 'data-gate': '1' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.'),
+          button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {}))))
+        : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
     if (unsent) return [...head, editor(it)];
     const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');

@@ -319,6 +319,19 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       throw new HttpError(404, "not_found", `no broker view called ${what}`);
     }
 
+    // An agent marks a card as waiting on the owner, or the owner lifts the mark without replying.
+    if (seg[1] === "cards" && seg[2] && (seg[3] === "gate" || seg[3] === "ungate") && write) {
+      const short = /^FD-(\d{1,9})$/i.exec(seg[2]);
+      const card = short ? d.store.byRef(Number(short[1])) : d.store.find(seg[2]);
+      if (!card) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
+      if (seg[3] === "ungate") return json({ card: d.store.setNeedsOwner(card.id, null) });
+      const b = (await body(req)) as Record<string, unknown>;
+      const why = typeof b?.why === "string" ? b.why.trim().slice(0, 300) : "";
+      const by = typeof b?.by === "string" ? b.by.trim().slice(0, 128) : "";
+      if (!why || !by || !why.isWellFormed() || !by.isWellFormed()) throw new HttpError(400, "bad_gate", "say why the card needs the owner, and who is saying so");
+      return json({ card: d.store.setNeedsOwner(card.id, { why, by }) });
+    }
+
     if (path === "/api/search" && req.method === "GET") {
       const q = (url.searchParams.get("q") ?? "").trim();
       if (q.length < 2) throw new HttpError(400, "bad_query", "search needs at least two characters");
@@ -422,6 +435,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
           }),
         asks: d.store.inbound(true),
         unsorted: cards.filter((c) => c.state === "held" && c.reason === "no-target"),
+        // Cards an agent says cannot move until the owner acts, longest wait first.
+        gates: cards.filter((c) => c.needsOwner).sort((a, b) => (a.needsOwner?.since ?? 0) - (b.needsOwner?.since ?? 0)),
         // Where the clerk would put an unsorted card. Only shown; the owner applies it.
         hints: Object.fromEntries([...d.store.hints()].filter(([, hint]) => hint.project)),
       });
