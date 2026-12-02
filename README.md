@@ -18,7 +18,7 @@ It never consumes your mailbox, and no model sits in its loop. Routing is plain 
 
 ## What works today
 
-Frontdesk is version 0.1.0 and runs on one machine. It has not been installed anywhere as a service.
+Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the launcher the author runs it with as a login service.
 
 | Status | What |
 |---|---|
@@ -32,13 +32,17 @@ Frontdesk is version 0.1.0 and runs on one machine. It has not been installed an
 | Built and tested | A card nobody has seen is pulled back when its session goes away, and sent again when it returns. A card an agent already has is never sent twice |
 | Built and tested | Closing or withdrawing a card takes back its open ask, so the agent is not reminded about it |
 | Built and tested | Drafts you can save, rewrite and send later |
-| Built and tested | Web dashboard: list, table, board and recent views of the same cards, a keyboard map, drafts, and places you can filter by |
-| Planned | Signed cards from a phone. The fields are accepted and stored today, but no signature is checked yet, and claude-ipc needs a change to recognise them |
-| Planned | A per-project journal of what happened and what is queued |
-| Planned | A hold queue on an always-on machine for when the Mac is asleep |
-| Planned | A phone app screen for writing cards |
+| Built and tested | Web dashboard: list, table, board, recent and journal views of the same cards, a keyboard map, drafts, and places you can filter by |
+| Built and tested | A journal per place: what is in progress, queued, waiting on you and done this week, derived from commits, goal rows and cards. Nobody writes it, and every line shows its source |
+| Built and tested | Signed cards. A card signed with ES256 is checked against the public keys in `owner-keys`; a bad signature, an expired card and a reused nonce are refused. `docs/signing-vector.json` is a test vector for whatever does the signing |
+| Built and tested | A puller that collects cards held on an always-on machine while this one was asleep. Off until `FRONTDESK_PI_URL` is set |
+| Built and tested | A task card an agent takes is filed as a row on the project's goal, when `FRONTDESK_GOAL_LINK=1` and a goal tool is installed |
+| Built, off by default | The clerk: one small-model call that suggests a place for a card you left unsorted. It only suggests, and you apply it with one press. It makes no call when the usage gate says to wait. Turn it on with `FRONTDESK_CLERK=1` |
+| Built, not armed | A stop for a session: `POST /api/stops` leaves a file, and `hooks/frontdesk-stop.py` is a Claude Code PreToolUse hook that blocks the next tool call and shows your words. Nothing registers the hook for you |
+| Needs claude-ipc | Showing a signed card to the session as the owner's own message. That check lives in claude-ipc; until it is deployed there, a signed task card still draws the "unproven owner claim" note |
+| Elsewhere | The phone app screen that writes and signs cards is built in the csync app, not here |
 
-Frontdesk has no login. It listens on `127.0.0.1` unless you change `FRONTDESK_HOST`, so keep it on localhost or a private network.
+Frontdesk has no login. It listens on `127.0.0.1`, answers only to its own host name, and refuses state changes that come from another site. Keep it on localhost or a private network.
 
 ## Quick start
 
@@ -78,6 +82,11 @@ Everything is read once at start-up.
 | `FRONTDESK_IPC_SRC` | the author's own checkout path | Source folder of claude-ipc. Set this to yours |
 | `FRONTDESK_IPC_SOCKET` | claude-ipc's own default | Broker socket |
 | `FRONTDESK_IPC_TOKENS` | claude-ipc's own default | Folder of broker tokens |
+| `FRONTDESK_OWNER_KEYS` | `$FRONTDESK_HOME/owner-keys` | Folder of the owner's public keys, one `<key name>.pem` (P-256, SPKI) each. A signed card must verify against one |
+| `FRONTDESK_GS` | the author's goal tool under `~/.claude` | The goal tool the journal reads rows from. With nothing at that path the journal shows commits and cards only |
+| `FRONTDESK_GOAL_LINK` | off | `1` files a goal row when an agent takes a task card |
+| `FRONTDESK_CLERK` | off | `1` turns the clerk on. `FRONTDESK_CLERK_BIN` (default `claude`) and `FRONTDESK_CLERK_MODEL` (default `haiku`) say what it calls; `FRONTDESK_USAGE_GATE` is a script whose non-zero exit pauses it |
+| `FRONTDESK_PI_URL`, `FRONTDESK_PI_TOKEN` | empty | Address and token of the machine that holds cards while this one is away. Empty leaves the puller off. `FRONTDESK_PI_EVERY_MS` (default 30000) is how often it looks |
 | `FRONTDESK_KIT_COLORS`, `FRONTDESK_KIT_CSS`, `FRONTDESK_KIT_JS` | files under the author's `~/.claude` | The shared page kit the dashboard takes its colours, base styles and theme switch from. They are served under `/kit/`. Point them at your own copies, or the dashboard loads without them |
 
 ## HTTP API
@@ -98,9 +107,21 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `GET /api/waiting` | What needs you: `replies` (answered cards with their threads), `asks` (questions agents sent you that are still open) and `unsorted` (cards with no project or session) |
 | `POST /api/inbound/:msgId/reply` | Answer a question an agent asked you. Body: `{ text }` |
 | `GET /api/projects` | Project folders with their live sessions and open and held counts, plus all live sessions |
+| `GET /api/projects/:slug/journal` | That place's journal: four sections (`now`, `queued`, `waiting`, `done`), each with at most a handful of lines and a count of what was left out. Every line has `text`, `src` (`commit:<sha>`, `goal:<id>#<row>` or `card:<id>`) and `ts` |
+| `POST /api/stops` | Leave a stop for a live session. Body: `{ session, text }`. It lasts an hour. Does nothing unless the stop hook is registered |
+| `POST /api/stops/:session/clear` | Remove that stop |
 | `GET /api/health` | `{ ok, broker, brokerError, held, version }`, where `broker` is `up` or `down` |
 
-Errors come back as `{ "error": { "code", "message" } }`. The status is 400 for bad input, 403 for a missing header, 404 for an unknown card or route, 409 for a move the state machine refuses or a reused nonce, and 500 for anything else.
+Errors come back as `{ "error": { "code", "message" } }`. | Status | When |
+|---|---|
+| 400 | Bad input |
+| 403 | A missing header, a foreign host name, or a write from another site |
+| 404 | An unknown card, place or route |
+| 409 | A move the state machine refuses, a reused nonce, or an expired signed card |
+| 422 | A signature that does not verify |
+| 500 | Anything else |
+
+`GET /api/waiting` also returns `hints`. Each one is the clerk's suggested place for an unsorted card.
 
 ## Cards
 
@@ -174,8 +195,8 @@ There are three layers. Every run uses temp folders and a scratch broker, so non
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Service | `bun test` | 34 tests against a real scratch claude-ipc broker: posting, routing, replies, follow-ups, drafts, holds, lost sessions, withdrawn asks, agent questions, guards |
-| Dashboard against stand-ins | `uv run --with playwright python3 tests/ui-check.py [screenshot folder]` | The page with a stand-in API, so no card reaches any agent. Drives all four views by keyboard and pointer, and induces replies, held cards, drafts, a broken broker, an empty desk and failed loads and sends, at desktop and phone widths in both themes |
+| Service | `bun test` | Tests against a real scratch claude-ipc broker: posting, routing, replies, follow-ups, drafts, holds, lost sessions, withdrawn asks, agent questions, guards. Also the journal on a real repository, the clerk and goal link with stand-in commands, signed cards with a generated key, the puller against a stand-in Pi, and the stop hook |
+| Dashboard against stand-ins | `uv run --with playwright python3 tests/ui-check.py [screenshot folder]` | The page with a stand-in API, so no card reaches any agent. Drives all five views by keyboard and pointer, and induces replies, held cards, drafts, a broken broker, an empty desk and failed loads and sends, at desktop and phone widths in both themes |
 | Dashboard end to end | `uv run --with playwright python3 tests/ui-live.py [screenshot folder]` | The page, the real service, a scratch broker and a pretend agent that answers every question |
 
 The two browser checks need [uv](https://docs.astral.sh/uv/) and a Playwright browser. Both exit 0 when every row passes.
