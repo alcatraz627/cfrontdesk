@@ -65,7 +65,14 @@ export interface Card {
   attempts: number;
 }
 
-export type EntryKind = "sent" | "reply" | "progress" | "notice";
+/** Where the clerk would put a card the owner left unsorted. Never applied without the owner. */
+export interface Hint {
+  ts: number;
+  project: string | null;
+  why: string;
+}
+
+export type EntryKind ="sent" | "reply" | "progress" | "notice";
 
 /** One line of a card's thread: something the owner sent, or something that came back. */
 export interface Entry {
@@ -185,7 +192,27 @@ export class CardStore {
         msg_id TEXT PRIMARY KEY, from_alias TEXT NOT NULL, kind TEXT NOT NULL,
         body TEXT NOT NULL, ts INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS hints (
+        card_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, project TEXT, why TEXT NOT NULL
+      );
     `);
+  }
+
+  /**
+   * Record that the clerk looked at a card, and what place it would put it in.
+   * One row per card, so a card is only ever looked at once. Returns false if it already was.
+   */
+  addHint(cardId: string, ts: number, project: string | null, why: string): boolean {
+    return this.db.query("INSERT OR IGNORE INTO hints (card_id, ts, project, why) VALUES (?, ?, ?, ?)").run(cardId, ts, project, why).changes > 0;
+  }
+
+  setHint(cardId: string, project: string | null, why: string): void {
+    this.db.query("UPDATE hints SET project = ?, why = ? WHERE card_id = ?").run(project, why, cardId);
+  }
+
+  hints(): Map<string, Hint> {
+    const rows = this.db.query("SELECT card_id, ts, project, why FROM hints").all() as { card_id: string; ts: number; project: string | null; why: string }[];
+    return new Map(rows.map((r) => [r.card_id, { ts: r.ts, project: r.project, why: r.why }]));
   }
 
   close(): void {

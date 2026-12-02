@@ -35,7 +35,8 @@ export interface Rig {
 
 let seq = 0;
 
-export function makeRig(): Rig {
+/** `extra` adds settings for one test; it is handed the rig's scratch folder to build paths in. */
+export function makeRig(extra: (home: string) => Record<string, string> = () => ({})): Rig {
   const home = mkdtempSync(join(tmpdir(), "frontdesk-rig-"));
   if (!home.startsWith(tmpdir())) throw new Error("rig home is not under the temp folder");
   mkdirSync(join(home, "run"), { recursive: true });
@@ -56,6 +57,10 @@ export function makeRig(): Rig {
     FRONTDESK_GS: join(home, "no-goal-tool"),
     FRONTDESK_IPC_SOCKET: sock,
     FRONTDESK_IPC_TOKENS: tokens,
+    // Never the owner's real usage gate or model command either.
+    FRONTDESK_USAGE_GATE: "",
+    FRONTDESK_CLERK_BIN: join(home, "no-model"),
+    ...extra(home),
   });
   const app = createApp(cfg, new IpcBus(cfg), { autoTick: false });
   const peer = new Client(sock, undefined, tokens);

@@ -26,6 +26,10 @@ export interface Config {
   kit: { colors: string; css: string; js: string };
   /** The goal tool the journal reads rows from and task cards file rows through. */
   gs: string;
+  /** Whether an agent taking a task card files a row on the project's goal. */
+  goalLink: boolean;
+  /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
+  clerk: { enabled: boolean; bin: string; model: string; usageGate: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -40,6 +44,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ipcSocket: env.FRONTDESK_IPC_SOCKET,
     ipcTokens: env.FRONTDESK_IPC_TOKENS,
     gs: env.FRONTDESK_GS ?? join(homedir(), ".claude/scripts/goals/gs"),
+    goalLink: env.FRONTDESK_GOAL_LINK === "1",
+    clerk: {
+      enabled: env.FRONTDESK_CLERK === "1",
+      bin: env.FRONTDESK_CLERK_BIN ?? "claude",
+      model: env.FRONTDESK_CLERK_MODEL ?? "haiku",
+      usageGate: env.FRONTDESK_USAGE_GATE ?? join(homedir(), ".claude/scripts/cron/usage-gate.sh"),
+    },
     kit: {
       colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),
       css: env.FRONTDESK_KIT_CSS ?? join(homedir(), ".claude/scripts/pages/kit.css"),

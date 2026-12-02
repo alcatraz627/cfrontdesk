@@ -8,6 +8,8 @@
  */
 
 import { basename } from "node:path";
+import type { Clerk } from "./clerk.ts";
+import type { GoalLink } from "./goals.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { CardError, type Card, type CardStore, type HoldReason, type Verb } from "./cards.ts";
 
@@ -67,7 +69,11 @@ export class Loop {
     private store: CardStore,
     private bus: Bus,
     private now: () => number = () => Math.floor(Date.now() / 1000),
+    private helpers: { clerk?: Clerk; goals?: GoalLink } = {},
   ) {}
+
+  /** The clerk's current look at an unsorted card, if one is running. Tests wait on it. */
+  clerking: Promise<void> = Promise.resolve();
 
   start(everyMs: number): void {
     if (this.timer) return;
@@ -103,7 +109,7 @@ export class Loop {
       await this.bus.ready();
       peers = await this.bus.peers();
       // Replies are read before anything is sent, so a card answered a moment ago is never sent again.
-      await this.readMail();
+      await this.readMail(peers);
       this.brokerError = null;
     } catch (e) {
       this.brokerError = message(e);
@@ -112,6 +118,26 @@ export class Loop {
     }
     await this.route(peers);
     await this.follow(peers);
+    if (this.helpers.clerk) {
+      const all = this.store.list();
+      const places = [...new Set([...all.map((c) => c.project), ...peers.filter((p) => p.live).map((p) => p.cwd)].filter((p): p is string => !!p))].sort();
+      // Not awaited: a slow model call must never hold up cards.
+      const clerk = this.helpers.clerk;
+      this.clerking = this.clerking.then(() => clerk.consider(all, places)).catch((e: unknown) => {
+        this.lastError = `clerk: ${message(e)}`;
+      });
+    }
+  }
+
+  /** An agent took a task card, so the work is filed on the project's goal. Done once per card. */
+  private linkGoal(card: Card, peers: Peer[]): void {
+    const goals = this.helpers.goals;
+    const marker = `goal-${card.id}`;
+    // A card sent to one session belongs to the folder that session works in.
+    const project = card.project ?? peers.find((p) => p.alias === card.routedTo)?.cwd;
+    if (!goals || card.verb !== "task" || !project || this.store.thread(card.id).some((e) => e.msgId === marker)) return;
+    const goal = goals.fileRow(project, card.id, card.text);
+    if (goal) this.store.addEntry({ cardId: card.id, msgId: marker, kind: "notice", from: "frontdesk", body: `Filed as a row on goal ${goal}.`, ts: this.now() });
   }
 
   /** Do one card's step, and never let its failure stop the cards after it. */
@@ -201,7 +227,7 @@ export class Loop {
     return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });
   }
 
-  private async readMail(): Promise<void> {
+  private async readMail(peers: Peer[]): Promise<void> {
     const mail = await this.bus.ownerMail();
     // A question the owner dealt with somewhere else has left the mailbox, so it leaves the list too.
     this.store.settleInbound(mail.map((m) => m.id));
@@ -222,6 +248,7 @@ export class Loop {
       const open = card.state === "routed" || card.state === "delivered" || card.state === "claimed";
       if (m.terminal && open) this.store.move(cardId, "answered");
       else if (!m.terminal && (card.state === "routed" || card.state === "delivered")) this.store.move(cardId, "claimed");
+      if (!m.declined) this.linkGoal(card, peers);
     }
   }
 

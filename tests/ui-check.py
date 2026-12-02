@@ -52,7 +52,7 @@ THREADS = {"r1": [entry("r1", "m1", "sent", "user", REPLY["text"], 320), entry("
 FULL = dict(
     waiting=dict(replies=[dict(card=REPLY, last=THREADS["r1"][1], thread=THREADS["r1"])],
                  asks=[dict(msgId="m20", **{"from": "ledger-2a"}, kind="query", body="May I delete the old cache folder? It is 4 GB and nothing reads it.", ts=NOW - 100, answered=False)],
-                 unsorted=[UNSORTED]),
+                 unsorted=[UNSORTED], hints=dict(u1=dict(ts=NOW - 30, project=B, why="it is about what projects shipped"))),
     cards=dict(cards=[REPLY, *FLIGHT, UNSORTED, DRAFT]),
     projects=dict(projects=[dict(slug="alpha", path=A, live=[dict(alias="worker-7c", status="live")], open=5, held=1),
                             dict(slug="billing-service", path=B, live=[], open=2, held=1)],
@@ -274,6 +274,14 @@ def main(url, browser):
     page.keyboard.press("4")
     row("4 shows what happened, newest first, under a day", page.locator(".fd-day").first.inner_text() == "Today" and "worker-7c answered" in page.locator(".fd-event").first.inner_text())
     shot(page, "recent-dark-1440")
+    page.keyboard.press("1")
+    hinted = page.locator(".fd-row[data-sel='card:u1']")
+    row("an unsorted card shows the clerk's suggested place and why", "The clerk suggests billing-service: it is about what projects shipped" in hinted.inner_text(), hinted.inner_text())
+    hinted.hover()
+    hinted.get_by_role("button", name="Send to billing-service").click()
+    sent_to = posts_to(mode, "cards/u1/assign")
+    row("one press sends it to the suggested place", len(sent_to) == 1 and sent_to[0][1]["project"] == B, mode["posts"][-2:])
+    page.wait_for_timeout(700)
     page.keyboard.press("5")
     page.wait_for_selector(".fd-jline")
     alpha = page.locator(".fd-journal[data-journal='alpha']")

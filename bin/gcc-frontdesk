@@ -6,4 +6,8 @@
 # The port comes from the gcc port ledger (ports.sh claim frontdesk --tier 2).
 here="$(cd "$(dirname "$0")/.." && pwd)"
 export FRONTDESK_PORT="${FRONTDESK_PORT:-5127}"
+# A task card an agent takes is filed on the project's goal. Set to 0 to stop that.
+export FRONTDESK_GOAL_LINK="${FRONTDESK_GOAL_LINK:-1}"
+# The clerk (a small-model call that suggests a place for unsorted cards) stays off
+# until the owner sets FRONTDESK_CLERK=1 here.
 exec /opt/homebrew/bin/bun run "$here/src/main.ts"

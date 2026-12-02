@@ -281,6 +281,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
           }),
         asks: d.store.inbound(true),
         unsorted: cards.filter((c) => c.state === "held" && c.reason === "no-target"),
+        // Where the clerk would put an unsorted card. Only shown; the owner applies it.
+        hints: Object.fromEntries([...d.store.hints()].filter(([, hint]) => hint.project)),
       });
     }
 

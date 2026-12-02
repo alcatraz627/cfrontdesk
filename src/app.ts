@@ -8,7 +8,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CardStore } from "./cards.ts";
+import { Clerk } from "./clerk.ts";
 import type { Config } from "./config.ts";
+import { goalLink } from "./goals.ts";
 import { makeHandler } from "./http.ts";
 import type { Bus } from "./ipc.ts";
 import { liveSources, type JournalSources } from "./journal.ts";
@@ -23,7 +25,8 @@ export interface App {
 
 export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources } = {}): App {
   const store = new CardStore(cfg.dbPath);
-  const loop = new Loop(store, bus);
+  const clerk = cfg.clerk.enabled ? new Clerk(store, { ...cfg.clerk, cwd: cfg.home }) : undefined;
+  const loop = new Loop(store, bus, undefined, { clerk, goals: cfg.goalLink ? goalLink(cfg.gs) : undefined });
   const web = join(import.meta.dir, "..", "web");
   const hosts = new Set<string>();
   const server = Bun.serve({

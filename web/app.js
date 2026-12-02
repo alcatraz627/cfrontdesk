@@ -388,7 +388,14 @@
     if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
     if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
     if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
+    const hint = hintFor(it);
+    if (hint) out.push(quick('Send to ' + baseName(hint.project), 'send', () => assign(it, hint.project)));
     return out;
+  }
+  // The clerk's guess at a place for an unsorted card. It is only ever offered, never applied.
+  function hintFor(it) {
+    const hints = state.data && state.data.waiting.hints;
+    return it.type === 'card' && it.stage === 'unsorted' && hints ? hints[it.card.id] || null : null;
   }
   function row(it, compact) {
     const sel = state.sel === it.key;
@@ -405,6 +412,7 @@
         h('span', { class: 'fd-time' }, ago(it.ts))),
       h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, it.text),
       it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), it.reply.body) : null,
+      hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
   const empty = (text) => h('p', { class: 'fd-empty' }, text);
@@ -475,7 +483,7 @@
     for (const e of list) {
       const d = dayWord(e.ts);
       if (d !== day) { day = d; out.push(h('h2', { class: 'fd-day' }, d)); }
-      const [ic, word] = HAPPENED[e.kind] || HAPPENED.sent;
+      const [ic, word] = e.kind === 'notice' && e.from === 'frontdesk' ? ['goal', 'Filed on the goal'] : HAPPENED[e.kind] || HAPPENED.sent;
       const key = 'card:' + e.card.id;
       const lead = e.kind === 'reply' || e.kind === 'progress' ? e.from + ' ' + word : word;
       out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },

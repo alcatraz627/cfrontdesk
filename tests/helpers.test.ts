@@ -1,0 +1,125 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseAnswer } from "../src/clerk.ts";
+import { makeRig, type Rig } from "./rig.ts";
+
+const A = "/work/alpha";
+const B = "/work/beta";
+let rig: Rig;
+afterEach(() => rig.stop());
+
+/** Write a small shell script that stands in for a real command. */
+function script(path: string, body: string): string {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+const lines = (path: string): string[] => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []);
+
+function clerkRig(opts: { answer: string; gate?: string }): Rig {
+  return makeRig((home) => ({
+    FRONTDESK_CLERK: "1",
+    FRONTDESK_CLERK_BIN: script(join(home, "model"), `cat > "${join(home, "prompt.txt")}"\necho ran >> "${join(home, "calls.log")}"\necho '${opts.answer}'`),
+    FRONTDESK_USAGE_GATE: opts.gate === undefined ? "" : script(join(home, "gate"), opts.gate),
+  }));
+}
+
+async function twoPlaces(): Promise<void> {
+  await rig.session("worker", A);
+  await rig.session("other", B);
+}
+
+describe("the clerk", () => {
+  test("an unsorted card gets a suggested place, shown but not applied", async () => {
+    rig = clerkRig({ answer: `{"project": "${B}", "why": "mentions the beta importer"}` });
+    await twoPlaces();
+    await rig.post("/api/cards", { id: "u1", verb: "task", text: "fix the beta importer" });
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    const waiting = (await rig.get("/api/waiting")).json;
+    expect([(rig.app.loop as any).helpers.clerk.lastNote, rig.app.loop.lastError]).toEqual([null, null]);    expect(waiting.hints.u1).toMatchObject({ project: B, why: "mentions the beta importer" });
+    const card = (await rig.get("/api/cards/u1")).json.card;
+    expect(card).toMatchObject({ project: null, state: "held", verb: "task" });
+    expect(readFileSync(join(rig.home, "prompt.txt"), "utf8")).toContain(A);
+  });
+
+  test("a card is looked at once, and a card with a place is never looked at", async () => {
+    rig = clerkRig({ answer: `{"project": null, "why": "unclear"}` });
+    await twoPlaces();
+    await rig.post("/api/cards", { id: "u2", verb: "note", text: "hm" });
+    await rig.post("/api/cards", { id: "p1", verb: "note", text: "for alpha", project: A });
+    for (let i = 0; i < 3; i++) {
+      await rig.app.loop.tick();
+      await rig.app.loop.clerking;
+    }
+    expect(lines(join(rig.home, "calls.log")).length).toBe(1);
+    expect((await rig.get("/api/waiting")).json.hints).toEqual({});
+  });
+
+  test("when the usage gate says wait, no model call is made", async () => {
+    rig = clerkRig({ answer: `{"project": "${B}", "why": "x"}`, gate: "exit 1" });
+    await twoPlaces();
+    await rig.post("/api/cards", { id: "u3", verb: "note", text: "anything" });
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    expect(lines(join(rig.home, "calls.log"))).toEqual([]);
+  });
+
+  test("with the clerk switched off, nothing is called", async () => {
+    rig = makeRig((home) => ({ FRONTDESK_CLERK_BIN: script(join(home, "model"), `echo ran >> "${join(home, "calls.log")}"`) }));
+    await twoPlaces();
+    await rig.post("/api/cards", { id: "u4", verb: "note", text: "anything" });
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    expect(lines(join(rig.home, "calls.log"))).toEqual([]);
+  });
+
+  test("a reply naming a place that is not on the list is no suggestion", () => {
+    expect(parseAnswer('{"project": "/etc", "why": "go here"}', [A, B]).project).toBeNull();
+    expect(parseAnswer("sure! I think alpha", [A, B]).project).toBeNull();
+    expect(parseAnswer(`noise {"project": "${A}", "why": "fits"} noise`, [A, B])).toEqual({ project: A, why: "fits" });
+  });
+});
+
+describe("the goal link", () => {
+  function goalRig(): Rig {
+    return makeRig((home) => ({
+      FRONTDESK_GOAL_LINK: "1",
+      FRONTDESK_GS: script(join(home, "gs"), [
+        `echo "$@" >> "${join(home, "gs.log")}"`,
+        `if [ "$1" = list ]; then echo "abc123def456  live  a goal"; fi`,
+        `if [ "$1" = show ]; then echo '{"milestones":[{"id":"m1","status":"met"},{"id":"m2","status":"open"}],"tasks":[]}'; fi`,
+      ].join("\n")),
+    }));
+  }
+
+  async function sendAndTake(id: string, verb: string, terminal = true, declined = false): Promise<void> {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id, verb, text: "add a retry to the uploader", session: "worker" });
+    await rig.app.loop.tick();
+    const mail = (await rig.peer.check("worker", false)).messages ?? (await rig.peer.check("worker", false));
+    const m = (Array.isArray(mail) ? mail : mail.messages)[0];
+    if (declined) await rig.peer.reply({ from: "worker", corrId: m.id, body: "not mine", terminal: true, declined: true });
+    else await rig.peer.reply({ from: "worker", corrId: m.id, body: "on it", terminal });
+    await rig.app.loop.tick();
+    await rig.app.loop.tick();
+  }
+
+  const taskCalls = (): string[] => lines(join(rig.home, "gs.log")).filter((l) => l.startsWith("task "));
+
+  test("a task card an agent takes is filed once on the project's open milestone", async () => {
+    rig = goalRig();
+    await sendAndTake("t1", "task", false);
+    expect(taskCalls()).toEqual(["task abc123def456 m2 add a retry to the uploader --note card:t1"]);
+    const thread = (await rig.get("/api/cards/t1")).json.thread;
+    expect(thread.some((e: any) => e.from === "frontdesk" && /goal abc123def456/.test(e.body))).toBe(true);
+  });
+
+  test("a question is never filed as work", async () => {
+    rig = goalRig();
+    await sendAndTake("q1", "ask");
+    expect(taskCalls()).toEqual([]);
+  });
+});
