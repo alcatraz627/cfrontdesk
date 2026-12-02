@@ -95,6 +95,15 @@ interface RawPeer {
   status: string;
 }
 
+/** Drop anything that identifies or unlocks a session's connection, wherever it sits in a broker answer. */
+function scrub(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(scrub);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) if (!/^(token|pid|tty)$/i.test(k)) out[k] = scrub(v);
+  return out;
+}
+
 export class IpcBus implements Bus {
   private client: IpcClient | null = null;
 
@@ -183,12 +192,16 @@ export class IpcBus implements Bus {
    */
   async look(what: Look, arg: Record<string, string | undefined> = {}): Promise<unknown> {
     const c = (await this.connect()) as any;
-    if (what === "peers") return c.list();
-    if (what === "asks") return c.asksAll();
-    if (what === "projects") return c.projects();
-    if (what === "history") return c.history({ peer: arg.peer || undefined, since: arg.since ? Number(arg.since) : undefined, conversationId: arg.conversation || undefined }, OWNER, true);
-    if (what === "message") return c.status(arg.id, OWNER, true);
-    return c.check(arg.alias, false);
+    if (what === "peers") {
+      // Only what a person needs to see. A peer row also holds that session's broker token, which must never leave this machine.
+      const rows = ((await c.list()) as { peers?: Record<string, unknown>[] }).peers ?? [];
+      return rows.map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status, lastSeen: p.lastSeen, sinceSeenS: p.sinceSeenS, service: p.service === true, aliases: p.sessionAliases ?? [] }));
+    }
+    if (what === "asks") return scrub(await c.asksAll());
+    if (what === "projects") return scrub(await c.projects());
+    if (what === "history") return scrub(await c.history({ peer: arg.peer || undefined, since: arg.since ? Number(arg.since) : undefined, conversationId: arg.conversation || undefined }, OWNER, true));
+    if (what === "message") return scrub(await c.status(arg.id, OWNER, true));
+    return scrub(await c.check(arg.alias, false));
   }
 
   async deliveries(msgId: string): Promise<string[]> {

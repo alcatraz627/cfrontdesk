@@ -108,6 +108,10 @@ describe("signed cards", () => {
     const peers = await get("/api/ipc/peers", auth("/api/ipc/peers"));
     expect(peers.status).toBe(200);
     expect(JSON.stringify(peers.json)).toContain("worker");
+    // A session's broker token, process id and terminal stay on this machine.
+    expect(Array.isArray(peers.json.peers)).toBe(true);
+    expect(Object.keys(peers.json.peers[0]).sort()).toEqual(["alias", "aliases", "cwd", "lastSeen", "service", "sinceSeenS", "status"]);
+    expect(JSON.stringify(peers.json)).not.toMatch(/token|"pid"|tty|sessionId/);
     const inbox = await get("/api/ipc/inbox/user", auth("/api/ipc/inbox/user"));
     expect(JSON.stringify(inbox.json)).toContain("may I rebase?");
     // Reading through the view leaves the mailbox as it was.
