@@ -26,6 +26,8 @@ export interface Config {
   kit: { colors: string; css: string; js: string };
   /** The goal tool the journal reads rows from and task cards file rows through. */
   gs: string;
+  /** Folder of the owner's public keys. A signed card must verify against one of them. */
+  ownerKeys: string;
   /** Whether an agent taking a task card files a row on the project's goal. */
   goalLink: boolean;
   /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
@@ -44,6 +46,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ipcSocket: env.FRONTDESK_IPC_SOCKET,
     ipcTokens: env.FRONTDESK_IPC_TOKENS,
     gs: env.FRONTDESK_GS ?? join(homedir(), ".claude/scripts/goals/gs"),
+    ownerKeys: env.FRONTDESK_OWNER_KEYS ?? join(home, "owner-keys"),
     goalLink: env.FRONTDESK_GOAL_LINK === "1",
     clerk: {
       enabled: env.FRONTDESK_CLERK === "1",

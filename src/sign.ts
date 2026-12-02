@@ -1,0 +1,53 @@
+/**
+ * Checks that a card was signed by one of the owner's keys.
+ *
+ * The phone signs a fixed, ordered record of the card with a key that only unlocks
+ * for the owner's fingerprint. The matching public keys live in a folder on this
+ * machine. An unsigned card is still accepted, but nothing downstream treats it as proven.
+ */
+
+import { createHash, createPublicKey, createVerify } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface SignedFields {
+  id: string;
+  verb: string;
+  project: string | null;
+  session: string | null;
+  text: string;
+  created: number;
+  expires: number;
+  nonce: string;
+}
+
+export interface Sig {
+  key_id: string;
+  alg: string;
+  value: string;
+}
+
+export const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The exact bytes that are signed: one line of JSON, keys in this order, no spaces. */
+export function canonical(c: SignedFields): string {
+  return JSON.stringify({ v: 1, id: c.id, verb: c.verb, project: c.project, session: c.session, text_sha256: sha256(c.text), created: c.created, expires: c.expires, nonce: c.nonce });
+}
+
+const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** True when `sig` is a valid ES256 signature of the card by the named key in `keysDir`. Never throws. */
+export function verifySignature(c: SignedFields, sig: Sig, keysDir: string): { ok: true } | { ok: false; why: string } {
+  if (sig.alg !== "ES256") return { ok: false, why: "only ES256 signatures are accepted" };
+  if (typeof sig.key_id !== "string" || !KEY_ID.test(sig.key_id)) return { ok: false, why: "the key name is not valid" };
+  const file = join(keysDir, `${sig.key_id}.pem`);
+  if (!existsSync(file)) return { ok: false, why: `no owner key called ${sig.key_id} is installed` };
+  try {
+    const key = createPublicKey(readFileSync(file));
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return { ok: false, why: "the installed key is not a P-256 key" };
+    const good = createVerify("SHA256").update(canonical(c), "utf8").verify(key, Buffer.from(sig.value, "base64"));
+    return good ? { ok: true } : { ok: false, why: "the signature does not match the card" };
+  } catch {
+    return { ok: false, why: "the signature or the installed key could not be read" };
+  }
+}

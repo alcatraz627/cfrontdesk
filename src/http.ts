@@ -12,6 +12,7 @@ import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, 
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
+import { verifySignature } from "./sign.ts";
 
 export const VERSION = "0.1.0";
 
@@ -29,6 +30,8 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /** Folder of the owner's public keys, one `<key name>.pem` each. */
+  ownerKeys: string;
   /** Where a project's journal reads its commits and goal rows. */
   journal: JournalSources;
 }
@@ -71,6 +74,20 @@ function parseCard(raw: unknown): NewCard {
     if (typeof v !== "number" || !Number.isFinite(v)) throw new HttpError(400, "bad_card", `${name} must be a number of seconds`);
     return Math.floor(v);
   };
+  const signed = b.sig !== undefined && b.sig !== null;
+  if (signed) {
+    const s = b.sig as Record<string, unknown>;
+    if (typeof s !== "object" || typeof s.key_id !== "string" || typeof s.alg !== "string" || typeof s.value !== "string") {
+      throw new HttpError(422, "bad_signature", "sig must carry key_id, alg and value");
+    }
+    // A signature covers the text and place exactly as sent, so neither may be tidied afterwards.
+    if (b.text !== b.text.trim()) throw new HttpError(422, "bad_signature", "signed text must not start or end with white space");
+    if (typeof project === "string" && project !== (normalize(project).replace(/\/+$/, "") || "/")) throw new HttpError(422, "bad_signature", "a signed project path must be written without a trailing slash or dots");
+    if (typeof b.created !== "number" || typeof b.expires !== "number" || typeof b.nonce !== "string" || !b.nonce) {
+      throw new HttpError(422, "bad_signature", "a signed card needs created, expires and nonce");
+    }
+    if (b.draft === true) throw new HttpError(422, "bad_signature", "a signed card cannot be a draft");
+  }
   return {
     id,
     verb: b.verb as Verb,
@@ -216,7 +233,15 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/cards" && write) {
-      const { card, created } = d.store.add(parseCard(await body(req)));
+      const incoming = parseCard(await body(req));
+      if (incoming.sig) {
+        const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
+        const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
+        if (!checked.ok) throw new HttpError(422, "bad_signature", checked.why);
+        // A card seen before is handed back as it is; only a new one can be too old to take.
+        if (!d.store.find(incoming.id) && fields.expires <= Math.floor(Date.now() / 1000)) throw new HttpError(409, "expired", "this signed card has passed its expiry time");
+      }
+      const { card, created } = d.store.add(incoming);
       if (created) await d.loop.tick();
       return json({ card: d.store.get(card.id), created });
     }

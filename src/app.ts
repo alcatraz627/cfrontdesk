@@ -36,6 +36,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     maxRequestBodySize: 256 * 1024,
     fetch: makeHandler({
       hosts,
+      ownerKeys: cfg.ownerKeys,
       journal: opts.journal ?? liveSources(cfg.gs),
       store,
       loop,

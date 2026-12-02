@@ -52,7 +52,9 @@ export function cardBody(card: Card): string {
 }
 
 function stamp(card: Card): Record<string, unknown> {
-  return { id: card.id, verb: card.verb, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
+  const base = { id: card.id, verb: card.verb, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
+  // A signed card carries everything its signature covers, so the receiving side can check it again.
+  return card.sig ? { ...base, project: card.project, session: card.session, text: card.text } : base;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
