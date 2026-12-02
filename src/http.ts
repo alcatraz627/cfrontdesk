@@ -22,6 +22,12 @@ export interface Deps {
   webDir: string | null;
   /** Files of the shared page kit, served under /kit/ so this page uses the one token source. */
   kit: Record<string, string>;
+  /**
+   * The names this service answers to, such as 127.0.0.1:5127. A request that names any
+   * other host is refused, which stops a web page elsewhere from reaching it through a
+   * DNS name that points at this machine. Empty means any host (tests that predate it).
+   */
+  hosts: Set<string>;
 }
 
 class HttpError extends Error {
@@ -182,6 +188,12 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     const path = url.pathname;
     const seg = path.split("/").filter(Boolean);
     const write = req.method === "POST";
+    if (d.hosts.size) {
+      const host = req.headers.get("host") ?? "";
+      if (!d.hosts.has(host)) throw new HttpError(403, "bad_host", "this service does not answer to that host name");
+      const origin = req.headers.get("origin");
+      if (write && origin && !d.hosts.has(origin.replace(/^https?:\/\//, ""))) throw new HttpError(403, "bad_origin", "state changes are not accepted from another site");
+    }
     if (write && req.headers.get("x-frontdesk") !== "1") throw new HttpError(403, "missing_header", "state changes need the x-frontdesk header");
 
     if (seg[0] !== "api") {

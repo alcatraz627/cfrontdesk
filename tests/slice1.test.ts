@@ -378,6 +378,50 @@ describe("mail an agent sends to the owner", () => {
   });
 });
 
+describe("guards the review asked for", () => {
+  test("a note that contains a question is never chased", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "nq", verb: "note", text: "is the hub on 3999? noting it here", session: "worker" });
+    const [m] = await inbox("worker");
+    const st = await rig.peer.status(m.id, "user");
+    expect(st.awaiting === null || st.awaiting.replyByS === null).toBe(true);
+  });
+
+  test("a reminder from the broker is filed as a notice and does not answer the card", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "rm", verb: "ask", text: "still open?", session: "worker" });
+    const [m] = await inbox("worker");
+    const bus = (rig.app.loop as any).bus;
+    const real = bus.ownerMail.bind(bus);
+    bus.ownerMail = async () => [...(await real()), { id: "msg-fake-nudge", kind: "response", from: "ipc", body: "NO REPLY YET", corrId: m.id, terminal: true, declined: false, ts: 1 }];
+    await rig.app.loop.tick();
+    bus.ownerMail = real;
+    const got = (await rig.get("/api/cards/rm")).json;
+    expect(got.card.state).toBe("routed");
+    // The thread is in time order and the stand-in notice carries an old time, so look for it anywhere.
+    expect(got.thread.map((e: any) => e.kind)).toContain("notice");
+    expect(got.thread.map((e: any) => e.kind)).not.toContain("reply");
+  });
+
+  test("a held card runs out of time too", async () => {
+    const soon = Math.floor(Date.now() / 1000) + 1;
+    const r = await rig.post("/api/cards", { id: "hx", verb: "note", text: "x", project: A, expires: soon });
+    expect(r.json.card.state).toBe("held");
+    await Bun.sleep(1200);
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/hx")).json.card.state).toBe("expired");
+  });
+
+  test("a request naming another host, or coming from another site, is refused", async () => {
+    const url = rig.app.url;
+    const evil = await fetch(`${url}/api/cards`, { headers: { host: "evil.example.com" } });
+    expect(evil.status).toBe(403);
+    const cross = await fetch(`${url}/api/cards`, { method: "POST", headers: { "x-frontdesk": "1", "content-type": "application/json", origin: "http://evil.example.com" }, body: JSON.stringify({ verb: "note", text: "x" }) });
+    expect(cross.status).toBe(403);
+    expect((await cross.json()).error.code).toBe("bad_origin");
+  });
+});
+
 describe("guards", () => {
   test("a write without the frontdesk header is refused", async () => {
     const r = await rig.post("/api/cards", { verb: "note", text: "x" }, {});

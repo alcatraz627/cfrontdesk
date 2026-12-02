@@ -24,10 +24,14 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean } = 
   const store = new CardStore(cfg.dbPath);
   const loop = new Loop(store, bus);
   const web = join(import.meta.dir, "..", "web");
+  const hosts = new Set<string>();
   const server = Bun.serve({
     hostname: cfg.host,
     port: cfg.port,
+    // A card is a few lines of text; nothing legitimate is near this size.
+    maxRequestBodySize: 256 * 1024,
     fetch: makeHandler({
+      hosts,
       store,
       loop,
       bus,
@@ -35,6 +39,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean } = 
       kit: { "colors.css": cfg.kit.colors, "kit.css": cfg.kit.css, "kit.js": cfg.kit.js },
     }),
   });
+  for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
   if (opts.autoTick !== false) loop.start(cfg.tickMs);
   return {
     store,
