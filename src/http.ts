@@ -65,6 +65,8 @@ function parseCard(raw: unknown): NewCard {
   if (typeof b.text !== "string" || b.text.trim() === "" || b.text.length > 8000) {
     throw new HttpError(400, "bad_card", "text must be 1 to 8000 characters");
   }
+  // Broken Unicode is stored as something else, and hashes like its replacement, so it is refused outright.
+  if (![b.text, id, b.project, b.session, b.nonce].every((v) => typeof v !== "string" || v.isWellFormed())) throw new HttpError(400, "bad_card", "the card holds broken Unicode");
   const project = b.project ?? null;
   if (project !== null && (typeof project !== "string" || !isAbsolute(project))) {
     throw new HttpError(400, "bad_card", "project must be an absolute folder path");
@@ -156,14 +158,16 @@ function projects(cards: Card[], peers: Peer[]): ProjectView[] {
   for (const p of peers.filter((x) => x.live)) {
     if (![...paths].some((known) => within(p.cwd, known))) paths.add(p.cwd);
   }
-  const taken = new Map<string, number>();
+  const taken = new Set<string>();
   return [...paths].sort().map((path) => {
     const base = basename(path) || "root";
-    const n = (taken.get(base) ?? 0) + 1;
-    taken.set(base, n);
+    // A second folder with the same name gets a number, and the numbered name must be free too.
+    let slug = base;
+    for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+    taken.add(slug);
     const mine = cards.filter((c) => c.project === path && c.state !== "closed" && c.state !== "expired");
     return {
-      slug: n === 1 ? base : `${base}-${n}`,
+      slug,
       path,
       live: peers.filter((p) => p.live && within(p.cwd, path)).map((p) => ({ alias: p.alias, status: p.status })),
       open: mine.length,
@@ -181,9 +185,14 @@ export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, ra
   if (incoming.sig) {
     const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
     const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
-    if (!checked.ok) throw new HttpError(422, "bad_signature", checked.why);
+    if (!checked.ok) throw new HttpError(422, checked.unknownKey ? "unknown_key" : "bad_signature", checked.why);
     // Only a new card can be too old to take.
     if (!d.store.find(incoming.id) && fields.expires <= Math.floor(Date.now() / 1000)) throw new HttpError(409, "expired", "this signed card has passed its expiry time");
+  }
+  // The same id with different words is a different card, and must not be passed off as already taken.
+  const have = d.store.find(incoming.id);
+  if (have && (have.text !== incoming.text || have.verb !== incoming.verb || have.project !== (incoming.project ?? null) || have.session !== (incoming.session ?? null))) {
+    throw new HttpError(409, "id_conflict", `a different card already uses the id ${incoming.id}`);
   }
   const { card, created } = d.store.add(incoming);
   if (created) await d.loop.tick();
@@ -293,6 +302,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "edit" && write) {
+      // A signature covers the card as it was written, so a signed card is sent as it is or withdrawn.
+      if (d.store.get(seg[2]).sig) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
       const card = d.store.edit(seg[2], parseEdit(await body(req)));
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });

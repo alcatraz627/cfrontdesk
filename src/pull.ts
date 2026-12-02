@@ -56,12 +56,19 @@ export class Puller {
       if (!res.ok) throw new Error(`the Pi answered ${res.status}`);
       const held = ((await res.json()) as { cards?: Held[] }).cards ?? [];
       const settled: string[] = [];
+      const kept: string[] = [];
       for (const h of held) {
         try {
           await this.take(h.card);
           tally.taken += 1;
           settled.push(h.id);
         } catch (e) {
+          // Kept on the Pi: a card whose key may be installed later, and one whose id is taken by
+          // a different card. Forgetting either would lose the owner's words.
+          if (e instanceof HttpError && (e.code === "unknown_key" || e.code === "id_conflict")) {
+            kept.push(`${h.id}: ${e.message}`);
+            continue;
+          }
           // A refusal that will never change is settled; anything else is tried again next round.
           if (e instanceof HttpError || e instanceof CardError) {
             tally.refused += 1;
@@ -73,7 +80,7 @@ export class Puller {
         const ack = await this.call("/desk/cards/ack", { method: "POST", body: JSON.stringify({ ids: settled }) });
         if (!ack.ok) throw new Error(`the Pi answered ${ack.status} to the acknowledgement`);
       }
-      this.lastError = null;
+      this.lastError = kept.length ? `left on the Pi: ${kept.join("; ")}` : null;
     } catch (e) {
       this.lastError = e instanceof Error ? e.message : String(e);
     } finally {

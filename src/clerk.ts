@@ -78,19 +78,20 @@ export class Clerk {
    * Look at the unsorted cards and suggest a place for at most one of them.
    * Resolves when that one call has finished; a caller that does not wait loses nothing.
    */
-  async consider(cards: Card[], places: string[]): Promise<void> {
+  async consider(places: string[]): Promise<void> {
     if (!this.cfg.enabled || this.busy || places.length < 2) return;
     const seen = this.store.hints();
-    const card = cards.find((c) => c.state === "held" && c.reason === "no-target" && !c.project && !c.session && !seen.has(c.id));
+    // Read now, not when the pass was queued: the owner may have sorted the card in the meantime.
+    const card = this.store.list({ state: "held" }).find((c) => c.reason === "no-target" && !c.project && !c.session && !seen.has(c.id));
     if (!card) return;
     if (this.gated()) {
       this.lastNote = "Paused: the usage gate says model use should wait.";
       return;
     }
     this.busy = true;
-    // The row is written first, so a crash mid-call cannot make the clerk ask twice.
-    this.store.addHint(card.id, this.now(), null, "The clerk is looking at this.");
     try {
+      // The row is written first, so a crash mid-call cannot make the clerk ask twice.
+      this.store.addHint(card.id, this.now(), null, "The clerk is looking at this.");
       this.calls += 1;
       const p = Bun.spawn([this.cfg.bin, "-p", "--model", this.cfg.model], { stdin: new Blob([prompt(card, places)]), stdout: "pipe", stderr: "ignore", cwd: this.cfg.cwd, timeout: 60000 });
       const out = await new Response(p.stdout).text();
@@ -99,8 +100,12 @@ export class Clerk {
       this.store.setHint(card.id, answer.project, answer.why);
       this.lastNote = code === 0 ? null : `The model command exited with ${code}.`;
     } catch (e) {
-      this.store.setHint(card.id, null, "The clerk could not be reached.");
       this.lastNote = e instanceof Error ? e.message : String(e);
+      try {
+        this.store.setHint(card.id, null, "The clerk could not be reached.");
+      } catch {
+        // The store itself failed; the note above already says why.
+      }
     } finally {
       this.busy = false;
     }

@@ -90,7 +90,7 @@ describe("the goal link", () => {
       FRONTDESK_GS: script(join(home, "gs"), [
         `echo "$@" >> "${join(home, "gs.log")}"`,
         `if [ "$1" = list ]; then echo "abc123def456  live  a goal"; fi`,
-        `if [ "$1" = show ]; then echo '{"milestones":[{"id":"m1","status":"met"},{"id":"m2","status":"open"}],"tasks":[]}'; fi`,
+        `if [ "$1" = show ]; then echo '{"projects":["/work/alpha"],"milestones":[{"id":"m1","status":"met"},{"id":"m2","status":"open"}],"tasks":[]}'; fi`,
       ].join("\n")),
     }));
   }
@@ -112,9 +112,20 @@ describe("the goal link", () => {
   test("a task card an agent takes is filed once on the project's open milestone", async () => {
     rig = goalRig();
     await sendAndTake("t1", "task", false);
-    expect(taskCalls()).toEqual(["task abc123def456 m2 add a retry to the uploader --note card:t1"]);
+    expect(taskCalls()).toEqual(["task --note card:t1 -- abc123def456 m2 add a retry to the uploader"]);
     const thread = (await rig.get("/api/cards/t1")).json.thread;
     expect(thread.some((e: any) => e.from === "frontdesk" && /goal abc123def456/.test(e.body))).toBe(true);
+  });
+
+  test("a goal for another folder with the same name gets no row", async () => {
+    rig = goalRig();
+    await rig.session("worker", "/archive/alpha");
+    await rig.post("/api/cards", { id: "t2", verb: "task", text: "tidy up", session: "worker" });
+    await rig.app.loop.tick();
+    const m = (await rig.peer.check("worker", false)).messages[0];
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "on it", terminal: false });
+    await rig.app.loop.tick();
+    expect(taskCalls()).toEqual([]);
   });
 
   test("a question is never filed as work", async () => {

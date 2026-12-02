@@ -54,6 +54,7 @@ export function cardBody(card: Card): string {
 function stamp(card: Card): Record<string, unknown> {
   const base = { id: card.id, verb: card.verb, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
   // A signed card carries everything its signature covers, so the receiving side can check it again.
+  // A follow-up is typed later and is not signed, so it goes out with the signature left off.
   return card.sig ? { ...base, project: card.project, session: card.session, text: card.text } : base;
 }
 
@@ -125,7 +126,7 @@ export class Loop {
       const places = [...new Set([...all.map((c) => c.project), ...peers.filter((p) => p.live).map((p) => p.cwd)].filter((p): p is string => !!p))].sort();
       // Not awaited: a slow model call must never hold up cards.
       const clerk = this.helpers.clerk;
-      this.clerking = this.clerking.then(() => clerk.consider(all, places)).catch((e: unknown) => {
+      this.clerking = this.clerking.then(() => clerk.consider(places)).catch((e: unknown) => {
         this.lastError = `clerk: ${message(e)}`;
       });
     }
@@ -223,7 +224,7 @@ export class Loop {
     const peers = await this.bus.peers();
     const lastAgent = [...thread].reverse().find((e) => e.kind === "reply" || e.kind === "progress")?.from;
     const to = lastAgent && peers.some((p) => p.alias === lastAgent && p.live) ? lastAgent : card.routedTo;
-    const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}`, conversationId: card.conversationId, card: stamp(card) });
+    const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}`, conversationId: card.conversationId, card: stamp({ ...card, sig: null }) });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
     if (card.state === "routed") return this.store.get(cardId);
     return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });

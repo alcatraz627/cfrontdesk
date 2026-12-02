@@ -421,6 +421,16 @@ describe("guards the review asked for", () => {
     expect((await rig.get("/api/projects/no-such-place/journal")).status).toBe(404);
   });
 
+  test("folders that share a name each get their own place name", async () => {
+    for (const [i, p] of ["/a/alpha", "/b/alpha", "/c/alpha-2"].entries()) await rig.post("/api/cards", { id: `sl${i}`, verb: "note", text: "x", project: p });
+    const places = (await rig.get("/api/projects")).json.projects as { slug: string; path: string }[];
+    expect(new Set(places.map((p) => p.slug)).size).toBe(places.length);
+    for (const p of places) {
+      const j = (await rig.get(`/api/projects/${p.slug}/journal`)).json.journal;
+      expect(j.project).toBe(p.path);
+    }
+  });
+
   test("a request naming another host, or coming from another site, is refused", async () => {
     const url = rig.app.url;
     const evil = await fetch(`${url}/api/cards`, { headers: { host: "evil.example.com" } });

@@ -73,9 +73,24 @@ describe("collecting what the Pi held", () => {
       { id: "good", card: { id: "x3", verb: "note", text: "fine", project: A } },
     ]);
     try {
-      expect(await puller(pi.url).pullOnce()).toEqual({ taken: 1, refused: 2 });
+      const p = puller(pi.url);
+      expect(await p.pullOnce()).toEqual({ taken: 1, refused: 1 });
       expect((await rig.get("/api/cards")).json.cards.map((c: any) => c.id)).toEqual(["x3"]);
-      expect(pi.held).toEqual([]);
+      // The card signed with a key that is not installed yet stays on the Pi for later.
+      expect(pi.held.map((h) => h.id)).toEqual(["forged"]);
+      expect(p.lastError).toContain("forged");
+    } finally {
+      pi.stop();
+    }
+  });
+
+  test("a held card whose id a different card already has is kept on the Pi, not thrown away", async () => {
+    await rig.post("/api/cards", { id: "same", verb: "note", text: "the first words", project: A });
+    const pi = fakePi([{ id: "h0", card: { id: "same", verb: "note", text: "different words", project: A } }]);
+    try {
+      expect(await puller(pi.url).pullOnce()).toEqual({ taken: 0, refused: 0 });
+      expect(pi.held.length).toBe(1);
+      expect((await rig.get("/api/cards/same")).json.card.text).toBe("the first words");
     } finally {
       pi.stop();
     }

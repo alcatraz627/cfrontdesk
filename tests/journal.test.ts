@@ -71,7 +71,7 @@ describe("project journal", () => {
     git("commit", "-q", "--no-verify", "-am", "Second change");
 
     const gs = join(dir, "gs");
-    const doc = { tasks: [{ id: "7", subject: "Row from the tool", state: "ready", updated: new Date().toISOString() }], effective: { "7": "owner-gate" } };
+    const doc = { projects: [repo], tasks: [{ id: "7", subject: "Row from the tool", state: "ready", updated: new Date().toISOString() }, { subject: "A row with no id" }], effective: { "7": "owner-gate" } };
     writeFileSync(gs, `#!/bin/sh\nif [ "$1" = list ]; then echo "abc123def456  live  fresh  rows open 1/1  a goal"; else cat <<'EOF'\n${JSON.stringify(doc)}\nEOF\nfi\n`);
     chmodSync(gs, 0o755);
 
@@ -79,6 +79,9 @@ describe("project journal", () => {
     expect(j.sections.done.lines.map((l) => l.text).sort()).toEqual(["First change", "Second change"]);
     expect(j.sections.done.lines.every((l) => /^commit:[0-9a-f]{7,}$/.test(l.src))).toBe(true);
     expect(j.sections.waiting.lines.map((l) => `${l.text} [${l.src}]`)).toEqual(["Row from the tool [goal:abc123def456#7]"]);
+    // The goal tool also lists goals of other folders that share a name; those rows must not appear.
+    const elsewhere = buildJournal(join(dir, "elsewhere", "repo"), [], liveSources(gs), NOW + 5);
+    expect(elsewhere.sections.waiting.lines).toEqual([]);
   });
 
   test("a folder that is not a repository, with no goal tool, gives an empty journal", () => {

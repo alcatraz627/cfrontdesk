@@ -37,11 +37,12 @@ export function canonical(c: SignedFields): string {
 const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** True when `sig` is a valid ES256 signature of the card by the named key in `keysDir`. Never throws. */
-export function verifySignature(c: SignedFields, sig: Sig, keysDir: string): { ok: true } | { ok: false; why: string } {
+export function verifySignature(c: SignedFields, sig: Sig, keysDir: string): { ok: true } | { ok: false; why: string; unknownKey?: boolean } {
   if (sig.alg !== "ES256") return { ok: false, why: "only ES256 signatures are accepted" };
   if (typeof sig.key_id !== "string" || !KEY_ID.test(sig.key_id)) return { ok: false, why: "the key name is not valid" };
   const file = join(keysDir, `${sig.key_id}.pem`);
-  if (!existsSync(file)) return { ok: false, why: `no owner key called ${sig.key_id} is installed` };
+  // A key that is not installed yet may be installed later, so callers can tell this apart from a forgery.
+  if (!existsSync(file)) return { ok: false, why: `no owner key called ${sig.key_id} is installed`, unknownKey: true };
   try {
     const key = createPublicKey(readFileSync(file));
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return { ok: false, why: "the installed key is not a P-256 key" };

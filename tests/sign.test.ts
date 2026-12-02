@@ -74,6 +74,28 @@ describe("signed cards", () => {
     expect((await rig.post("/api/cards", signedBody(fields({ text: " padded " })))).status).toBe(422);
   });
 
+  test("broken Unicode is refused, signed or not", async () => {
+    expect((await rig.post("/api/cards", signedBody(fields({ text: "A\uD800Z" })))).status).toBe(400);
+    expect((await rig.post("/api/cards", { verb: "note", text: "A\uD800Z" })).status).toBe(400);
+  });
+
+  test("a signed card cannot be rewritten, and a follow-up goes out without its signature", async () => {
+    await rig.post("/api/cards", signedBody(fields({ id: "held1", nonce: "n-held" })));
+    const edit = await rig.post("/api/cards/held1/edit", { text: "something else" });
+    expect([edit.status, edit.json.error.code]).toEqual([409, "signed"]);
+
+    await rig.session("worker", "/work/alpha");
+    await rig.post("/api/cards", signedBody(fields({ id: "go1", nonce: "n-go", verb: "ask", session: "worker", project: null })));
+    await rig.app.loop.tick();
+    const first = (await rig.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "go1");
+    expect(first.contextPtr.card.sig).toMatchObject({ key_id: "day" });
+    expect(first.contextPtr.card.text).toBe("add a retry");
+    await rig.post("/api/cards/go1/followup", { text: "and one more thing" });
+    const later = (await rig.peer.check("worker", false)).messages.filter((m: any) => m.contextPtr?.card?.id === "go1").at(-1);
+    expect(later.body).toContain("and one more thing");
+    expect(later.contextPtr.card.sig).toBeNull();
+  });
+
   test("the published test vector verifies, and one changed byte does not", () => {
     const v = JSON.parse(readFileSync(join(import.meta.dir, "..", "docs", "signing-vector.json"), "utf8"));
     const keys = mkdtempSync(join(tmpdir(), "fd-vector-"));

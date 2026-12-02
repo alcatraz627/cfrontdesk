@@ -8,6 +8,7 @@
 
 import { existsSync } from "node:fs";
 import type { Card } from "./cards.ts";
+import { goalsOf } from "./goals.ts";
 
 export type SectionName = "now" | "queued" | "waiting" | "done";
 
@@ -124,17 +125,11 @@ export function liveSources(gsPath: string): JournalSources {
       });
     },
     rows(project) {
-      if (!existsSync(gsPath)) return [];
-      const ids = run([gsPath, "list", "--project", project]).split("\n").map((l) => l.trim().split(/\s+/)[0]).filter((id): id is string => !!id && /^[0-9a-f]{6,}$/.test(id));
       const rows: GoalRow[] = [];
-      for (const goal of ids) {
-        let doc: any;
-        try {
-          doc = JSON.parse(run([gsPath, "show", goal, "--json"]) || "null");
-        } catch {
-          doc = null;
-        }
-        for (const t of doc?.tasks ?? []) {
+      for (const { id: goal, doc } of goalsOf(gsPath, project)) {
+        for (const t of doc.tasks ?? []) {
+          // A row with no id of its own has no source to point at, so it is left out.
+          if (t.id === undefined || t.id === null || !/^[\w.-]+$/.test(String(t.id))) continue;
           rows.push({ goal, id: String(t.id), subject: String(t.subject ?? ""), state: String(doc.effective?.[t.id] ?? t.state ?? ""), gate: t.gate?.text ?? null, updated: seconds(t.updated) });
         }
       }
