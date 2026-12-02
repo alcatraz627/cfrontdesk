@@ -11,6 +11,7 @@ import { CardStore } from "./cards.ts";
 import type { Config } from "./config.ts";
 import { makeHandler } from "./http.ts";
 import type { Bus } from "./ipc.ts";
+import { liveSources, type JournalSources } from "./journal.ts";
 import { Loop } from "./loop.ts";
 
 export interface App {
@@ -20,7 +21,7 @@ export interface App {
   stop(): void;
 }
 
-export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean } = {}): App {
+export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources } = {}): App {
   const store = new CardStore(cfg.dbPath);
   const loop = new Loop(store, bus);
   const web = join(import.meta.dir, "..", "web");
@@ -32,6 +33,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean } = 
     maxRequestBodySize: 256 * 1024,
     fetch: makeHandler({
       hosts,
+      journal: opts.journal ?? liveSources(cfg.gs),
       store,
       loop,
       bus,

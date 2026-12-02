@@ -52,6 +52,8 @@ export function makeRig(): Rig {
   const cfg = loadConfig({
     FRONTDESK_HOME: join(home, "frontdesk"),
     FRONTDESK_IPC_SRC: IPC,
+    // Never the owner's real goal records: a path with nothing at it reads as no rows.
+    FRONTDESK_GS: join(home, "no-goal-tool"),
     FRONTDESK_IPC_SOCKET: sock,
     FRONTDESK_IPC_TOKENS: tokens,
   });

@@ -72,6 +72,24 @@ ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
 
 
+def jline(text, src, ago):
+    return dict(text=text, src=src, ts=NOW - ago)
+
+
+def jsec(*lines, more=0):
+    return dict(lines=list(lines), more=more)
+
+
+EMPTY_JOURNAL = dict(project="", built=NOW, sections=dict(now=jsec(), queued=jsec(), waiting=jsec(), done=jsec()))
+JOURNALS = dict(alpha=dict(project="/work/alpha", built=NOW, sections=dict(
+    now=jsec(jline("Wire the importer to the new queue", "goal:ca34a3fee86e#3", 600), jline("Sent: Is the hub still on port 3999?", "card:f1", 1200)),
+    queued=jsec(jline("Write the operator guide", "goal:ca34a3fee86e#5", 7200), jline("Held: look at the flaky upload test before the release goes out, it failed twice on Tuesday", "card:f4", 9000)),
+    waiting=jsec(jline("Ship it: approve the deploy when the change is built and tested", "goal:ca34a3fee86e#4", 3000), jline("Answered: Which port does the hub use?", "card:r1", 400)),
+    done=jsec(jline("Refuse other hosts and cross-site writes", "commit:ca2a8ae", 5000), jline("Rebuild the dashboard as a working tool", "commit:3a2b6bd", 40000), jline("Add the README and banner", "commit:480c93c", 90000),
+              jline("Card store, routing and replies", "goal:ca34a3fee86e#1", 100000), jline("Closed: rename the tab", "card:d1", 120000), jline("Fix the date column", "commit:1a2b3c4", 200000), more=7),
+)))
+
+
 def row(name, ok, detail=""):
     results.append((name, bool(ok), str(detail)))
 
@@ -90,6 +108,11 @@ def serve(page, mode):
         if mode.get("fail_read"):
             return route.abort()
         d = mode["data"]
+        jr = re.fullmatch(r"projects/([A-Za-z0-9_.-]+)/journal", path)
+        if jr:
+            if mode.get("fail_journal"):
+                return route.fulfill(status=500, content_type="application/json", body=json.dumps(dict(error=dict(code="internal", message="no"))))
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(journal=JOURNALS.get(jr.group(1), EMPTY_JOURNAL))))
         one = re.fullmatch(r"cards/([A-Za-z0-9_-]+)", path)
         if one:
             found = next((c for c in d["cards"]["cards"] + d["closed"]["cards"] if c["id"] == one.group(1)), None)
@@ -108,7 +131,7 @@ def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", d
     page.on("pageerror", lambda e: errors.append(str(e)))
     serve(page, mode)
     page.goto(url)
-    page.wait_for_selector(".fd-row, .fd-tr, .fd-event, #fd-view .fd-empty:not(.fd-loading)")
+    page.wait_for_selector(".fd-row, .fd-tr, .fd-event, .fd-jline, #fd-view .fd-empty:not(.fd-loading)")
     page.wait_for_timeout(80)
     return ctx, page, mode, errors
 
@@ -251,6 +274,22 @@ def main(url, browser):
     page.keyboard.press("4")
     row("4 shows what happened, newest first, under a day", page.locator(".fd-day").first.inner_text() == "Today" and "worker-7c answered" in page.locator(".fd-event").first.inner_text())
     shot(page, "recent-dark-1440")
+    page.keyboard.press("5")
+    page.wait_for_selector(".fd-jline")
+    alpha = page.locator(".fd-journal[data-journal='alpha']")
+    parts = alpha.locator(".fd-jpart h3").all_inner_texts()
+    row("5 shows a journal with four parts for a place", [p.split("\n")[0].strip() for p in parts] == ["Now", "Queued", "Waiting on you", "Done this week"], parts)
+    tips = alpha.locator(".fd-jsrc").evaluate_all("els => els.map(e => e.dataset.tip)")
+    row("every journal line says where it came from", len(tips) == alpha.locator(".fd-jline").count() == 12 and all(re.match(r"From (commit|goal row|card) \S+", t or "") for t in tips), tips)
+    row("lines left out of a part are counted, not hidden", "7 more not shown" in alpha.locator(".fd-jpart[data-part='done']").inner_text() and alpha.locator(".fd-jpart[data-part='done'] .fd-count").inner_text() == "13")
+    row("a place with nothing recorded says so in one sentence", "Nothing recorded here this week" in page.locator(".fd-journal[data-journal='billing-service']").inner_text())
+    over = page.evaluate(OVERFLOW)
+    row("the journal overflows nothing at 1440", over["page"] <= 0 and not over["controls"], over)
+    shot(page, "journal-dark-1440")
+    alpha.locator(".fd-jlink", has_text="Which port").click()
+    row("a journal line about a card opens that card", ANSWER in page.locator("#fd-detail").inner_text())
+    shot(page, "journal-card-open-dark-1440", full=False)
+    page.keyboard.press("Escape")
     page.keyboard.press("1")
     page.keyboard.press("?")
     row("? lists the keys in the page", "Next and previous card" in page.locator("#fd-detail").inner_text())
@@ -319,7 +358,7 @@ def main(url, browser):
 
     # Light theme from the OS, with nothing stored, in each view.
     light_bg = None
-    for view in ("list", "table", "board", "recent"):
+    for view in ("list", "table", "board", "recent", "journal"):
         ctx, page, mode, errors = open_page(browser, url, scheme="light", view=view)
         light_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
         if view == "list":
@@ -331,10 +370,25 @@ def main(url, browser):
         row(f"text contrast holds in light ({view})", not (bad := page.evaluate(CONTRAST)), bad)
         shot(page, f"{view}-light-1440-sm")
         ctx.close()
-    for view in ("table", "board", "recent"):
+    for view in ("table", "board", "recent", "journal"):
         ctx, page, mode, errors = open_page(browser, url, view=view)
         row(f"text contrast holds in dark ({view})", not (bad := page.evaluate(CONTRAST)), bad)
         ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, view="journal", fail_journal=True)
+    row("a journal that cannot be read says so", "could not be read" in page.locator(".fd-journal[data-journal='alpha']").inner_text() and not errors, errors)
+    shot(page, "journal-failed-read-dark-1440", full=False)
+    ctx.close()
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, scheme=scheme, phone=True, view="journal")
+        over = page.evaluate(OVERFLOW)
+        row(f"the journal overflows nothing on a phone ({scheme})", over["page"] <= 0 and not over["controls"], over)
+        shot(page, f"journal-{scheme}-390")
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, size="lg", view="journal")
+    over = page.evaluate(OVERFLOW)
+    row("the journal overflows nothing at the large size", over["page"] <= 0 and not over["controls"], over)
+    shot(page, "journal-dark-1440-lg")
+    ctx.close()
     ctx, page, mode, errors = open_page(browser, url, scheme="dark")
     dark_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
     page.locator("[data-kit-theme]").click()

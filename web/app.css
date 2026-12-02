@@ -185,6 +185,27 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 .fd-event-icon { grid-column: 1; grid-row: 1 / span 2; display: inline-flex; align-items: center; justify-content: center; width: calc(26px * var(--c)); height: calc(26px * var(--c)); border-radius: 50%; color: var(--text-2); background: var(--surface-2); }
 .fd-event-lead { font-weight: 600; color: var(--text); }
 
+/* Journal: four short lists per place, each line marked with where it came from. */
+.fd-journal { margin-top: var(--gap-3); padding: var(--gap-2) var(--gap-3) var(--gap-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.fd-journal-head { display: flex; align-items: center; gap: var(--gap-2); margin: 0 0 var(--gap-2); }
+.fd-journal-who { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: var(--fd-small); font-weight: 400; color: var(--text-2); }
+.fd-journal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(300px * var(--c))), 1fr)); gap: var(--gap-2) var(--gap-4); }
+.fd-jpart h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: var(--fd-small); font-weight: 600; color: var(--text-2); }
+.fd-jpart[data-part="waiting"]:has(li) h3 { color: var(--text); }
+.fd-jpart ul { list-style: none; margin: 0; padding: 0; }
+/* The finished list is the long one, so it takes the full width and flows into columns. */
+.fd-jpart[data-part="done"] { grid-column: 1 / -1; }
+.fd-jpart[data-part="done"] ul { columns: calc(300px * var(--c)); column-gap: var(--gap-4); }
+.fd-jpart[data-part="done"] li { break-inside: avoid; }
+.fd-jline { display: grid; grid-template-columns: calc(20px * var(--c)) minmax(0, 1fr) auto; align-items: baseline; column-gap: 8px; padding: 5px 0; border-top: 1px solid var(--border); }
+.fd-jsrc { display: inline-flex; align-self: center; color: var(--dim); }
+.fd-jtext { min-width: 0; overflow-wrap: anywhere; color: var(--text); text-align: left; }
+.fd-jlink { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.fd-jlink:hover { text-decoration: underline; }
+.fd-jline .fd-time { margin-left: 0; font-size: var(--fd-small); white-space: nowrap; }
+.fd-jnone, .fd-jmore { margin: 0; padding: 5px 0; border-top: 1px solid var(--border); font-size: var(--fd-small); color: var(--dim); }
+.fd-journal .fd-empty { border-top: 0; }
+
 /* The card you picked. */
 .fd-detail { position: sticky; top: var(--fd-bar); min-height: calc(100vh - var(--fd-bar)); max-height: calc(100vh - var(--fd-bar)); overflow-y: auto; padding: var(--gap-3); background: var(--surface); border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--gap-2); }
 .fd-detail-head { display: flex; align-items: center; justify-content: space-between; }
@@ -225,7 +246,7 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 @media (max-width: 820px) {
   .fd-bar { gap: var(--gap-2); padding: 6px 12px; }
   .fd-views { order: 5; flex: 1 1 100%; margin: 0; justify-content: space-between; }
-  .fd-viewtab { flex: 1; }
+  .fd-viewtab { flex: 1 1 0; min-width: 0; padding-inline: 4px; gap: 4px; justify-content: center; }
   .fd-search { order: 6; flex: 1 1 100%; }
   .fd-search input { width: 100%; flex: 1; }
   .fd-search kbd, #fd-keys, .fd-hint, kbd { display: none; }

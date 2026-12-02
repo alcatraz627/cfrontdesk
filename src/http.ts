@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb } from "./cards.ts";
 import type { Bus, Peer } from "./ipc.ts";
+import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
 
 export const VERSION = "0.1.0";
@@ -28,6 +29,8 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /** Where a project's journal reads its commits and goal rows. */
+  journal: JournalSources;
 }
 
 class HttpError extends Error {
@@ -295,6 +298,14 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (path === "/api/projects" && req.method === "GET") {
       const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
       return json({ projects: projects(d.store.list(), peers), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
+    }
+
+    if (seg[1] === "projects" && seg[2] && seg[3] === "journal" && req.method === "GET") {
+      const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
+      const cards = d.store.list();
+      const found = projects(cards, peers).find((p) => p.slug === seg[2]);
+      if (!found) throw new HttpError(404, "not_found", `no project called ${seg[2]}`);
+      return json({ journal: buildJournal(found.path, cards, d.journal, Math.floor(Date.now() / 1000)) });
     }
 
     throw new HttpError(404, "not_found", `no route for ${req.method} ${path}`);

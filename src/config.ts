@@ -24,6 +24,8 @@ export interface Config {
   ipcTokens: string | undefined;
   /** The shared page kit: colours, base styles and the theme switch every gcc page uses. */
   kit: { colors: string; css: string; js: string };
+  /** The goal tool the journal reads rows from and task cards file rows through. */
+  gs: string;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -37,6 +39,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ipcSrc: env.FRONTDESK_IPC_SRC ?? "/Users/alcatraz627/Code/Claude/claude-ipc/src",
     ipcSocket: env.FRONTDESK_IPC_SOCKET,
     ipcTokens: env.FRONTDESK_IPC_TOKENS,
+    gs: env.FRONTDESK_GS ?? join(homedir(), ".claude/scripts/goals/gs"),
     kit: {
       colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),
       css: env.FRONTDESK_KIT_CSS ?? join(homedir(), ".claude/scripts/pages/kit.css"),

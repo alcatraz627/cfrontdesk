@@ -412,6 +412,15 @@ describe("guards the review asked for", () => {
     expect((await rig.get("/api/cards/hx")).json.card.state).toBe("expired");
   });
 
+  test("a place has a journal over HTTP, and an unknown place is a 404", async () => {
+    await rig.post("/api/cards", { id: "jn", verb: "note", text: "remember the changelog", project: A });
+    const slug = (await rig.get("/api/projects")).json.projects.find((p: any) => p.path === A).slug;
+    const got = await rig.get(`/api/projects/${slug}/journal`);
+    expect(got.status).toBe(200);
+    expect(got.json.journal.sections.queued.lines.map((l: any) => l.src)).toEqual(["card:jn"]);
+    expect((await rig.get("/api/projects/no-such-place/journal")).status).toBe(404);
+  });
+
   test("a request naming another host, or coming from another site, is refused", async () => {
     const url = rig.app.url;
     const evil = await fetch(`${url}/api/cards`, { headers: { host: "evil.example.com" } });

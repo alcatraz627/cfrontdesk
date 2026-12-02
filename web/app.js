@@ -46,9 +46,17 @@
     { id: 'table', word: 'Table', icon: 'table', key: '2' },
     { id: 'board', word: 'Board', icon: 'board', key: '3' },
     { id: 'recent', word: 'Recent', icon: 'clock', key: '4' },
+    { id: 'journal', word: 'Journal', icon: 'journal', key: '5' },
   ];
+  const JOURNAL_PARTS = [
+    { id: 'now', title: 'Now', icon: 'work' },
+    { id: 'queued', title: 'Queued', icon: 'clock' },
+    { id: 'waiting', title: 'Waiting on you', icon: 'reply' },
+    { id: 'done', title: 'Done this week', icon: 'check' },
+  ];
+  const JOURNAL_SOURCE = { commit: ['commit', 'From commit'], goal: ['goal', 'From goal row'], card: ['note', 'From card'] };
   const KEYS = [
-    ['c', 'Write a card'], ['/', 'Find a card'], ['1 2 3 4', 'List, table, board, recent'],
+    ['c', 'Write a card'], ['/', 'Find a card'], ['1 2 3 4 5', 'List, table, board, recent, journal'],
     ['j k', 'Next and previous card'], ['Enter', 'Open the card and answer'], ['r', 'Reply or follow up'],
     ['e', 'Mark done'], ['s', 'Send a draft'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
     ['Esc', 'Close or step back'], ['?', 'Show these keys'],
@@ -74,6 +82,8 @@
     showKeys: false,
     data: null,
     threads: {},
+    journals: {},
+    journalFailed: {},
     loadedAt: null,
     order: [],
     known: new Set(),
@@ -476,6 +486,51 @@
     return out;
   }
 
+  // One block per place: four short lists nobody writes by hand, each line showing where it came from.
+  function journalView() {
+    const d = state.data;
+    state.order = [];
+    const places = d.projects.filter((p) => !state.filter || p.path === state.filter);
+    if (state.filter === 'unsorted' || !places.length) return [empty('A journal belongs to a place. Pick one on the left, or wait for an agent to start working in a folder.')];
+    return places.map((p) => {
+      const j = state.journals[p.slug];
+      const head = h('h2', { class: 'fd-journal-head' }, tile(p.path, 'is-small'), h('span', {}, p.slug),
+        p.live.length ? h('span', { class: 'fd-journal-who' }, p.live.map((s) => face(s.alias)), p.live.map((s) => s.alias).join(', ')) : null);
+      if (!j) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, state.journalFailed[p.slug] ? empty('The journal for this place could not be read.') : loading());
+      const total = JOURNAL_PARTS.reduce((n, part) => n + j.sections[part.id].lines.length, 0);
+      if (!total) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, empty('Nothing recorded here this week: no commits, goal rows or cards.'));
+      const line = (l) => {
+        const kind = l.src.split(':')[0];
+        const [ic, word] = JOURNAL_SOURCE[kind] || JOURNAL_SOURCE.card;
+        const ref = l.src.slice(kind.length + 1);
+        const mark = h('span', { class: 'fd-jsrc', 'data-tip': word + ' ' + ref, 'aria-label': word + ' ' + ref }, icon(ic));
+        const text = kind === 'card'
+          ? h('button', { type: 'button', class: 'fd-jtext fd-jlink', on: { click: () => select('card:' + ref) } }, l.text)
+          : h('span', { class: 'fd-jtext' }, l.text);
+        return h('li', { class: 'fd-jline', 'data-src': l.src }, mark, text, h('span', { class: 'fd-time' }, ago(l.ts)));
+      };
+      return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, h('div', { class: 'fd-journal-grid' }, JOURNAL_PARTS.map((part) => {
+        const s = j.sections[part.id];
+        return h('div', { class: 'fd-jpart', 'data-part': part.id },
+          h('h3', {}, icon(part.icon), part.title, s.lines.length ? h('span', { class: 'fd-count' }, String(s.lines.length + s.more)) : null),
+          s.lines.length ? h('ul', {}, s.lines.map(line)) : h('p', { class: 'fd-jnone' }, 'Nothing'),
+          s.more ? h('p', { class: 'fd-jmore' }, s.more + ' more not shown') : null);
+      })));
+    });
+  }
+  // A journal costs a few commands to build, so it is read when the view opens and then twice a minute.
+  let journalAt = 0;
+  async function loadJournals(now) {
+    if (state.view !== 'journal' || !state.data) return;
+    if (!now && Date.now() - journalAt < 30000) return;
+    journalAt = Date.now();
+    await Promise.all(state.data.projects.map(async (p) => {
+      try { state.journals[p.slug] = (await api('/api/projects/' + encodeURIComponent(p.slug) + '/journal')).journal; state.journalFailed[p.slug] = false; }
+      catch (e) { state.journalFailed[p.slug] = true; }
+    }));
+    drawAll(false);
+  }
+
   // the rail of places
 
   function drawRail(items, force) {
@@ -634,7 +689,7 @@
   function drawViews() {
     $('fd-views').replaceChildren(...VIEWS.map((v) => h('button', { type: 'button', role: 'tab', class: 'kit-btn fd-viewtab', 'aria-selected': String(state.view === v.id), 'data-tip': v.word + ' (' + v.key + ')', 'data-view': v.id, on: { click: () => setView(v.id) } }, icon(v.icon), h('span', {}, v.word))));
   }
-  function setView(id) { state.view = id; store('fd-view', id); drawViews(); drawAll(true); }
+  function setView(id) { state.view = id; store('fd-view', id); drawViews(); drawAll(true); loadJournals(true); }
 
   function drawAll(force) {
     const items = buildItems();
@@ -642,7 +697,7 @@
     drawPlace();
     const shown = visible(items);
     const d = state.data;
-    const sig = d ? JSON.stringify([state.view, shown, state.sel, state.sort, state.showDone, state.view === 'recent' ? d.recent : 0, state.filter, state.query]) : 'loading';
+    const sig = d ? JSON.stringify([state.view, shown, state.sel, state.sort, state.showDone, state.view === 'recent' ? d.recent : 0, state.filter, state.query, state.view === 'journal' ? [state.journals, state.journalFailed, d.projects] : 0]) : 'loading';
     zone('fd-view', sig, () => {
       if (!d) return [state.failed ? empty('Not loaded yet.') : loading()];
       $('fd-view').dataset.view = state.view;
@@ -652,7 +707,7 @@
       const note = state.filter || state.query.trim() ? h('p', { class: 'fd-filter' },
         h('span', {}, (where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '') + (state.filter && state.filter !== 'unsorted' ? ' New cards go there too.' : '')),
         button('Show everything', 'all', () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); })) : null;
-      return [note, state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : listView(shown)];
+      return [note, state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown)];
     }, force);
     drawDetail(force);
     if (d) {
@@ -702,6 +757,7 @@
     }
     busy = false;
     drawAll(false);
+    loadJournals(false);
   }
 
   // keys
@@ -728,7 +784,7 @@
     if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
     else if (k === '/') { e.preventDefault(); $('fd-search').focus(); }
     else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
-    else if ('1234'.includes(k)) setView(VIEWS['1234'.indexOf(k)].id);
+    else if ('12345'.includes(k)) setView(VIEWS['12345'.indexOf(k)].id);
     else if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
     else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); }
     else if (k === '[') stepPlace(-1);
