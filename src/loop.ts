@@ -1,0 +1,252 @@
+/**
+ * The loop: the part of frontdesk that moves cards along without anyone watching.
+ *
+ * Each pass retires cards that ran out of time, reads the owner's mailbox for
+ * replies, sends cards that now have somewhere to go, and checks whether sent
+ * cards were seen or lost. All state is in the card store, so stopping and
+ * starting the loop is safe. No model is involved anywhere in this file.
+ */
+
+import { basename } from "node:path";
+import type { Bus, Peer } from "./ipc.ts";
+import { CardError, type Card, type CardStore, type HoldReason, type Verb } from "./cards.ts";
+
+const KIND: Record<Verb, "inform" | "query" | "request"> = {
+  note: "inform",
+  ask: "query",
+  task: "request",
+  steer: "request",
+};
+
+/** A card that keeps bouncing is left held for the owner instead of being sent again. */
+export const MAX_ATTEMPTS = 4;
+
+export function projectAddress(dir: string): string {
+  return `proj:${dir}`;
+}
+
+/** True when a session's working folder is the project folder or sits inside it. */
+export function within(cwd: string, project: string): boolean {
+  return cwd === project || cwd.startsWith(project.endsWith("/") ? project : `${project}/`);
+}
+
+/** Where a card should go right now, or why it has to wait. */
+export function target(card: Card, peers: Peer[]): { to: string } | { hold: HoldReason } {
+  if (card.session) {
+    const p = peers.find((x) => x.alias === card.session);
+    if (p?.live) return { to: p.alias };
+  }
+  if (card.project) {
+    const project = card.project;
+    if (peers.some((p) => p.live && within(p.cwd, project))) return { to: projectAddress(project) };
+    return { hold: card.session ? "session-gone" : "no-live-session" };
+  }
+  return { hold: card.session ? "session-gone" : "no-target" };
+}
+
+export function cardBody(card: Card): string {
+  const where = card.project ? ` for ${basename(card.project)}` : "";
+  return `Owner card ${card.id} (${card.verb})${where}\n\n${card.text}`;
+}
+
+function stamp(card: Card): Record<string, unknown> {
+  return { id: card.id, verb: card.verb, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export class Loop {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private running: Promise<void> | null = null;
+  /** The last failure to reach the broker, shown on the health endpoint. */
+  brokerError: string | null = null;
+  /** The last thing that went wrong with a single card, kept for the log. */
+  lastError: string | null = null;
+
+  constructor(
+    private store: CardStore,
+    private bus: Bus,
+    private now: () => number = () => Math.floor(Date.now() / 1000),
+  ) {}
+
+  start(everyMs: number): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.tick(), everyMs);
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /**
+   * Run one pass. Calls that arrive while a pass is running wait for that pass.
+   * This never rejects: a broker hiccup is recorded and the next pass tries again.
+   */
+  tick(): Promise<void> {
+    if (!this.running) {
+      this.running = this.pass()
+        .catch((e: unknown) => {
+          this.lastError = message(e);
+        })
+        .finally(() => {
+          this.running = null;
+        });
+    }
+    return this.running;
+  }
+
+  private async pass(): Promise<void> {
+    this.expire();
+    let peers: Peer[];
+    try {
+      await this.bus.ready();
+      peers = await this.bus.peers();
+      // Replies are read before anything is sent, so a card answered a moment ago is never sent again.
+      await this.readMail();
+      this.brokerError = null;
+    } catch (e) {
+      this.brokerError = message(e);
+      for (const c of this.store.list({ state: "captured" })) this.store.move(c.id, "held", { reason: "broker-down" });
+      return;
+    }
+    await this.route(peers);
+    await this.follow(peers);
+  }
+
+  /** Do one card's step, and never let its failure stop the cards after it. */
+  private async each(cards: Card[], step: (card: Card) => Promise<void> | void): Promise<void> {
+    for (const card of cards) {
+      try {
+        await step(card);
+      } catch (e) {
+        this.lastError = `card ${card.id}: ${message(e)}`;
+      }
+    }
+  }
+
+  private expire(): void {
+    const t = this.now();
+    for (const state of ["captured", "held"] as const) {
+      for (const c of this.store.list({ state })) {
+        if (c.expires !== null && c.expires <= t) this.store.move(c.id, "expired");
+      }
+    }
+  }
+
+  private async route(peers: Peer[]): Promise<void> {
+    const waiting = [...this.store.list({ state: "captured" }), ...this.store.list({ state: "held" })].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+    await this.each(waiting, async (card) => {
+      const t = target(card, peers);
+      if ("hold" in t) {
+        if (card.state !== "held" || card.reason !== t.hold) this.store.move(card.id, "held", { reason: t.hold });
+        return;
+      }
+      if (card.attempts >= MAX_ATTEMPTS) return;
+      await this.sendCard(card, t.to);
+    });
+  }
+
+  private async sendCard(card: Card, to: string): Promise<void> {
+    let sent: { msgId: string; conversationId: string | null };
+    try {
+      sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card), conversationId: card.conversationId, card: stamp(card) });
+    } catch (e) {
+      this.brokerError = message(e);
+      if (card.state !== "held" || card.reason !== "broker-down") this.store.move(card.id, "held", { reason: "broker-down" });
+      return;
+    }
+    this.store.addEntry({ cardId: card.id, msgId: sent.msgId, kind: "sent", from: "user", body: card.text, ts: this.now() });
+    // The owner may have withdrawn the card while it was going out. Then the message is taken back too.
+    const fresh = this.store.get(card.id);
+    if (fresh.state !== "captured" && fresh.state !== "held") {
+      await this.bus.cancel(sent.msgId).catch(() => {});
+      return;
+    }
+    this.store.move(card.id, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId, attempt: true });
+  }
+
+  /** Take back every message a card sent that nobody has answered, so no agent is chased for it. */
+  private async recall(cardId: string): Promise<void> {
+    for (const e of this.store.thread(cardId)) {
+      if (e.kind === "sent") await this.bus.cancel(e.msgId).catch(() => {});
+    }
+  }
+
+  /** The owner is done with a card. Its open asks are withdrawn so the agent is not reminded about it. */
+  async close(cardId: string): Promise<Card> {
+    const card = this.store.get(cardId);
+    if (card.state === "closed") throw new CardError("bad_move", `card ${cardId} is already closed`);
+    if (card.state !== "answered" && card.state !== "draft") await this.recall(cardId);
+    return this.store.move(cardId, "closed");
+  }
+
+  /**
+   * Send more text on a card that is already with an agent.
+   *
+   * The broker has no "reply to a reply", so a follow-up is a new question in the
+   * same conversation, sent to whoever answered last if they are still around.
+   */
+  async followUp(cardId: string, text: string): Promise<Card> {
+    const card = this.store.get(cardId);
+    const withAgent = card.state === "routed" || card.state === "delivered" || card.state === "claimed" || card.state === "answered";
+    if (!withAgent || !card.routedTo) throw new CardError("bad_move", `card ${cardId} is ${card.state} and is not with an agent`);
+    const thread = this.store.thread(cardId);
+    const peers = await this.bus.peers();
+    const lastAgent = [...thread].reverse().find((e) => e.kind === "reply" || e.kind === "progress")?.from;
+    const to = lastAgent && peers.some((p) => p.alias === lastAgent && p.live) ? lastAgent : card.routedTo;
+    const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}`, conversationId: card.conversationId, card: stamp(card) });
+    this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
+    if (card.state === "routed") return this.store.get(cardId);
+    return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });
+  }
+
+  private async readMail(): Promise<void> {
+    const mail = await this.bus.ownerMail();
+    // A question the owner dealt with somewhere else has left the mailbox, so it leaves the list too.
+    this.store.settleInbound(mail.map((m) => m.id));
+    for (const m of mail) {
+      if (m.kind !== "response") {
+        // The broker's own notices are housekeeping, not a question from an agent.
+        if (m.from !== "ipc") this.store.addInbound({ msgId: m.id, from: m.from, kind: m.kind, body: m.body, ts: m.ts });
+        continue;
+      }
+      const cardId = m.corrId ? this.store.cardOfMessage(m.corrId) : null;
+      if (!cardId) continue;
+      const fromBroker = m.from === "ipc";
+      const body = m.declined ? `Declined to take this.${m.body ? ` ${m.body}` : ""}` : m.body;
+      const fresh = this.store.addEntry({ cardId, msgId: m.id, kind: fromBroker ? "notice" : m.terminal ? "reply" : "progress", from: m.from, body, ts: m.ts });
+      if (!fresh || fromBroker) continue;
+      const card = this.store.get(cardId);
+      const open = card.state === "routed" || card.state === "delivered" || card.state === "claimed";
+      if (m.terminal && open) this.store.move(cardId, "answered");
+      else if (!m.terminal && (card.state === "routed" || card.state === "delivered")) this.store.move(cardId, "claimed");
+    }
+  }
+
+  /** See whether sent cards were shown to a session, and pull back any that nobody ever saw. */
+  private async follow(peers: Peer[]): Promise<void> {
+    const inFlight = [...this.store.list({ state: "routed" }), ...this.store.list({ state: "delivered" }), ...this.store.list({ state: "claimed" })];
+    await this.each(inFlight, async (card) => {
+      const lastSent = [...this.store.thread(card.id)].reverse().find((e) => e.kind === "sent");
+      if (!lastSent) return;
+      const states = await this.bus.deliveries(lastSent.msgId).catch(() => [] as string[]);
+      if (states.includes("accepted") && card.state !== "claimed") {
+        this.store.move(card.id, "claimed");
+        return;
+      }
+      const shown = states.some((s) => s === "delivered" || s === "surfaced" || s === "consumed");
+      if (card.state === "routed" && shown) {
+        this.store.move(card.id, "delivered");
+        return;
+      }
+      // Only a card no session has seen is pulled back. Once an agent has it, a quiet
+      // session is still working, and sending the card again would hand it the task twice.
+      const direct = card.routedTo && !card.routedTo.startsWith("proj:") ? card.routedTo : null;
+      if (card.state === "routed" && direct && !peers.some((p) => p.alias === direct && p.live)) {
+        await this.recall(card.id);
+        this.store.move(card.id, "held", { reason: "session-gone" });
+      }
+    });
+  }
+}

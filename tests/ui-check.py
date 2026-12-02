@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Checks that the Frontdesk dashboard keeps its promises, in the states people actually meet.
+
+Every /api/ request is answered by a stand-in here, so running this sends no card to any
+agent. It drives the page by keyboard and by pointer through all four views, drafts, a
+broken broker, an empty desk, a failed load and a failed send, at desktop and phone
+widths, in both themes.
+
+Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder]
+Exit 0 when every row passes, 1 otherwise.
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+NOW = int(time.time())
+A = "/Users/someone/Code/alpha"
+B = "/Users/someone/Code/billing-service"
+
+
+def card(cid, verb, text, state, **kw):
+    base = dict(id=cid, verb=verb, text=text, project=A, session=None, state=state, reason=None, routedTo="worker-7c",
+                conversationId="conv-1", created=NOW - 900, updated=NOW - 300, expires=None, nonce=None, sig=None, attempts=1)
+    return {**base, **kw}
+
+
+def entry(cid, mid, kind, who, body, ago):
+    return {"cardId": cid, "msgId": mid, "kind": kind, "from": who, "body": body, "ts": NOW - ago}
+
+
+REPLY = card("r1", "ask", "Which port does the service hub listen on, and is it claimed in the ledger?", "answered")
+ANSWER = "It listens on 3999. The ledger lists it under service-hub, claimed on the first of the month."
+FLIGHT = [
+    card("f1", "task", "Add a health route to the hub and cover it with a test.", "routed", routedTo=f"proj:{A}", updated=NOW - 60),
+    card("f2", "ask", "Is the migration safe to run twice?", "delivered", updated=NOW - 120),
+    card("f3", "task", "Write the readme for the billing service, including how to run it locally without the payment sandbox, what each environment variable does, and which of the three seed scripts to run first on a clean machine. Then add a section on the nightly reconciliation job: where its logs go, how to re-run a single day by hand, and what to check before telling finance the numbers are final.", "claimed", project=B, routedTo="ledger-2a"),
+    card("f4", "note", "The staging database moves on Friday.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0),
+    card("f5", "steer", "Stay out of the build folder.", "held", reason="session-gone", session="worker-7c", routedTo=None),
+    card("f6", "ask", "Did the nightly run finish?", "held", reason="broker-down", routedTo=None),
+]
+UNSORTED = card("u1", "note", "Idea: a weekly digest of what every project shipped.", "held", reason="no-target", project=None, routedTo=None, attempts=0)
+DRAFT = card("dr1", "task", "Draft: tidy the docs folder", "draft", routedTo=None, attempts=0, updated=NOW - 30)
+CLOSED = card("d1", "note", "The hub moved to port 3999.", "closed", updated=NOW - 90000)
+THREADS = {"r1": [entry("r1", "m1", "sent", "user", REPLY["text"], 320), entry("r1", "m9", "reply", "worker-7c", ANSWER, 280)]}
+FULL = dict(
+    waiting=dict(replies=[dict(card=REPLY, last=THREADS["r1"][1], thread=THREADS["r1"])],
+                 asks=[dict(msgId="m20", **{"from": "ledger-2a"}, kind="query", body="May I delete the old cache folder? It is 4 GB and nothing reads it.", ts=NOW - 100, answered=False)],
+                 unsorted=[UNSORTED]),
+    cards=dict(cards=[REPLY, *FLIGHT, UNSORTED, DRAFT]),
+    projects=dict(projects=[dict(slug="alpha", path=A, live=[dict(alias="worker-7c", status="live")], open=5, held=1),
+                            dict(slug="billing-service", path=B, live=[], open=2, held=1)],
+                  sessions=[dict(alias="worker-7c", cwd=A, status="live")]),
+    health=dict(ok=True, broker="up", brokerError=None, held=3, version="0.1.0"),
+    closed=dict(cards=[CLOSED]),
+    recent=dict(recent=[dict(card=REPLY, kind="reply", **{"from": "worker-7c"}, body=ANSWER, ts=NOW - 280),
+                        dict(card=REPLY, kind="sent", **{"from": "user"}, body=REPLY["text"], ts=NOW - 320),
+                        dict(card=CLOSED, kind="created", **{"from": "user"}, body=CLOSED["text"], ts=NOW - 90000)]),
+)
+EMPTY = dict(waiting=dict(replies=[], asks=[], unsorted=[]), cards=dict(cards=[]), projects=dict(projects=[], sessions=[]),
+             health=dict(ok=True, broker="up", brokerError=None, held=0, version="0.1.0"), closed=dict(cards=[]), recent=dict(recent=[]))
+SENTENCES = {"f1": "Not seen yet.", "f2": "Seen by worker-7c.", "f3": "Being worked on by ledger-2a.", "f4": "Waiting for someone to open billing-service",
+             "f5": "went away before answering", "f6": "The message broker cannot be reached"}
+MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
+ELLIPSIS = re.compile(r"…|\.\.\.")
+results = []
+
+
+def row(name, ok, detail=""):
+    results.append((name, bool(ok), str(detail)))
+
+
+def serve(page, mode):
+    """mode is a dict the test can change while the page runs: data, fail_read, fail_post, posts."""
+    def api(route):
+        req = route.request
+        path = req.url.split("/api/", 1)[1]
+        if req.method == "POST":
+            mode["posts"].append((path, json.loads(req.post_data or "{}")))
+            if mode.get("fail_post"):
+                return route.fulfill(status=500, content_type="application/json", body=json.dumps(dict(error=dict(code="internal", message="The stand-in refused it"))))
+            body = dict(card=card("new", "note", "x", "held", reason="no-target", project=None, routedTo=None), created=True, ok=True, thread=[])
+            return route.fulfill(content_type="application/json", body=json.dumps(body))
+        if mode.get("fail_read"):
+            return route.abort()
+        d = mode["data"]
+        one = re.fullmatch(r"cards/([A-Za-z0-9_-]+)", path)
+        if one:
+            found = next((c for c in d["cards"]["cards"] + d["closed"]["cards"] if c["id"] == one.group(1)), None)
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(card=found, thread=THREADS.get(one.group(1), []))))
+        key = next((k for k in ("waiting", "projects", "health", "recent") if path.startswith(k)), "closed" if "state=closed" in path else "cards")
+        route.fulfill(content_type="application/json", body=json.dumps(d[key]))
+    page.route("**/api/**", api)
+
+
+def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", **mode_kw):
+    ctx = browser.new_context(viewport=dict(width=width, height=height), color_scheme=scheme, has_touch=phone, is_mobile=phone)
+    ctx.add_init_script(f"try{{localStorage.setItem('fd-size','{size}');localStorage.setItem('fd-view','\"{view}\"')}}catch(e){{}}")
+    page = ctx.new_page()
+    mode = dict(data=data, posts=[], **mode_kw)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    serve(page, mode)
+    page.goto(url)
+    page.wait_for_selector(".fd-row, .fd-tr, .fd-event, #fd-view .fd-empty:not(.fd-loading)")
+    page.wait_for_timeout(80)
+    return ctx, page, mode, errors
+
+
+def shot(page, name, full=True):
+    if OUT:
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(OUT / f"{name}.png"), full_page=full)
+
+
+ALL_TEXT = "document.body.innerText + ' ' + [...document.querySelectorAll('[aria-label],[data-tip],[title],[placeholder]')].map(e => [e.getAttribute('aria-label'), e.dataset.tip, e.title, e.getAttribute('placeholder')].join(' ')).join(' ')"
+OVERFLOW = """() => ({page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    controls: [...document.querySelectorAll('button, summary, h2, th, kbd')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim().slice(0, 40))})"""
+# Contrast of every visible piece of text against the background actually behind it, on
+# the colours the browser resolved. Disabled controls are left out, as WCAG leaves them out.
+CONTRAST = """() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d', {willReadFrequently: true});
+  const rgba = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const lum = ([r, g, b]) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const behind = el => { let base = rgba(getComputedStyle(document.body).backgroundColor); const chain = []; for (let e = el; e && e !== document.documentElement; e = e.parentElement) chain.unshift(e);
+    for (const e of chain) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > 0) base = [0, 1, 2].map(i => c[i] * c[3] + base[i] * (1 - c[3])).concat(1); } return base; };
+  const bad = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (!el.offsetParent || el.closest('[disabled], svg')) continue;
+    if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+    const cs = getComputedStyle(el); const fg = rgba(cs.color); const bg = behind(el);
+    const mixed = [0, 1, 2].map(i => fg[i] * fg[3] + bg[i] * (1 - fg[3]));
+    const a = lum(mixed), b = lum(bg); const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const px = parseFloat(cs.fontSize); const large = px >= 24 || (px >= 18.66 && parseInt(cs.fontWeight) >= 700);
+    if (ratio < (large ? 3 : 4.5)) bad.push(el.textContent.trim().slice(0, 30) + ' ' + ratio.toFixed(2));
+  }
+  return [...new Set(bad)]; }"""
+BRAND_FILLED = """() => { const probe = getComputedStyle(document.querySelector('.fd-kind[aria-checked="true"]')).backgroundColor;
+    return [...document.querySelectorAll('button')].filter(b => b.offsetParent && !b.disabled && getComputedStyle(b).backgroundColor === probe).map(b => b.textContent.trim()); }"""
+OPAQUE = """sel => { const el = document.querySelector(sel); const r = el.getBoundingClientRect(); const hits = [];
+    for (let y = r.top + 8; y < Math.min(r.bottom, innerHeight) - 8; y += 14) for (const x of [r.left + 16, r.left + r.width / 2, r.right - 16]) { const e = document.elementFromPoint(x, y); if (e && !e.closest(sel)) hits.push(e.className || e.tagName); }
+    const bg = getComputedStyle(el).backgroundColor; return {hits: hits.slice(0, 5), clear: /, 0\\)$|transparent/.test(bg)}; }"""
+
+
+def posts_to(mode, path):
+    return [p for p in mode["posts"] if p[0] == path]
+
+
+def main(url, browser):
+    # The full desk as a list, dark, at laptop width.
+    ctx, page, mode, errors = open_page(browser, url)
+    text = page.evaluate(ALL_TEXT)
+    row("no script errors on load", not errors, errors)
+    found = ELLIPSIS.search(text)
+    row("no three dots or ellipsis anywhere", not found, text[max(0, found.start() - 30):found.end() + 10] if found else "")
+    found = MACHINE.search(text)
+    row("no machine word reaches the screen", not found, text[max(0, found.start() - 30):found.end() + 10] if found else "")
+    heads = page.locator("#fd-view h2").all_inner_texts()
+    row("the list groups cards by what they need: you, drafts, agents, done", [h.split("\n")[0] for h in heads] == ["Needs you", "Drafts", "Out with agents", "Done"], heads)
+    row("an answer shows in its row with no interaction", ANSWER[:20] in page.locator(".fd-row[data-sel='card:r1']").inner_text())
+    row("an unread answer carries a mark", page.locator(".fd-row[data-sel='card:r1'] .fd-unseen").count() == 1)
+    row("only the chosen kind is filled while Send is empty", page.evaluate(BRAND_FILLED) == ["Note"], page.evaluate(BRAND_FILLED))
+    row("the text box has focus on a laptop", page.evaluate("document.activeElement.id") == "fd-text")
+    row("with one place busy, a new card is aimed there and the box says so", page.locator("#fd-place-name").inner_text() == "alpha" and page.locator("#fd-text").get_attribute("placeholder") == "Write a note for alpha" and page.locator("#fd-send-word").inner_text() == "Send")
+    over = page.evaluate(OVERFLOW)
+    row("nothing overflows at 1440", over["page"] <= 0 and not over["controls"], over)
+    row("text contrast holds in dark", not (bad := page.evaluate(CONTRAST)), bad)
+    faded = page.evaluate("[...document.querySelectorAll('.fd-row')].filter(r => getComputedStyle(r).opacity !== '1' || r.getAnimations().length).length")
+    row("rows already on the desk at load are drawn at full strength", faded == 0, faded)
+    tiles = page.evaluate("""() => { const c = s => [...document.querySelectorAll(s)].map(e => getComputedStyle(e).backgroundColor);
+        return {rail: c(".fd-placecard[data-place$='alpha'] .fd-tile"), row: c(".fd-row[data-sel='card:f2'] .fd-tile"), other: c(".fd-placecard[data-place$='billing-service'] .fd-tile")}; }""")
+    row("a place has one colour everywhere and differs from its neighbour", tiles["rail"] and tiles["rail"][0] == tiles["row"][0] and tiles["rail"][0] != tiles["other"][0], tiles)
+    badge = page.locator(".fd-placecard[data-place$='alpha'] .fd-badge").evaluate_all("els => els.map(e => e.getAttribute('aria-label'))")
+    row("a place says what is going on there, with a name on each count", "1 need you" in badge and any("out with agents" in b for b in badge), badge)
+    long_row = page.locator(".fd-row[data-sel='card:f3'] .fd-said")
+    row("long text in a row fades out instead of being cut", "is-long" in long_row.get_attribute("class") and "gradient" in long_row.evaluate("e => getComputedStyle(e).maskImage || getComputedStyle(e).webkitMaskImage"))
+    shot(page, "list-dark-1440-sm")
+
+    # Keyboard: move, open, switch views, find, show the keys.
+    page.keyboard.press("Escape")
+    page.keyboard.press("j")
+    first = page.evaluate("document.querySelector('.fd-row.is-sel')?.dataset.sel")
+    page.keyboard.press("j")
+    second = page.evaluate("document.querySelector('.fd-row.is-sel')?.dataset.sel")
+    row("j walks the cards and opens each beside the list", first == "ask:m20" and second == "card:r1" and page.locator("#fd-detail").is_visible(), (first, second))
+    row("opening an answer clears its mark and shows the whole exchange", page.locator(".fd-row[data-sel='card:r1'] .fd-unseen").count() == 0 and ANSWER in page.locator("#fd-detail").inner_text())
+    shot(page, "list-detail-open-dark-1440", full=False)
+    page.keyboard.press("r")
+    row("r puts the cursor in the reply box", page.evaluate("document.activeElement.dataset.draft") == "detail")
+    page.keyboard.type("And the staging one?")
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_timeout(150)
+    fu = posts_to(mode, "cards/r1/followup")
+    row("Cmd+Enter sends the follow-up", len(fu) == 1 and fu[0][1]["text"] == "And the staging one?", mode["posts"])
+    page.keyboard.press("Escape")
+    page.keyboard.press("e")
+    page.wait_for_timeout(150)
+    row("e marks the picked card done", len(posts_to(mode, "cards/r1/close")) == 1, mode["posts"])
+
+    seen = {}
+    for cid in SENTENCES:
+        page.locator(f".fd-row[data-sel='card:{cid}']").click()
+        seen[cid] = page.locator("#fd-detail").inner_text()
+    missing = [cid for cid, s in SENTENCES.items() if s not in seen[cid]]
+    row("each of the six whereabouts has its own sentence", not missing, missing)
+
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    before = len(mode["posts"])
+    page.keyboard.press("x")
+    armed = len(mode["posts"]) == before and page.locator("#fd-detail button", has_text="Confirm withdraw").count() == 1
+    page.keyboard.press("x")
+    page.wait_for_timeout(150)
+    row("withdrawing takes two presses", armed and len(posts_to(mode, "cards/f2/close")) == 1, mode["posts"][-2:])
+
+    page.locator(".fd-row[data-sel='card:dr1']").click()
+    ed = page.locator("#fd-detail textarea.fd-edit")
+    row("a draft opens as something you can rewrite", ed.count() == 1 and ed.input_value() == DRAFT["text"])
+    ed.fill("Tidy the docs folder and fix the links")
+    page.keyboard.press("Meta+s")
+    page.wait_for_timeout(150)
+    saved = posts_to(mode, "cards/dr1/edit")
+    row("Cmd+S saves the rewritten draft", saved and saved[-1][1]["text"] == "Tidy the docs folder and fix the links", saved)
+    page.wait_for_timeout(600)
+    page.keyboard.press("Escape")
+    page.keyboard.press("s")
+    page.wait_for_timeout(150)
+    row("s sends the picked draft", len(posts_to(mode, "cards/dr1/send")) == 1, mode["posts"][-2:])
+    shot(page, "draft-editor-dark-1440", full=False)
+
+    page.keyboard.press("2")
+    row("2 shows the table", page.locator("table.fd-table tbody tr").count() == 11, page.locator("table.fd-table tbody tr").count())
+    page.locator(".fd-th", has_text="Place").click()
+    places = page.locator("table.fd-table tbody tr td:nth-child(3)").all_inner_texts()
+    row("pressing a column heading sorts by it and says so", page.locator("th[aria-sort='ascending']").count() == 1 and places == sorted(places), places)
+    shot(page, "table-dark-1440")
+    page.keyboard.press("Escape")
+    page.keyboard.press("3")
+    lanes = page.locator(".fd-lane h2").all_inner_texts()
+    row("3 shows the board with a lane for each place a card can be", [l.split("\n")[0] for l in lanes] == ["Drafts", "Waiting to go out", "Sent", "With an agent", "Needs you", "Done"], lanes)
+    in_wait = page.locator(".fd-lane[data-lane='waiting'] .fd-row").evaluate_all("els => els.map(e => e.dataset.sel).sort()")
+    row("held cards sit in the waiting lane with their reason in words", in_wait == ["card:f4", "card:f5", "card:f6", "card:u1"] and "Pulled back" in page.locator(".fd-lane[data-lane='waiting']").inner_text(), in_wait)
+    over = page.evaluate(OVERFLOW)
+    row("the board scrolls inside its own box, not the page", over["page"] <= 0, over)
+    shot(page, "board-dark-1440")
+    page.keyboard.press("4")
+    row("4 shows what happened, newest first, under a day", page.locator(".fd-day").first.inner_text() == "Today" and "worker-7c answered" in page.locator(".fd-event").first.inner_text())
+    shot(page, "recent-dark-1440")
+    page.keyboard.press("1")
+    page.keyboard.press("?")
+    row("? lists the keys in the page", "Next and previous card" in page.locator("#fd-detail").inner_text())
+    shot(page, "keys-dark-1440", full=False)
+    page.keyboard.press("Escape")
+    page.keyboard.press("/")
+    page.keyboard.type("migration")
+    row("/ finds cards by their words", page.locator("#fd-view .fd-row").count() == 1, page.locator("#fd-view .fd-row").count())
+    page.locator("#fd-search").fill("")
+    page.keyboard.press("Escape")
+    page.keyboard.press("]")
+    note = page.locator(".fd-filter").inner_text() if page.locator(".fd-filter").count() else ""
+    row("a filter says what it shows, what it hides, and how to leave it", "Showing only alpha." in note and "2 more need you elsewhere." in note and "Show everything" in note, note)
+    row("] steps to the next place and shows only its cards",page.locator(".fd-placecard[aria-pressed='true'] .fd-placecard-name").inner_text() == "alpha" and page.locator(".fd-row[data-sel='card:f3']").count() == 0)
+    page.keyboard.press("[")
+
+    # Writing: marks pick the kind and the place, keys send and save.
+    page.keyboard.press("c")
+    page.keyboard.type("? @bill Is the sandbox key rotated")
+    kind = page.locator(".fd-capture .fd-kind[aria-checked='true']").inner_text()
+    row("typing a mark and a place name sets both and leaves only the words", kind == "Question" and page.locator("#fd-place-name").inner_text() == "billing-service" and page.locator("#fd-text").input_value() == "Is the sandbox key rotated", (kind, page.locator("#fd-place-name").inner_text(), page.locator("#fd-text").input_value()))
+    row("the marks are shown where you type, not left to memory", "Start with" in page.locator("#fd-hint").inner_text())
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+    sent = posts_to(mode, "cards")
+    row("Cmd+Enter posts one card with that kind and place", len(sent) == 1 and sent[0][1]["verb"] == "ask" and sent[0][1]["project"] == B and sent[0][1]["draft"] is False, sent)
+    row("the box is cleared, keeps focus and says what happened", page.locator("#fd-text").input_value() == "" and page.evaluate("document.activeElement.id") == "fd-text" and "Question saved." in page.locator("#fd-sent").inner_text())
+    page.keyboard.type("Half a thought")
+    page.keyboard.press("Meta+s")
+    page.wait_for_timeout(150)
+    row("Cmd+S keeps what you wrote as a draft", posts_to(mode, "cards")[-1][1]["draft"] is True and "saved as a draft" in page.locator("#fd-sent").inner_text())
+    mode["fail_post"] = True
+    page.locator("#fd-text").fill("This one fails")
+    page.locator("#fd-send").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Not sent')")
+    row("a failed send says so and keeps the text", page.locator("#fd-text").input_value() == "This one fails")
+    mode["fail_post"] = False
+    before = len(posts_to(mode, "cards"))
+    page.locator("#fd-text").fill("Sent in a hurry")
+    page.keyboard.press("Meta+Enter")
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_timeout(300)
+    row("two quick presses send one card", len(posts_to(mode, "cards")) == before + 1, posts_to(mode, "cards")[before:])
+    page.locator("#fd-place").click()
+    page.locator(".fd-place-opt", has_text="Unsorted").first.click()
+    row("with no place chosen the button does not claim to send", page.locator("#fd-send-word").inner_text() == "Keep unsorted" and "to sort later" in page.locator("#fd-text").get_attribute("placeholder"))
+    page.locator("#fd-text").fill("unsent words")
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    row("words you had not sent are still there after a reload", page.locator("#fd-text").input_value() == "unsent words")
+    page.locator("#fd-text").fill("")
+
+    # A refresh must not wipe an answer being written.
+    page.locator(".fd-row[data-sel='ask:m20']").click()
+    page.locator("#fd-detail textarea").fill("Yes, delete it")
+    changed = json.loads(json.dumps(FULL))
+    changed["waiting"]["asks"].append(dict(msgId="m21", **{"from": "worker-7c"}, kind="query", body="Second question?", ts=NOW, answered=False))
+    mode["data"] = changed
+    page.wait_for_selector(".fd-row[data-sel='ask:m21']", timeout=9000)
+    row("a refresh keeps a half-written answer", page.locator("#fd-detail textarea").input_value() == "Yes, delete it")
+    mode["data"] = FULL
+    page.locator("#fd-place").click()
+    row("the place list names live and empty places in words", "1 agent working here" in page.locator("#fd-place-panel").inner_text() and "Nobody here now" in page.locator("#fd-place-panel").inner_text())
+    shot(page, "place-list-open-dark-1440", full=False)
+    ctx.close()
+
+    # Light theme from the OS, with nothing stored, in each view.
+    light_bg = None
+    for view in ("list", "table", "board", "recent"):
+        ctx, page, mode, errors = open_page(browser, url, scheme="light", view=view)
+        light_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+        if view == "list":
+            # Pressed, checked and hovered surfaces are where quiet text most often drops under the floor.
+            page.locator(".fd-row[data-sel='card:r1']").click()
+            page.locator(".fd-placecard[data-place$='billing-service']").click()
+            page.locator("#fd-place").click()
+            page.locator(".fd-place-opt", has_text="Unsorted").hover()
+        row(f"text contrast holds in light ({view})", not (bad := page.evaluate(CONTRAST)), bad)
+        shot(page, f"{view}-light-1440-sm")
+        ctx.close()
+    for view in ("table", "board", "recent"):
+        ctx, page, mode, errors = open_page(browser, url, view=view)
+        row(f"text contrast holds in dark ({view})", not (bad := page.evaluate(CONTRAST)), bad)
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, scheme="dark")
+    dark_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+    page.locator("[data-kit-theme]").click()
+    row("the page follows the OS theme and the switch works", light_bg != dark_bg and page.evaluate("getComputedStyle(document.body).backgroundColor") != dark_bg, (light_bg, dark_bg))
+    ctx.close()
+
+    # Larger sizes keep the layout.
+    for size in ("md", "lg"):
+        ctx, page, mode, errors = open_page(browser, url, size=size)
+        page.locator(".fd-row[data-sel='card:r1']").click()
+        over = page.evaluate(OVERFLOW)
+        beside = page.evaluate("document.querySelector('.fd-rail').getBoundingClientRect().right <= document.querySelector('.fd-capture').getBoundingClientRect().left && document.querySelector('.fd-detail').getBoundingClientRect().left >= document.querySelector('.fd-capture').getBoundingClientRect().right")
+        row(f"{size} keeps three columns and overflows nothing at 1440", beside and over["page"] <= 0 and not over["controls"], over)
+        shot(page, f"list-detail-dark-1440-{size}")
+        ctx.close()
+
+    for width in (1024, 820):
+        ctx, page, mode, errors = open_page(browser, url, width=width)
+        over = page.evaluate(OVERFLOW)
+        page.locator(".fd-row[data-sel='card:r1']").click()
+        solid = page.evaluate(OPAQUE, "#fd-detail")
+        row(f"nothing overflows at {width}, and the picked card covers what is under it", over["page"] <= 0 and not over["controls"] and not solid["hits"] and not solid["clear"], (over, solid))
+        shot(page, f"list-detail-dark-{width}", full=False)
+        ctx.close()
+
+    # Phone.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, scheme=scheme, phone=True)
+        over = page.evaluate(OVERFLOW)
+        row(f"nothing overflows on a phone ({scheme})", over["page"] <= 0 and not over["controls"], over)
+        small = page.evaluate("[...document.querySelectorAll('button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 47.5).map(b => (b.textContent.trim() || b.getAttribute('aria-label')) + ' ' + b.getBoundingClientRect().height)")
+        row(f"every control is at least 48 tall on a phone ({scheme})", not small, small)
+        gap = page.evaluate("window.innerHeight - document.querySelector('.fd-capture').getBoundingClientRect().bottom")
+        row(f"the capture box sits at the bottom of a phone ({scheme})", abs(gap) <= 1, gap)
+        solid = page.evaluate(OPAQUE, ".fd-capture")
+        row(f"nothing shows through the pinned capture box ({scheme})", not solid["hits"] and not solid["clear"], solid)
+        strip = page.evaluate("(() => { const r = document.querySelector('.fd-rail'); const t = [...r.querySelectorAll('.fd-placecard')].map(c => Math.round(c.getBoundingClientRect().top)); return new Set(t).size === 1 && r.scrollWidth >= r.clientWidth; })()")
+        row(f"places are one strip across the top of a phone ({scheme})", strip)
+        row(f"text contrast holds on a phone ({scheme})", not (bad := page.evaluate(CONTRAST)), bad)
+        shot(page, f"list-{scheme}-390-phone", full=False)
+        page.locator(".fd-row[data-sel='card:r1']").tap()
+        page.wait_for_timeout(100)
+        solid = page.evaluate(OPAQUE, "#fd-detail")
+        named = page.locator("#fd-detail button", has_text="Done").is_visible()
+        row(f"tapping a card opens a solid sheet with named actions ({scheme})", not solid["hits"] and not solid["clear"] and named, solid)
+        small = page.evaluate("[...document.querySelectorAll('#fd-detail button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 47.5).map(b => (b.textContent.trim() || b.getAttribute('aria-label')) + ' ' + b.getBoundingClientRect().height)")
+        row(f"every control in the sheet is at least 48 tall ({scheme})", not small, small)
+        row(f"text contrast holds in the sheet ({scheme})", not (bad := page.evaluate(CONTRAST)), bad)
+        shot(page, f"sheet-{scheme}-390-phone", full=False)
+        ctx.close()
+    for view in ("table", "board", "recent"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, phone=True, view=view)
+        over = page.evaluate(OVERFLOW)
+        row(f"the {view} view does not widen a phone", over["page"] <= 0, over)
+        shot(page, f"{view}-dark-390-phone", full=False)
+        ctx.close()
+
+    # An empty desk.
+    ctx, page, mode, errors = open_page(browser, url, data=EMPTY)
+    t = page.inner_text("#fd-shell")
+    row("each empty zone stays and says what belongs there", all(s in t for s in ["Nothing needs you.", "Nothing is out with an agent.", "No places yet."]), t)
+    row("text contrast holds on an empty desk", not (bad := page.evaluate(CONTRAST)), bad)
+    shot(page, "empty-dark-1440")
+    ctx.close()
+
+    # A broken broker is named in the bar.
+    broken = json.loads(json.dumps(FULL))
+    broken["health"]["broker"] = "down"
+    ctx, page, mode, errors = open_page(browser, url, data=broken)
+    row("a broker that is down is named in the bar and said once, loudly, at the top", page.locator("#fd-health.is-bad", has_text="Message broker unreachable").count() == 1 and "go out when it is back" in page.locator("#fd-notice").inner_text())
+    shot(page, "broker-down-dark-1440", full=False)
+    ctx.close()
+
+    # A failed first load, then recovery.
+    ctx = browser.new_context(viewport=dict(width=1440, height=1000), color_scheme="dark")
+    page = ctx.new_page()
+    mode = dict(data=FULL, posts=[], fail_read=True)
+    serve(page, mode)
+    page.goto(url)
+    page.wait_for_selector("#fd-notice:not([hidden])")
+    row("a failed load says so in plain words", "Frontdesk is not answering" in page.locator("#fd-notice").inner_text())
+    shot(page, "failed-load-dark-1440", full=False)
+    mode["fail_read"] = False
+    page.wait_for_selector(".fd-row", timeout=9000)
+    row("the notice goes away when loading works again", page.locator("#fd-notice").is_hidden() and "Connected" in page.locator("#fd-health").inner_text())
+    mode["fail_read"] = True
+    page.wait_for_selector("#fd-notice:not([hidden])", timeout=9000)
+    row("a later failure keeps the rows and says when they are from", page.locator(".fd-row").count() > 0 and "This is what it showed at" in page.locator("#fd-notice").inner_text())
+    ctx.close()
+
+
+if __name__ == "__main__":
+    server = subprocess.Popen(["bun", "run", str(ROOT / "tests" / "serve-web.ts")], stdout=subprocess.PIPE, text=True, cwd=ROOT)
+    try:
+        base = server.stdout.readline().strip()
+        with sync_playwright() as p:
+            try:
+                b = p.chromium.launch()
+            except Exception:
+                # This Playwright wants a browser build that is not downloaded. Use the newest one that is.
+                shells = sorted((Path.home() / "Library/Caches/ms-playwright").glob("chromium_headless_shell-*/*/chrome-headless-shell"))
+                if not shells:
+                    raise
+                b = p.chromium.launch(executable_path=str(shells[-1]))
+            try:
+                main(base + "/", b)
+            except Exception as e:
+                row("the check ran to the end", False, repr(e)[:600])
+            b.close()
+    finally:
+        server.terminate()
+    width = max(len(n) for n, _, _ in results)
+    for name, ok, detail in results:
+        print(f"{'pass' if ok else 'FAIL'}  {name.ljust(width)}  {'' if ok else detail[:300]}")
+    failed = [n for n, ok, _ in results if not ok]
+    print(f"\n{len(results) - len(failed)} of {len(results)} pass")
+    sys.exit(1 if failed else 0)

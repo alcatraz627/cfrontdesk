@@ -1,0 +1,46 @@
+/**
+ * Where frontdesk keeps its data and how it reaches the message broker.
+ *
+ * Everything is read once from the environment so a test can point the whole
+ * service at a throwaway folder and a scratch broker.
+ */
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export interface Config {
+  /** Folder for the card database and anything else frontdesk owns. */
+  home: string;
+  dbPath: string;
+  /** Address to listen on. Port 0 asks the system for a free one (tests). */
+  host: string;
+  port: number;
+  /** How often the loop looks for work when nothing has nudged it. */
+  tickMs: number;
+  /** Source folder of claude-ipc, whose client is imported by path. */
+  ipcSrc: string;
+  /** Broker socket and token folder. Undefined means claude-ipc's own defaults. */
+  ipcSocket: string | undefined;
+  ipcTokens: string | undefined;
+  /** The shared page kit: colours, base styles and the theme switch every gcc page uses. */
+  kit: { colors: string; css: string; js: string };
+}
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+  const home = env.FRONTDESK_HOME ?? join(homedir(), ".frontdesk");
+  return {
+    home,
+    dbPath: env.FRONTDESK_DB ?? join(home, "frontdesk.sqlite"),
+    host: env.FRONTDESK_HOST ?? "127.0.0.1",
+    port: Number(env.FRONTDESK_PORT ?? 0),
+    tickMs: Number(env.FRONTDESK_TICK_MS ?? 3000),
+    ipcSrc: env.FRONTDESK_IPC_SRC ?? "/Users/alcatraz627/Code/Claude/claude-ipc/src",
+    ipcSocket: env.FRONTDESK_IPC_SOCKET,
+    ipcTokens: env.FRONTDESK_IPC_TOKENS,
+    kit: {
+      colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),
+      css: env.FRONTDESK_KIT_CSS ?? join(homedir(), ".claude/scripts/pages/kit.css"),
+      js: env.FRONTDESK_KIT_JS ?? join(homedir(), ".claude/scripts/pages/kit.js"),
+    },
+  };
+}

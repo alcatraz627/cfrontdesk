@@ -1,0 +1,289 @@
+/**
+ * The HTTP face of frontdesk: what the dashboards and the phone talk to.
+ *
+ * Every route answers JSON. Anything that changes state must carry the
+ * `x-frontdesk` header, which a web page on another site cannot send without
+ * the browser asking first, so a stray page cannot post cards on the owner's behalf.
+ */
+
+import { existsSync } from "node:fs";
+import { basename, isAbsolute, join, normalize } from "node:path";
+import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb } from "./cards.ts";
+import type { Bus, Peer } from "./ipc.ts";
+import { within, type Loop } from "./loop.ts";
+
+export const VERSION = "0.1.0";
+
+export interface Deps {
+  store: CardStore;
+  loop: Loop;
+  bus: Bus;
+  /** Folder holding the dashboard's files, or null when there is none to serve. */
+  webDir: string | null;
+  /** Files of the shared page kit, served under /kit/ so this page uses the one token source. */
+  kit: Record<string, string>;
+}
+
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    detail: string,
+  ) {
+    super(detail);
+  }
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function parseCard(raw: unknown): NewCard {
+  if (typeof raw !== "object" || raw === null) throw new HttpError(400, "bad_card", "the body must be a JSON object");
+  const b = raw as Record<string, unknown>;
+  const id = b.id === undefined ? crypto.randomUUID() : b.id;
+  if (typeof id !== "string" || !ID.test(id)) throw new HttpError(400, "bad_card", "id must be 1 to 64 letters, digits, dashes or underscores");
+  if (typeof b.verb !== "string" || !(VERBS as readonly string[]).includes(b.verb)) {
+    throw new HttpError(400, "bad_card", `verb must be one of ${VERBS.join(", ")}`);
+  }
+  if (typeof b.text !== "string" || b.text.trim() === "" || b.text.length > 8000) {
+    throw new HttpError(400, "bad_card", "text must be 1 to 8000 characters");
+  }
+  const project = b.project ?? null;
+  if (project !== null && (typeof project !== "string" || !isAbsolute(project))) {
+    throw new HttpError(400, "bad_card", "project must be an absolute folder path");
+  }
+  const session = b.session ?? null;
+  if (session !== null && (typeof session !== "string" || session.length > 128)) throw new HttpError(400, "bad_card", "session must be a session name");
+  const num = (v: unknown, name: string): number | null => {
+    if (v === undefined || v === null) return null;
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new HttpError(400, "bad_card", `${name} must be a number of seconds`);
+    return Math.floor(v);
+  };
+  return {
+    id,
+    verb: b.verb as Verb,
+    text: b.text.trim(),
+    project: project === null ? null : normalize(project).replace(/\/+$/, "") || "/",
+    session,
+    created: num(b.created, "created") ?? undefined,
+    expires: num(b.expires, "expires"),
+    nonce: typeof b.nonce === "string" ? b.nonce : null,
+    sig: (b.sig as NewCard["sig"]) ?? null,
+    draft: b.draft === true,
+  };
+}
+
+/** The fields of an edit, each checked the same way a new card's are. */
+function parseEdit(raw: unknown): { text?: string; verb?: Verb; project?: string | null; session?: string | null } {
+  const b = (raw ?? {}) as Record<string, unknown>;
+  const out: { text?: string; verb?: Verb; project?: string | null; session?: string | null } = {};
+  if (b.text !== undefined) {
+    if (typeof b.text !== "string" || b.text.trim() === "" || b.text.length > 8000) throw new HttpError(400, "bad_card", "text must be 1 to 8000 characters");
+    out.text = b.text.trim();
+  }
+  if (b.verb !== undefined) {
+    if (typeof b.verb !== "string" || !(VERBS as readonly string[]).includes(b.verb)) throw new HttpError(400, "bad_card", `verb must be one of ${VERBS.join(", ")}`);
+    out.verb = b.verb as Verb;
+  }
+  if (b.project !== undefined) {
+    if (b.project !== null && (typeof b.project !== "string" || !isAbsolute(b.project))) throw new HttpError(400, "bad_card", "project must be an absolute folder path");
+    out.project = b.project === null ? null : normalize(b.project).replace(/\/+$/, "") || "/";
+  }
+  if (b.session !== undefined) {
+    if (b.session !== null && (typeof b.session !== "string" || b.session.length > 128)) throw new HttpError(400, "bad_card", "session must be a session name");
+    out.session = b.session as string | null;
+  }
+  return out;
+}
+
+interface ProjectView {
+  slug: string;
+  path: string;
+  live: { alias: string; status: string }[];
+  open: number;
+  held: number;
+}
+
+function projects(cards: Card[], peers: Peer[]): ProjectView[] {
+  const paths = new Set<string>();
+  for (const c of cards) if (c.project) paths.add(c.project);
+  // A session's folder is a project of its own unless it sits inside one we already know.
+  for (const p of peers.filter((x) => x.live)) {
+    if (![...paths].some((known) => within(p.cwd, known))) paths.add(p.cwd);
+  }
+  const taken = new Map<string, number>();
+  return [...paths].sort().map((path) => {
+    const base = basename(path) || "root";
+    const n = (taken.get(base) ?? 0) + 1;
+    taken.set(base, n);
+    const mine = cards.filter((c) => c.project === path && c.state !== "closed" && c.state !== "expired");
+    return {
+      slug: n === 1 ? base : `${base}-${n}`,
+      path,
+      live: peers.filter((p) => p.live && within(p.cwd, path)).map((p) => ({ alias: p.alias, status: p.status })),
+      open: mine.length,
+      held: mine.filter((c) => c.state === "held").length,
+    };
+  });
+}
+
+async function body(req: Request): Promise<unknown> {
+  try {
+    return await req.json();
+  } catch {
+    throw new HttpError(400, "bad_json", "the body is not valid JSON");
+  }
+}
+
+function textOf(raw: unknown): string {
+  const t = (raw as { text?: unknown } | null)?.text;
+  if (typeof t !== "string" || t.trim() === "" || t.length > 8000) throw new HttpError(400, "bad_text", "text must be 1 to 8000 characters");
+  return t.trim();
+}
+
+const MIME: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  svg: "image/svg+xml",
+  json: "application/json; charset=utf-8",
+  png: "image/png",
+  ico: "image/x-icon",
+};
+
+function serveFile(webDir: string, pathname: string): Response | null {
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const full = normalize(join(webDir, rel));
+  if (!full.startsWith(webDir) || !existsSync(full)) return null;
+  const ext = full.slice(full.lastIndexOf(".") + 1);
+  return new Response(Bun.file(full), { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } });
+}
+
+export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
+  const route = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const seg = path.split("/").filter(Boolean);
+    const write = req.method === "POST";
+    if (write && req.headers.get("x-frontdesk") !== "1") throw new HttpError(403, "missing_header", "state changes need the x-frontdesk header");
+
+    if (seg[0] !== "api") {
+      if (req.method !== "GET") throw new HttpError(405, "bad_method", "only GET is served here");
+      const kitFile = seg[0] === "kit" && seg[1] ? d.kit[seg[1]] : undefined;
+      if (kitFile && existsSync(kitFile)) {
+        const ext = kitFile.slice(kitFile.lastIndexOf(".") + 1);
+        return new Response(Bun.file(kitFile), { headers: { "content-type": MIME[ext] ?? "text/plain", "cache-control": "no-cache" } });
+      }
+      const file = d.webDir ? serveFile(d.webDir, path) : null;
+      if (file) return file;
+      throw new HttpError(404, "not_found", `nothing at ${path}`);
+    }
+
+    if (path === "/api/health" && req.method === "GET") {
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, version: VERSION });
+    }
+
+    if (path === "/api/cards" && write) {
+      const { card, created } = d.store.add(parseCard(await body(req)));
+      if (created) await d.loop.tick();
+      return json({ card: d.store.get(card.id), created });
+    }
+
+    if (path === "/api/cards" && req.method === "GET") {
+      const state = url.searchParams.get("state");
+      if (state && !(STATES as readonly string[]).includes(state)) throw new HttpError(400, "bad_state", `state must be one of ${STATES.join(", ")}`);
+      const project = url.searchParams.get("project") ?? undefined;
+      return json({ cards: d.store.list({ state: (state as State | null) ?? undefined, project, open: url.searchParams.get("open") === "1" }) });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg.length === 3 && req.method === "GET") {
+      return json({ card: d.store.get(seg[2]), thread: d.store.thread(seg[2]) });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
+      const card = await d.loop.followUp(seg[2], textOf(await body(req)));
+      return json({ card, thread: d.store.thread(card.id) });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg[3] === "edit" && write) {
+      const card = d.store.edit(seg[2], parseEdit(await body(req)));
+      if (card.state !== "draft") await d.loop.tick();
+      return json({ card: d.store.get(card.id) });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg[3] === "send" && write) {
+      d.store.move(seg[2], "captured");
+      await d.loop.tick();
+      return json({ card: d.store.get(seg[2]) });
+    }
+
+    if (path === "/api/recent" && req.method === "GET") {
+      return json({ recent: d.store.recent() });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg[3] === "assign" && write) {
+      const b = (await body(req)) as { project?: unknown; session?: unknown } | null;
+      const project = b?.project;
+      const session = b?.session;
+      if (project !== undefined && project !== null && (typeof project !== "string" || !isAbsolute(project))) {
+        throw new HttpError(400, "bad_card", "project must be an absolute folder path");
+      }
+      if (session !== undefined && session !== null && typeof session !== "string") throw new HttpError(400, "bad_card", "session must be a session name");
+      d.store.retarget(seg[2], { project: project as string | null | undefined, session: session as string | null | undefined });
+      await d.loop.tick();
+      return json({ card: d.store.get(seg[2]) });
+    }
+
+    if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
+      return json({ card: await d.loop.close(seg[2]) });
+    }
+
+    if (path === "/api/waiting" && req.method === "GET") {
+      const cards = d.store.list({ open: true });
+      return json({
+        replies: cards
+          .filter((c) => c.state === "answered")
+          .map((c) => {
+            const thread = d.store.thread(c.id);
+            return { card: c, last: thread.findLast((e) => e.kind === "reply") ?? null, thread };
+          }),
+        asks: d.store.inbound(true),
+        unsorted: cards.filter((c) => c.state === "held" && c.reason === "no-target"),
+      });
+    }
+
+    if (seg[1] === "inbound" && seg[2] && seg[3] === "reply" && write) {
+      const text = textOf(await body(req));
+      // Only a question that was really put to the owner can be answered here.
+      const asked = d.store.findInbound(seg[2]);
+      if (!asked) throw new HttpError(404, "not_found", `no question ${seg[2]} is waiting for an answer`);
+      if (asked.answered) throw new HttpError(409, "bad_move", "that question has already been answered");
+      await d.bus.reply(seg[2], text);
+      d.store.markInboundAnswered(seg[2]);
+      return json({ ok: true });
+    }
+
+    if (path === "/api/projects" && req.method === "GET") {
+      const peers = await d.bus.peers().catch(() => [] as Peer[]);
+      return json({ projects: projects(d.store.list(), peers), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
+    }
+
+    throw new HttpError(404, "not_found", `no route for ${req.method} ${path}`);
+  };
+
+  return async (req) => {
+    try {
+      return await route(req);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status);
+      if (e instanceof CardError) {
+        const status = e.code === "not_found" ? 404 : e.code === "bad_card" ? 400 : 409;
+        return json({ error: { code: e.code, message: e.message } }, status);
+      }
+      return json({ error: { code: "internal", message: e instanceof Error ? e.message : String(e) } }, 500);
+    }
+  };
+}

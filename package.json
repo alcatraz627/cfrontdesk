@@ -1,0 +1,16 @@
+{
+  "name": "frontdesk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Owner cards for Claude Code sessions: capture from anywhere, delivered through claude-ipc, tracked to an answer.",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit",
+    "start": "bun run src/main.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.claude/wal.*
+.claude/output/
+.claude/session-notes/
+_*.claude.md
+# Working notes between agent sessions. They name private projects, so they stay local.
+docs/csync-brief.md
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

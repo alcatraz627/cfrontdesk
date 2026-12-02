@@ -1,0 +1,3 @@
+{"ts":"2026-12-02T19:55:00Z","surface":"frontdesk dashboard","problem":"capture, waiting, in flight, projects layout and voice","outcome":"direction","closed_by":"memo 20261203-0112: a desk, not a board"}
+{"ts":"2026-12-02T19:55:00Z","surface":"frontdesk dashboard","problem":"colour and token source","outcome":"no-direction","closed_by":"gcc page kit colors.css and kit.css already answer it (visual-design.md one product, one system)"}
+{"ts":"2026-12-02T19:55:00Z","surface":"frontdesk dashboard","problem":"journal view","outcome":"no-direction","closed_by":"not built yet; no data to design against"}

@@ -1,0 +1,784 @@
+// Frontdesk's dashboard: write cards for agents, see where each one is, answer what came back.
+//
+// One set of items is drawn four ways (list, table, board, recent). Every action
+// has a button and a key. The page polls and redraws a region only when what it
+// shows changed, so text being written is never wiped by a refresh.
+
+(function () {
+  'use strict';
+
+  const POLL_MS = 4000;
+  const $ = (id) => document.getElementById(id);
+
+  // The four kinds of card. `mark` is what the owner can type first to pick the kind.
+  const KINDS = [
+    { verb: 'note', word: 'Note', icon: 'note', mark: '-', help: 'Read at the agent’s next pause. No answer expected.' },
+    { verb: 'ask', word: 'Question', icon: 'ask', mark: '?', help: 'Wakes an agent and waits for an answer.' },
+    { verb: 'task', word: 'Task', icon: 'task', mark: '!', help: 'Asks an agent to take this on.' },
+    { verb: 'steer', word: 'Steer', icon: 'steer', mark: '>', help: 'Changes what an agent is doing now.' },
+  ];
+  const kindOf = (verb) => KINDS.find((k) => k.verb === verb) || KINDS[0];
+
+  // Where a card is, as the owner would say it. `col` is its column on the board.
+  const STAGES = {
+    draft: { word: 'Draft', icon: 'pencil', col: 'drafts' },
+    unsorted: { word: 'Unsorted', icon: 'inbox', col: 'waiting' },
+    waiting: { word: 'Waiting', icon: 'clock', col: 'waiting' },
+    pulled: { word: 'Pulled back', icon: 'alert', col: 'waiting', tone: 'warn' },
+    blocked: { word: 'Blocked', icon: 'alert', col: 'waiting', tone: 'bad' },
+    sent: { word: 'Sent', icon: 'send', col: 'sent' },
+    seen: { word: 'Seen', icon: 'eye', col: 'agent' },
+    working: { word: 'Working', icon: 'work', col: 'agent' },
+    answered: { word: 'Answered', icon: 'reply', col: 'you' },
+    asked: { word: 'Asks you', icon: 'ask', col: 'you' },
+    done: { word: 'Done', icon: 'check', col: 'done' },
+  };
+  const COLUMNS = [
+    { id: 'drafts', title: 'Drafts', empty: 'Nothing saved for later.' },
+    { id: 'waiting', title: 'Waiting to go out', empty: 'Nothing is held back.' },
+    { id: 'sent', title: 'Sent', empty: 'Nothing unseen.' },
+    { id: 'agent', title: 'With an agent', empty: 'No agent has a card.' },
+    { id: 'you', title: 'Needs you', empty: 'Nothing needs you.' },
+    { id: 'done', title: 'Done', empty: 'Nothing finished yet.' },
+  ];
+  const VIEWS = [
+    { id: 'list', word: 'List', icon: 'list', key: '1' },
+    { id: 'table', word: 'Table', icon: 'table', key: '2' },
+    { id: 'board', word: 'Board', icon: 'board', key: '3' },
+    { id: 'recent', word: 'Recent', icon: 'clock', key: '4' },
+  ];
+  const KEYS = [
+    ['c', 'Write a card'], ['/', 'Find a card'], ['1 2 3 4', 'List, table, board, recent'],
+    ['j k', 'Next and previous card'], ['Enter', 'Open the card and answer'], ['r', 'Reply or follow up'],
+    ['e', 'Mark done'], ['s', 'Send a draft'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
+    ['Esc', 'Close or step back'], ['?', 'Show these keys'],
+    ['⌘ Enter', 'Send what you are writing'], ['⌘ S', 'Save it as a draft'],
+    ['? ! > -', 'Start a card with one to pick question, task, steer or note'], ['@name', 'Start a card with a place name to aim it'],
+  ];
+
+  function stored(key, fallback) {
+    try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
+  }
+  function store(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private mode */ } }
+
+  const state = {
+    view: stored('fd-view', 'list'),
+    // Always starts as a note: a kind left over from last week must not turn today's note into a steer.
+    verb: 'note',
+    place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
+    filter: null, // a project path, or 'unsorted'
+    query: '',
+    sort: stored('fd-sort', { by: 'updated', dir: -1 }),
+    sel: null,
+    showDone: false,
+    showKeys: false,
+    data: null,
+    threads: {},
+    loadedAt: null,
+    order: [],
+    known: new Set(),
+    settled: false,
+    armed: null,
+  };
+  const seen = new Set(stored('fd-seen', []));
+
+  // small helpers
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat(3)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+    return el;
+  }
+  function icon(name, extra) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'kit-i' + (extra ? ' ' + extra : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#kit-i-' + name);
+    svg.append(use);
+    return svg;
+  }
+  const kbd = (k) => h('kbd', {}, k);
+  // A named button with an icon, and its key shown beside the word when it has one.
+  function button(label, iconName, onClick, opts) {
+    const o = opts || {};
+    return h('button', { type: 'button', class: 'kit-btn' + (o.cls ? ' ' + o.cls : ''), disabled: o.disabled, 'data-act': o.act, on: { click: onClick } }, icon(iconName), h('span', {}, label), o.key ? kbd(o.key) : null);
+  }
+  // An icon-only button for a dense row: it carries a tooltip and a spoken name.
+  // After one is pressed the next press waits a moment: when a row moves away, a second
+  // quick click must not land on the row that slid under the pointer.
+  let lastQuick = 0;
+  function quick(label, iconName, onClick, key) {
+    return h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-quick', 'aria-label': label, 'data-tip': label + (key ? ' (' + key + ')' : ''), on: { click: (e) => {
+      e.stopPropagation();
+      if (Date.now() - lastQuick < 450) return;
+      lastQuick = Date.now();
+      onClick(e);
+    } } }, icon(iconName));
+  }
+  const baseName = (p) => (p || '').split('/').filter(Boolean).pop() || p || '';
+
+  function ago(ts) {
+    const s = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+    if (s < 60) return 'just now';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + ' min ago';
+    const hr = Math.floor(m / 60);
+    if (hr < 24) return hr + (hr === 1 ? ' hour ago' : ' hours ago');
+    const d = Math.floor(hr / 24);
+    return d + (d === 1 ? ' day ago' : ' days ago');
+  }
+  const clock = (date) => date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function dayWord(ts) {
+    const d = new Date(ts * 1000);
+    const today = new Date();
+    const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    if (days === 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+
+  async function api(path, body) {
+    const init = body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1' }, body: JSON.stringify(body) };
+    // A request that never reached the service is reported in the page's words, not the browser's.
+    const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j.error && j.error.message) || 'The request failed');
+    return j;
+  }
+  const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
+
+  // Each place keeps one colour and two letters, so it can be recognised at a glance anywhere.
+  // Blues through magentas only: green, amber and red are kept for "fine", "careful" and "broken".
+  const HUES = [205, 225, 250, 275, 300, 325];
+  function hueOf(path) { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return HUES[n % HUES.length]; }
+  function tile(path, cls) {
+    if (!path) return h('span', { class: 'fd-tile fd-tile-none ' + (cls || ''), 'aria-hidden': 'true' }, icon('inbox'));
+    const name = baseName(path);
+    const parts = name.split(/[-_. ]+/).filter(Boolean);
+    const letters = (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
+    return h('span', { class: 'fd-tile ' + (cls || ''), style: '--h:' + hueOf(path), 'aria-hidden': 'true' }, letters);
+  }
+  const face = (alias) => h('span', { class: 'fd-face', 'aria-hidden': 'true' }, alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase());
+
+  function who(card) {
+    if (!card.routedTo) return '';
+    return card.routedTo.startsWith('proj:') ? 'whoever is working in ' + baseName(card.routedTo.slice(5)) : card.routedTo;
+  }
+  function stageOf(card) {
+    switch (card.state) {
+      case 'draft': return 'draft';
+      case 'captured': case 'routed': return 'sent';
+      case 'delivered': return 'seen';
+      case 'claimed': return 'working';
+      case 'answered': return 'answered';
+      case 'closed': case 'expired': return 'done';
+      default:
+        if (card.reason === 'no-target') return 'unsorted';
+        if (card.reason === 'session-gone') return 'pulled';
+        if (card.reason === 'broker-down') return 'blocked';
+        return 'waiting';
+    }
+  }
+  // Where a card is right now, as one full sentence for the detail pane.
+  function whereabouts(card) {
+    switch (stageOf(card)) {
+      case 'draft': return 'A draft. It goes nowhere until you send it.';
+      case 'unsorted': return 'Not sorted into a place yet.';
+      case 'waiting': return 'Waiting for someone to open ' + baseName(card.project) + '. It goes out as soon as an agent starts there.';
+      case 'pulled': return 'The session' + (card.session ? ' ' + card.session : '') + ' went away before answering. It goes out again when someone is back.';
+      case 'blocked': return 'The message broker cannot be reached. This goes out when it is back.';
+      case 'sent': return card.routedTo ? 'Sent to ' + who(card) + '. Not seen yet.' : 'Just added.';
+      case 'seen': return 'Seen by ' + who(card) + '.';
+      case 'working': return 'Being worked on by ' + who(card) + '.';
+      case 'answered': return '';
+      default: return card.state === 'expired' ? 'Ran out of time before anyone took it.' : 'Finished.';
+    }
+  }
+  function placeName(place) {
+    if (!place) return 'Unsorted';
+    if (place.session) return place.session + (place.project ? ' in ' + baseName(place.project) : '');
+    return baseName(place.project);
+  }
+
+  // items: everything the page can show, in one shape
+
+  function buildItems() {
+    const d = state.data;
+    if (!d) return [];
+    const last = new Map(d.waiting.replies.map((r) => [r.card.id, r.last]));
+    const cards = [...d.cards, ...d.closed].map((card) => {
+      const stage = stageOf(card);
+      const reply = last.get(card.id) || null;
+      const key = 'card:' + card.id;
+      const mark = key + ':' + (reply ? reply.msgId : '');
+      return { key, type: 'card', card, stage, kind: kindOf(card.verb), text: card.text, project: card.project, withWho: who(card), ts: card.updated, reply, unread: stage === 'answered' && !seen.has(mark), mark };
+    });
+    const asks = d.waiting.asks.map((a) => ({ key: 'ask:' + a.msgId, type: 'ask', ask: a, stage: 'asked', kind: KINDS[1], text: a.body, project: null, withWho: a.from, ts: a.ts, reply: null, unread: !seen.has('ask:' + a.msgId), mark: 'ask:' + a.msgId }));
+    return [...asks, ...cards];
+  }
+  function visible(items) {
+    const q = state.query.trim().toLowerCase();
+    return items.filter((it) => {
+      if (state.filter === 'unsorted' && it.project) return false;
+      if (state.filter && state.filter !== 'unsorted' && it.project !== state.filter) return false;
+      if (q && !(it.text + ' ' + baseName(it.project) + ' ' + it.withWho + ' ' + STAGES[it.stage].word + ' ' + it.kind.word).toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+  const needsYou = (it) => it.stage === 'answered' || it.stage === 'asked' || it.stage === 'unsorted';
+  const byTime = (a, b) => b.ts - a.ts;
+
+  // actions, each usable from a button or a key
+
+  // One action at a time: a second press while the first is still going is dropped.
+  let acting = false;
+  async function act(fn) {
+    if (acting) return;
+    acting = true;
+    try { await fn(); } catch (e) { flash('That did not work. ' + e.message, true); }
+    acting = false;
+    refresh();
+  }
+  const markSeen = (it) => { if (!it || !it.unread) return; seen.add(it.mark); store('fd-seen', [...seen].slice(-500)); };
+  function select(key, opts) {
+    state.sel = key;
+    state.armed = null;
+    state.showKeys = false;
+    const it = findItem(key);
+    markSeen(it);
+    if (it && it.type === 'card') loadThread(it.card.id);
+    drawAll(true);
+    if (opts && opts.focus) focusDraft('detail');
+    if (opts && opts.scroll) { const el = document.querySelector('[data-sel="' + key + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
+  }
+  const findItem = (key) => buildItems().find((it) => it.key === key) || null;
+  const done = (it) => act(() => api('/api/cards/' + it.card.id + '/close', {}));
+  const sendDraft = (it) => act(() => api('/api/cards/' + it.card.id + '/send', {}));
+  const assign = (it, project) => act(() => api('/api/cards/' + it.card.id + '/assign', { project }));
+  function withdraw(it) {
+    if (state.armed !== it.key) { state.armed = it.key; drawAll(true); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(true); } }, 4000); return; }
+    state.armed = null;
+    done(it);
+  }
+  async function loadThread(id) {
+    try { const r = await api('/api/cards/' + id); state.threads[id] = r.thread; if (state.sel === 'card:' + id) drawDetail(false); } catch (e) { /* shown on the next refresh */ }
+  }
+
+  // the capture box
+
+  function drawKinds() {
+    $('fd-kinds').replaceChildren(...KINDS.map((k) => h('button', {
+      type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === state.verb), 'data-tip': k.help, 'data-tip-start': true,
+      on: { click: () => setVerb(k.verb, true) },
+    }, icon(k.icon), h('span', {}, k.word))));
+    $('fd-hint').replaceChildren(kindOf(state.verb).help, ' Start with ', ...KINDS.slice(1).flatMap((k) => [kbd(k.mark), ' ']), 'or ', kbd('@place'), ' to set these as you type.');
+  }
+  function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawKinds(); drawPlace(); if (focus) $('fd-text').focus(); }
+
+  function drawPlace() {
+    $('fd-place-name').textContent = placeName(state.place);
+    // The empty box says what kind of card it will be and where it will go.
+    $('fd-text').placeholder = 'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later');
+    // With no place chosen nothing goes out, so the button does not claim to send.
+    $('fd-send-word').textContent = state.place ? 'Send' : 'Keep unsorted';
+    $('fd-place-tile').replaceChildren(tile(state.place ? state.place.project : null, 'is-small'));
+    const panel = $('fd-place-panel');
+    if (panel.hidden) return;
+    const projects = (state.data && state.data.projects) || [];
+    const same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+    const opt = (place, label, sub, cls) => h('button', {
+      type: 'button', role: 'radio', class: 'kit-btn fd-place-opt' + (cls ? ' ' + cls : ''), 'aria-checked': String(same(place, state.place)),
+      on: { click: () => { setPlace(place); togglePlace(false); $('fd-text').focus(); } },
+    }, place && place.session ? face(place.session) : tile(place ? place.project : null, 'is-small'), h('span', {}, label, sub ? h('span', { class: 'fd-place-sub' }, ' ' + sub) : null), icon('check', 'fd-check'));
+    const rows = [opt(null, 'Unsorted', 'Kept until you choose a place')];
+    for (const p of projects) {
+      rows.push(opt({ project: p.path, session: null }, p.slug, p.live.length ? (p.live.length === 1 ? '1 agent working here' : p.live.length + ' agents working here') : 'Nobody here now, so it waits'));
+      for (const s of p.live) rows.push(opt({ project: p.path, session: s.alias }, 'Only ' + s.alias, '', 'is-session'));
+    }
+    panel.replaceChildren(...rows);
+  }
+  function setPlace(place) { state.place = place; store('fd-place', place); drawPlace(); }
+  function togglePlace(open) {
+    const panel = $('fd-place-panel');
+    const next = open === undefined ? panel.hidden : open;
+    panel.hidden = !next;
+    $('fd-place').setAttribute('aria-expanded', String(next));
+    drawPlace();
+  }
+
+  function flash(text, bad) {
+    const el = $('fd-sent');
+    el.textContent = text;
+    el.className = 'fd-sent' + (bad ? ' is-bad' : '') + ' is-new';
+    el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
+  }
+
+  // Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
+  function readMarks() {
+    const box = $('fd-text');
+    let v = box.value;
+    const kind = KINDS.find((k) => v.startsWith(k.mark + ' '));
+    if (kind) { v = v.slice(2); setVerb(kind.verb, false); }
+    const at = v.match(/^@([A-Za-z0-9._-]+)\s/);
+    if (at) {
+      const want = at[1].toLowerCase();
+      const projects = (state.data && state.data.projects) || [];
+      const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
+      const sess = projects.flatMap((p) => p.live.map((s) => ({ project: p.path, session: s.alias }))).find((s) => s.session.toLowerCase().startsWith(want));
+      if (proj || sess) { setPlace(proj ? { project: proj.path, session: null } : sess); v = v.slice(at[0].length); }
+    }
+    if (v !== box.value) box.value = v;
+    store('fd-scratch', box.value);
+    syncSend();
+  }
+  function syncSend() {
+    const blank = $('fd-text').value.trim() === '';
+    $('fd-send').disabled = blank;
+    $('fd-draft').disabled = blank;
+  }
+  let sending = false;
+  async function submit(asDraft) {
+    const box = $('fd-text');
+    const text = box.value.trim();
+    if (!text || sending) return;
+    sending = true;
+    $('fd-send').disabled = true;
+    $('fd-draft').disabled = true;
+    try {
+      const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
+      box.value = '';
+      store('fd-scratch', '');
+      const word = kindOf(state.verb).word;
+      flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + who(r.card) + '.' : word + ' saved. ' + whereabouts(r.card));
+      refresh();
+    } catch (e) {
+      flash('Not sent. ' + e.message, true);
+    }
+    sending = false;
+    syncSend();
+    box.focus();
+  }
+
+  // rows, shared by the list and the board
+
+  function stagePip(it) {
+    const s = STAGES[it.stage];
+    return h('span', { class: 'fd-pip' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), s.word);
+  }
+  function rowActions(it) {
+    if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
+    const out = [];
+    if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
+    if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
+    if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
+    return out;
+  }
+  function row(it, compact) {
+    const sel = state.sel === it.key;
+    return h('article', {
+      class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
+      on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } } },
+    },
+      it.unread ? h('span', { class: 'fd-unseen', role: 'img', 'aria-label': 'Not read yet' }) : null,
+      h('p', { class: 'fd-meta' },
+        it.type === 'ask' ? h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from) : h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
+        stagePip(it),
+        it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : null,
+        it.type === 'card' && it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null,
+        h('span', { class: 'fd-time' }, ago(it.ts))),
+      h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, it.text),
+      it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), it.reply.body) : null,
+      compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
+  }
+  const empty = (text) => h('p', { class: 'fd-empty' }, text);
+  const loading = () => h('p', { class: 'fd-empty fd-loading' }, h('span', { class: 'kit-spin', role: 'img', 'aria-label': 'Loading' }), 'Loading');
+  function group(title, items, emptyText, extra) {
+    return h('section', { class: 'fd-group' }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : empty(emptyText));
+  }
+
+  // the four views
+
+  function listView(items) {
+    const you = items.filter(needsYou).sort((a, b) => Number(b.stage === 'asked') - Number(a.stage === 'asked') || byTime(a, b));
+    const drafts = items.filter((it) => it.stage === 'draft').sort(byTime);
+    const out = items.filter((it) => !needsYou(it) && it.stage !== 'draft' && it.stage !== 'done').sort(byTime);
+    const finished = items.filter((it) => it.stage === 'done').sort(byTime);
+    state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
+    const toggle = h('button', { type: 'button', class: 'kit-btn fd-group-toggle', 'aria-expanded': String(state.showDone), on: { click: () => { state.showDone = !state.showDone; drawAll(true); } } }, state.showDone ? 'Hide' : 'Show', icon('chevron', 'fd-chev'));
+    return [
+      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.'),
+      drafts.length ? group('Drafts', drafts, '') : null,
+      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.'),
+      h('section', { class: 'fd-group' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
+    ];
+  }
+
+  const COLS = [
+    { id: 'kind', title: 'Kind', get: (it) => it.kind.word },
+    { id: 'text', title: 'Card', get: (it) => it.text.toLowerCase() },
+    { id: 'place', title: 'Place', get: (it) => baseName(it.project) },
+    { id: 'with', title: 'With', get: (it) => it.withWho },
+    { id: 'stage', title: 'Where it is', get: (it) => Object.keys(STAGES).indexOf(it.stage) },
+    { id: 'updated', title: 'Last change', get: (it) => it.ts },
+  ];
+  function tableView(items) {
+    const col = COLS.find((c) => c.id === state.sort.by) || COLS[5];
+    const sorted = [...items].sort((a, b) => { const x = col.get(a), y = col.get(b); return (x < y ? -1 : x > y ? 1 : 0) * state.sort.dir; });
+    state.order = sorted.map((it) => it.key);
+    const head = h('tr', {}, COLS.map((c) => h('th', { scope: 'col', 'aria-sort': state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null },
+      h('button', { type: 'button', class: 'kit-btn fd-th', on: { click: () => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(true); } } }, c.title, state.sort.by === c.id ? icon('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : icon('sort', 'fd-sort-idle')))));
+    const body = sorted.map((it) => h('tr', { class: 'fd-tr' + (state.sel === it.key ? ' is-sel' : '') + (it.unread ? ' is-unread' : ''), 'data-sel': it.key, tabindex: '0', on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); select(it.key, { focus: true }); } } } },
+      h('td', {}, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word)),
+      h('td', { class: 'fd-td-text' }, h('span', { class: it.type === 'ask' ? '' : 'fd-voice' }, it.text)),
+      h('td', {}, it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-quiet' }, 'Unsorted')),
+      h('td', {}, it.withWho || h('span', { class: 'fd-quiet' }, 'Nobody yet')),
+      h('td', {}, stagePip(it)),
+      h('td', { class: 'fd-time' }, ago(it.ts))));
+    if (!sorted.length) return [empty('No cards match. Clear the search or pick another place.')];
+    return [h('div', { class: 'fd-table-wrap' }, h('table', { class: 'fd-table' }, h('thead', {}, head), h('tbody', {}, body)))];
+  }
+
+  function boardView(items) {
+    const cols = COLUMNS.map((c) => ({ ...c, items: items.filter((it) => STAGES[it.stage].col === c.id).sort(byTime) }));
+    state.order = cols.flatMap((c) => c.items.map((it) => it.key));
+    return [h('div', { class: 'fd-board' }, cols.map((c) => h('section', { class: 'fd-lane', 'data-lane': c.id },
+      h('h2', {}, c.title, h('span', { class: 'fd-count' }, String(c.items.length))),
+      c.items.length ? c.items.map((it) => row(it, true)) : empty(c.empty))))];
+  }
+
+  const HAPPENED = { created: ['pencil', 'You wrote'], sent: ['send', 'Went out'], reply: ['reply', 'answered'], progress: ['work', 'said'], notice: ['clock', 'Reminder'] };
+  function recentView() {
+    const all = (state.data && state.data.recent) || [];
+    const q = state.query.trim().toLowerCase();
+    const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || (e.body + ' ' + e.card.text + ' ' + e.from).toLowerCase().includes(q)));
+    state.order = [...new Set(list.map((e) => 'card:' + e.card.id))];
+    if (!list.length) return [empty('Nothing has happened yet. Cards and answers are listed here as they come.')];
+    const out = [];
+    let day = '';
+    for (const e of list) {
+      const d = dayWord(e.ts);
+      if (d !== day) { day = d; out.push(h('h2', { class: 'fd-day' }, d)); }
+      const [ic, word] = HAPPENED[e.kind] || HAPPENED.sent;
+      const key = 'card:' + e.card.id;
+      const lead = e.kind === 'reply' || e.kind === 'progress' ? e.from + ' ' + word : word;
+      out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },
+        h('span', { class: 'fd-event-icon' }, icon(ic)),
+        h('p', { class: 'fd-meta' }, h('span', { class: 'fd-event-lead' }, lead), h('span', { class: 'fd-kindmark' }, icon(kindOf(e.card.verb).icon), kindOf(e.card.verb).word), e.card.project ? h('span', { class: 'fd-where-chip' }, tile(e.card.project, 'is-small'), baseName(e.card.project)) : null, h('span', { class: 'fd-time' }, clock(new Date(e.ts * 1000)))),
+        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, e.kind === 'sent' || e.kind === 'created' ? e.card.text : e.body)));
+    }
+    return out;
+  }
+
+  // the rail of places
+
+  function drawRail(items, force) {
+    const d = state.data;
+    zone('fd-rail', JSON.stringify([d && d.projects, state.filter, items.map((it) => [it.project, it.stage, it.unread])]), () => {
+      const count = (f) => items.filter(f).length;
+      const entry = (id, glyph, name, line, counts, cls) => h('button', { type: 'button', class: 'kit-btn fd-placecard' + (cls ? ' ' + cls : ''), 'aria-pressed': String(state.filter === id), 'data-place': id === null ? 'all' : id,
+        on: { click: () => pickPlace(id) } },
+        glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, name), line ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.faces || null, line.text) : null),
+        h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, icon(c.icon), String(c.n)))));
+      const badges = (f) => [
+        { n: count((it) => f(it) && (it.stage === 'answered' || it.stage === 'asked')), icon: 'reply', label: 'need you', tone: 'you' },
+        { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
+        { n: count((it) => f(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
+        { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
+      ];
+      const out = [h('h2', {}, 'Places'), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
+      if (!d) return [...out, loading()];
+      for (const p of d.projects) {
+        out.push(entry(p.path, tile(p.path), p.slug, p.live.length ? { faces: p.live.map((s) => face(s.alias)), text: p.live.map((s) => s.alias).join(', ') } : { text: 'Nobody here now', quiet: true }, badges((it) => it.project === p.path)));
+      }
+      out.push(entry('unsorted', tile(null), 'Unsorted', null, badges((it) => !it.project)));
+      if (!d.projects.length) out.push(empty('No places yet. One appears when an agent starts working in a folder.'));
+      return out;
+    }, force);
+  }
+  function pickPlace(id) {
+    state.filter = state.filter === id ? null : id;
+    if (state.filter && state.filter !== 'unsorted') setPlace({ project: state.filter, session: null });
+    drawAll(true);
+  }
+  function stepPlace(dir) {
+    const ids = [null, ...((state.data && state.data.projects) || []).map((p) => p.path), 'unsorted'];
+    const next = ids[(ids.indexOf(state.filter) + dir + ids.length) % ids.length];
+    state.filter = next;
+    if (next && next !== 'unsorted') setPlace({ project: next, session: null });
+    drawAll(true);
+  }
+
+  // the detail pane: one card, its thread, and what can be done with it
+
+  function replyBox(key, placeholder, label, send) {
+    const err = h('p', { class: 'fd-err', role: 'alert' });
+    const area = h('textarea', { class: 'fd-draft', rows: '1', 'aria-label': placeholder, placeholder, 'data-draft': key });
+    const go = h('button', { type: 'button', class: 'kit-btn fd-send', disabled: true }, icon('send'), h('span', {}, label), kbd('⌘↵'));
+    area.addEventListener('input', () => { go.disabled = area.value.trim() === ''; });
+    area.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !go.disabled) { e.preventDefault(); go.click(); } });
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      err.textContent = '';
+      try { await send(area.value.trim()); area.value = ''; refresh(); }
+      catch (e) { err.textContent = 'Not sent. ' + e.message; go.disabled = false; }
+    });
+    return h('div', { class: 'fd-reply-box' }, area, h('div', { class: 'fd-reply-foot' }, err, go));
+  }
+  function keysSheet() {
+    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Keyboard'), quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')),
+      h('dl', { class: 'fd-keys' }, KEYS.map(([k, what]) => [h('dt', {}, k.split(' ').map((x) => kbd(x))), h('dd', {}, what)]))];
+  }
+  function editor(it) {
+    const card = it.card;
+    const projects = (state.data && state.data.projects) || [];
+    const err = h('p', { class: 'fd-err', role: 'alert' });
+    const area = h('textarea', { class: 'fd-draft fd-edit', rows: '3', 'aria-label': 'Card text', 'data-draft': 'edit:' + card.id }, card.text);
+    const save = (patch) => act(() => api('/api/cards/' + card.id + '/edit', patch));
+    area.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.value }); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && it.stage === 'draft') { e.preventDefault(); act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.value }); await api('/api/cards/' + card.id + '/send', {}); }); }
+    });
+    return [
+      h('div', { class: 'fd-kinds', role: 'radiogroup', 'aria-label': 'Kind of card' }, KINDS.map((k) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === card.verb), on: { click: () => save({ verb: k.verb, text: area.value }) } }, icon(k.icon), h('span', {}, k.word)))),
+      h('div', { class: 'fd-reply-box' }, area),
+      h('p', { class: 'fd-label' }, 'Place'),
+      h('div', { class: 'fd-chips' },
+        h('button', { type: 'button', class: 'kit-btn fd-chip', 'aria-pressed': String(!card.project), on: { click: () => save({ project: null, session: null, text: area.value }) } }, tile(null, 'is-small'), 'Unsorted'),
+        projects.map((p) => h('button', { type: 'button', class: 'kit-btn fd-chip', 'aria-pressed': String(card.project === p.path), on: { click: () => save({ project: p.path, session: null, text: area.value }) } }, tile(p.path, 'is-small'), p.slug))),
+      err,
+      h('div', { class: 'fd-actions' },
+        button('Save', 'save', () => save({ text: area.value }), { key: '⌘S' }),
+        it.stage === 'draft' ? button('Send', 'send', () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.value }); await api('/api/cards/' + card.id + '/send', {}); }), { cls: 'fd-send', key: '⌘↵' }) : null,
+        button(state.armed === it.key ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' })),
+    ];
+  }
+  function detailBody(it) {
+    if (it.type === 'ask') {
+      return [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from + ' asks you'), h('span', { class: 'fd-time' }, ago(it.ts))),
+        h('p', { class: 'fd-back-body' }, it.ask.body),
+        replyBox('detail', 'Write your answer', 'Answer', (text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text }))];
+    }
+    const card = it.card;
+    const s = STAGES[it.stage];
+    const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
+      whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
+    const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
+    if (unsent) return [...head, editor(it)];
+    const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
+    // Until the full thread arrives, show what the list already knows: the card and its latest answer.
+    const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
+    const lines = said.map((e) => e.kind === 'sent' ? h('p', { class: 'fd-said' }, e.body) : h('div', { class: 'fd-back' }, h('p', { class: 'fd-back-who' }, face(e.from), e.from + (e.kind === 'progress' ? ' said' : ' answered')), h('p', { class: 'fd-back-body' }, e.body)));
+    const projects = (state.data && state.data.projects) || [];
+    const open = it.stage !== 'done';
+    return [...head, h('div', { class: 'fd-thread' }, lines),
+      it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
+      open && card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
+      open ? h('div', { class: 'fd-actions' },
+        it.stage === 'answered' ? button('Done', 'check', () => done(it), { key: 'e' }) : null,
+        it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null) : null];
+  }
+  function drawDetail(force) {
+    const pane = $('fd-detail');
+    const it = state.sel ? findItem(state.sel) : null;
+    const show = state.showKeys || !!it;
+    pane.hidden = !show;
+    $('fd-shell').classList.toggle('has-detail', show);
+    $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
+    if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
+    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects]);
+    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, stagePip(it), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+  }
+
+  // drawing
+
+  const drawn = {};
+  // Redraw a region only when what it shows has changed, keeping any half-written text and the focus.
+  function zone(id, signature, build, force) {
+    const el = $(id);
+    if (!force && drawn[id] === signature) return;
+    drawn[id] = signature;
+    const drafts = new Map();
+    el.querySelectorAll('[data-draft]').forEach((a) => drafts.set(a.dataset.draft, a.value));
+    const active = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
+    const activeDraft = active && active.dataset ? active.dataset.draft : null;
+    const activeSel = active && active.dataset ? active.dataset.sel : null;
+    const kids = build().flat(3).filter(Boolean);
+    for (const kid of kids) {
+      for (const node of [kid, ...(kid.querySelectorAll ? kid.querySelectorAll('[data-key]') : [])]) {
+        const key = node.dataset && node.dataset.key;
+        if (!key || state.known.has(key)) continue;
+        state.known.add(key);
+        // Only a row that arrives while the owner is looking settles in; the first full draw does not move.
+        if (state.settled) { node.classList.add('is-new'); node.addEventListener('animationend', () => node.classList.remove('is-new'), { once: true }); }
+      }
+    }
+    el.replaceChildren(...kids);
+    el.querySelectorAll('[data-draft]').forEach((a) => { if (drafts.has(a.dataset.draft)) { a.value = drafts.get(a.dataset.draft); a.dispatchEvent(new Event('input')); } });
+    if (activeDraft) focusDraft(activeDraft);
+    else if (activeSel) { const again = el.querySelector('[data-sel="' + activeSel + '"]'); if (again) again.focus({ preventScroll: true }); }
+    markClipped(el);
+  }
+  // Long text in a dense row is faded at the bottom instead of being cut with dots.
+  function markClipped(root) {
+    root.querySelectorAll('.fd-clip').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
+  }
+  function focusDraft(key) { const a = document.querySelector('[data-draft="' + key + '"]'); if (a) a.focus(); }
+
+  function drawViews() {
+    $('fd-views').replaceChildren(...VIEWS.map((v) => h('button', { type: 'button', role: 'tab', class: 'kit-btn fd-viewtab', 'aria-selected': String(state.view === v.id), 'data-tip': v.word + ' (' + v.key + ')', 'data-view': v.id, on: { click: () => setView(v.id) } }, icon(v.icon), h('span', {}, v.word))));
+  }
+  function setView(id) { state.view = id; store('fd-view', id); drawViews(); drawAll(true); }
+
+  function drawAll(force) {
+    const items = buildItems();
+    drawRail(items, force);
+    drawPlace();
+    const shown = visible(items);
+    const d = state.data;
+    const sig = d ? JSON.stringify([state.view, shown, state.sel, state.sort, state.showDone, state.view === 'recent' ? d.recent : 0, state.filter, state.query]) : 'loading';
+    zone('fd-view', sig, () => {
+      if (!d) return [state.failed ? empty('Not loaded yet.') : loading()];
+      $('fd-view').dataset.view = state.view;
+      // A filter is always said out loud, with what it hides and a way out.
+      const hidden = items.filter(needsYou).length - shown.filter(needsYou).length;
+      const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
+      const note = state.filter || state.query.trim() ? h('p', { class: 'fd-filter' },
+        h('span', {}, (where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '') + (state.filter && state.filter !== 'unsorted' ? ' New cards go there too.' : '')),
+        button('Show everything', 'all', () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); })) : null;
+      return [note, state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : listView(shown)];
+    }, force);
+    drawDetail(force);
+    if (d) {
+      state.settled = true;
+      const down = d.health.broker !== 'up';
+      // A broker that is down is one loud fact at the top, said once.
+      if (!state.failed) {
+        $('fd-notice').hidden = !down;
+        if (down) $('fd-notice-text').textContent = 'The message broker cannot be reached. Your cards are kept and go out when it is back.';
+      }
+      $('fd-health').className = 'fd-health ' + (down ? 'is-bad' : 'is-ok');
+      $('fd-health-text').textContent = down ? 'Message broker unreachable' : 'Connected';
+    }
+  }
+
+  // loading
+
+  let busy = false;
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    try {
+      const [waiting, cards, projects, health, closed, recent] = await Promise.all([
+        api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
+      ]);
+      state.data = { waiting, cards: cards.cards, projects: projects.projects, health, closed: closed.cards, recent: recent.recent };
+      state.loadedAt = new Date();
+      state.failed = false;
+      // Until a place has ever been chosen, aim at the one place where an agent is working.
+      if (state.place === undefined) {
+        const busy = projects.projects.filter((p) => p.live.length);
+        state.place = busy.length === 1 ? { project: busy[0].path, session: null } : null;
+      }
+      $('fd-notice').hidden = true;
+      if (state.sel && state.sel.startsWith('card:')) loadThread(state.sel.slice(5));
+    } catch (e) {
+      state.failed = true;
+      $('fd-notice-text').textContent = state.loadedAt
+        ? 'Frontdesk is not answering. This is what it showed at ' + clock(state.loadedAt) + '. It reconnects by itself.'
+        : 'Frontdesk is not answering, so nothing can be shown yet. It reconnects by itself.';
+      $('fd-notice').hidden = false;
+      $('fd-health').className = 'fd-health is-bad';
+      $('fd-health-text').textContent = 'Not connected';
+      busy = false;
+      if (!state.data) drawAll(true);
+      return;
+    }
+    busy = false;
+    drawAll(false);
+  }
+
+  // keys
+
+  function move(dir) {
+    if (!state.order.length) return;
+    const i = state.order.indexOf(state.sel);
+    const next = state.order[Math.max(0, Math.min(state.order.length - 1, i === -1 ? (dir > 0 ? 0 : state.order.length - 1) : i + dir))];
+    select(next, { scroll: true });
+  }
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const typing = t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
+    if (e.key === 'Escape') {
+      if (typing) { t.blur(); return; }
+      if (!$('fd-place-panel').hidden) { togglePlace(false); return; }
+      if (state.showKeys) { state.showKeys = false; drawAll(true); return; }
+      if (state.sel) { state.sel = null; drawAll(true); }
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const it = state.sel ? findItem(state.sel) : null;
+    const k = e.key;
+    if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
+    else if (k === '/') { e.preventDefault(); $('fd-search').focus(); }
+    else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
+    else if ('1234'.includes(k)) setView(VIEWS['1234'.indexOf(k)].id);
+    else if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
+    else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); }
+    else if (k === '[') stepPlace(-1);
+    else if (k === ']') stepPlace(1);
+    else if (!it) return;
+    else if (k === 'Enter' || k === 'r' || k === 'o') { e.preventDefault(); focusDraft(document.querySelector('[data-draft^="edit:"]') ? 'edit:' + it.card.id : 'detail'); }
+    else if (k === 'e' && it.type === 'card' && it.stage === 'answered') done(it);
+    else if (k === 's' && it.stage === 'draft') sendDraft(it);
+    else if (k === 'x' && it.type === 'card' && it.stage !== 'done' && it.stage !== 'answered') withdraw(it);
+  });
+
+  // start
+
+  const SIZES = ['sm', 'md', 'lg'];
+  const SIZE_WORD = { sm: 'small', md: 'medium', lg: 'large' };
+  function syncSize() {
+    const tip = 'Text size: ' + SIZE_WORD[document.documentElement.dataset.size || 'sm'];
+    $('fd-size').dataset.tip = tip;
+    $('fd-size').setAttribute('aria-label', tip + '. Press to change.');
+  }
+  $('fd-size').addEventListener('click', () => {
+    const next = SIZES[(SIZES.indexOf(document.documentElement.dataset.size || 'sm') + 1) % SIZES.length];
+    document.documentElement.dataset.size = next;
+    try { localStorage.setItem('fd-size', next); } catch (e) { /* private mode */ }
+    syncSize();
+    markClipped(document);
+  });
+  $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; drawAll(true); });
+  $('fd-place').addEventListener('click', () => togglePlace());
+  $('fd-send').addEventListener('click', () => submit(false));
+  $('fd-draft').addEventListener('click', () => submit(true));
+  $('fd-text').addEventListener('input', readMarks);
+  $('fd-text').addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit(true); }
+  });
+  $('fd-search').addEventListener('input', (e) => { state.query = e.target.value; drawAll(true); });
+  window.addEventListener('resize', () => markClipped(document));
+
+  $('fd-text').value = stored('fd-scratch', '');
+  syncSize();
+  syncSend();
+  drawViews();
+  drawKinds();
+  drawAll(false);
+  if (matchMedia('(min-width: 821px)').matches) $('fd-text').focus();
+  refresh();
+  setInterval(refresh, POLL_MS);
+  // "5 min ago" has to keep up with the clock even when no card changes.
+  setInterval(() => drawAll(true), 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+})();

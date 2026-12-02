@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-size="sm">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Leave a card for your agents and read what came back.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b9cf5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10h18M5 10v9M19 10v9M3 19h18M8 10V6a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E">
+<title>Frontdesk</title>
+<script>(function(){var d=document.documentElement,t=null,s=null;try{t=localStorage.getItem('kit-theme');s=localStorage.getItem('fd-size')}catch(e){}d.dataset.theme=t||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');if(s)d.dataset.size=s})()</script>
+<link rel="stylesheet" href="/kit/colors.css">
+<link rel="stylesheet" href="/kit/kit.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<svg hidden aria-hidden="true">
+  <symbol id="kit-i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+  <symbol id="kit-i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+  <symbol id="kit-i-desk" viewBox="0 0 24 24"><path d="M3 10h18M5 10v9M19 10v9M3 19h18M8 10V6a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="kit-i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="kit-i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="kit-i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="kit-i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+  <symbol id="kit-i-note" viewBox="0 0 24 24"><path d="M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M15 3v5h5M8 13h8M8 17h5"/></symbol>
+  <symbol id="kit-i-ask" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.8 9.5a2.3 2.3 0 0 1 4.4 1c0 1.5-2.2 2-2.2 3M12 16.5h.01"/></symbol>
+  <symbol id="kit-i-task" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="kit-i-steer" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
+  <symbol id="kit-i-reply" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/></symbol>
+  <symbol id="kit-i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="kit-i-size" viewBox="0 0 24 24"><path d="M3 18 8 6l5 12M5 14h6M15 18l3-7 3 7M16 16h4"/></symbol>
+  <symbol id="kit-i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="kit-i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="kit-i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/></symbol>
+  <symbol id="kit-i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></symbol>
+  <symbol id="kit-i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="kit-i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="kit-i-keys" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="kit-i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.85 2.85 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="kit-i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="kit-i-work" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="kit-i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/></symbol>
+  <symbol id="kit-i-all" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="kit-i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+  <symbol id="kit-i-sort" viewBox="0 0 24 24"><path d="M7 4v16M7 4 3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4"/></symbol>
+</svg>
+
+<header class="kit-bar">
+  <div class="kit-bar-inner fd-bar">
+    <h1 class="kit-title"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-desk"/></svg>Frontdesk</h1>
+    <nav class="fd-views" id="fd-views" role="tablist" aria-label="View"></nav>
+    <label class="fd-search"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg><input id="fd-search" type="search" placeholder="Find a card" aria-label="Find a card"><kbd>/</kbd></label>
+    <p class="fd-health" id="fd-health" role="status"><span class="fd-dot"></span><span id="fd-health-text">Connecting</span></p>
+    <button type="button" class="kit-btn kit-icon-only" id="fd-keys" aria-label="Keyboard shortcuts" data-tip="Keyboard shortcuts (?)" aria-expanded="false"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-keys"/></svg><span class="fd-name">Keys</span></button>
+    <button type="button" class="kit-btn kit-icon-only" id="fd-size" aria-label="Text size" data-tip="Text size"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-size"/></svg><span class="fd-name">Text size</span></button>
+    <button type="button" class="kit-theme" data-kit-theme aria-label="Switch theme"><svg class="kit-i kit-i-sun" aria-hidden="true"><use href="#kit-i-sun"/></svg><svg class="kit-i kit-i-moon" aria-hidden="true"><use href="#kit-i-moon"/></svg></button>
+  </div>
+</header>
+
+<div class="fd-shell" id="fd-shell">
+  <nav class="fd-rail" id="fd-rail" aria-label="Places"></nav>
+
+  <main class="fd-main" id="fd-main">
+    <div class="kit-note kit-bad fd-notice" id="fd-notice" role="alert" hidden><p id="fd-notice-text"></p></div>
+
+    <section class="fd-capture" aria-label="New card">
+      <div class="fd-capture-top">
+        <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds"></div>
+        <button type="button" class="kit-btn fd-place" id="fd-place" aria-expanded="false" aria-controls="fd-place-panel"><span id="fd-place-tile"></span><span id="fd-place-name">Unsorted</span><svg class="kit-i fd-chev" aria-hidden="true"><use href="#kit-i-chevron"/></svg></button>
+      </div>
+      <div class="fd-place-panel" id="fd-place-panel" hidden></div>
+      <textarea id="fd-text" rows="1" aria-label="Card text" placeholder="Write a card for an agent"></textarea>
+      <div class="fd-capture-foot">
+        <p class="fd-hint" id="fd-hint"></p>
+        <p class="fd-sent" id="fd-sent" aria-live="polite"></p>
+        <button type="button" class="kit-btn" id="fd-draft" disabled><svg class="kit-i" aria-hidden="true"><use href="#kit-i-save"/></svg><span>Save draft</span><kbd>&#8984;S</kbd></button>
+        <button type="button" class="kit-btn fd-send" id="fd-send" disabled><svg class="kit-i" aria-hidden="true"><use href="#kit-i-send"/></svg><span id="fd-send-word">Send</span><kbd>&#8984;&#8629;</kbd></button>
+      </div>
+    </section>
+
+    <section class="fd-view" id="fd-view" aria-live="off"></section>
+  </main>
+
+  <aside class="fd-detail" id="fd-detail" aria-label="Selected card" hidden></aside>
+</div>
+
+<script src="/kit/kit.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

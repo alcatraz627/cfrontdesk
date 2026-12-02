@@ -1,0 +1,426 @@
+/**
+ * Cards end to end against a real (scratch) broker: post over HTTP, see the
+ * message arrive at a pretend session, answer it, and read the result back.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { makeRig, type Rig } from "./rig.ts";
+
+let rig: Rig;
+beforeEach(() => {
+  rig = makeRig();
+});
+afterEach(() => rig.stop());
+
+const A = "/work/alpha";
+
+async function inbox(alias: string): Promise<any[]> {
+  return (await rig.peer.check(alias, false)).messages ?? [];
+}
+
+describe("an ask card to a live session", () => {
+  test("arrives as a question from the owner and is tracked to its answer", async () => {
+    await rig.session("worker", A);
+    const posted = await rig.post("/api/cards", { id: "c1", verb: "ask", text: "Which port does the hub use?", session: "worker" });
+    expect(posted.status).toBe(200);
+    expect(posted.json.card.state).toBe("routed");
+    expect(posted.json.card.routedTo).toBe("worker");
+
+    const mail = await inbox("worker");
+    expect(mail).toHaveLength(1);
+    expect(mail[0].kind).toBe("query");
+    expect(mail[0].fromAlias).toBe("user");
+    expect(mail[0].body).toContain("Which port does the hub use?");
+    expect(mail[0].contextPtr.card.id).toBe("c1");
+
+    await rig.peer.reply({ from: "worker", corrId: mail[0].id, body: "looking", terminal: false });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/c1")).json.card.state).toBe("claimed");
+
+    await rig.peer.reply({ from: "worker", corrId: mail[0].id, body: "3999", terminal: true });
+    await rig.app.loop.tick();
+    const done = await rig.get("/api/cards/c1");
+    expect(done.json.card.state).toBe("answered");
+    expect(done.json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "reply"]);
+    expect(done.json.thread[2].body).toBe("3999");
+
+    const waiting = await rig.get("/api/waiting");
+    expect(waiting.json.replies.map((r: any) => r.card.id)).toEqual(["c1"]);
+    expect(waiting.json.replies[0].last.body).toBe("3999");
+  });
+
+  test("reading replies leaves the owner's mailbox untouched for other readers", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "c1", verb: "ask", text: "ping?", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "pong", terminal: true });
+    await rig.app.loop.tick();
+    await rig.app.loop.tick();
+    expect((await inbox("user")).map((x: any) => x.body)).toContain("pong");
+  });
+
+  test("posting the same card twice sends one message", async () => {
+    await rig.session("worker", A);
+    const first = await rig.post("/api/cards", { id: "dup", verb: "ask", text: "once?", session: "worker" });
+    const second = await rig.post("/api/cards", { id: "dup", verb: "ask", text: "once?", session: "worker" });
+    expect(first.json.created).toBe(true);
+    expect(second.json.created).toBe(false);
+    expect(await inbox("worker")).toHaveLength(1);
+  });
+
+  test("is marked delivered once the session has been shown it", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "c1", verb: "ask", text: "seen?", session: "worker" });
+    await rig.peer.deliver("worker", "hook");
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/c1")).json.card.state).toBe("delivered");
+  });
+});
+
+describe("verbs", () => {
+  test("a note is an inform that nobody owes an answer to; a task and a steer are requests", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "n", verb: "note", text: "the hub moved to 3999", session: "worker" });
+    await rig.post("/api/cards", { id: "t", verb: "task", text: "add a health route", session: "worker" });
+    await rig.post("/api/cards", { id: "s", verb: "steer", text: "stay off the build folder", session: "worker" });
+    const mail = await inbox("worker");
+    const kindOf = (id: string): string => mail.find((m: any) => m.contextPtr.card.id === id).kind;
+    expect(kindOf("n")).toBe("inform");
+    expect(kindOf("t")).toBe("request");
+    expect(kindOf("s")).toBe("request");
+    const note = mail.find((m: any) => m.contextPtr.card.id === "n");
+    expect((await rig.peer.status(note.id, "user")).awaiting).toBeNull();
+  });
+});
+
+describe("a card for a project", () => {
+  test("waits while nobody is working there, then goes to the project mailbox", async () => {
+    const held = await rig.post("/api/cards", { id: "p1", verb: "task", text: "write the readme", project: A });
+    expect(held.json.card.state).toBe("held");
+    expect(held.json.card.reason).toBe("no-live-session");
+
+    await rig.session("late", `${A}/src`);
+    await rig.app.loop.tick();
+    const card = (await rig.get("/api/cards/p1")).json.card;
+    expect(card.state).toBe("routed");
+    expect(card.routedTo).toBe(`proj:${A}`);
+    const seen = (await rig.peer.checkProject(A, false, "late")).messages ?? [];
+    expect(seen.map((m: any) => m.contextPtr.card.id)).toEqual(["p1"]);
+  });
+
+  test("a session elsewhere does not count as working there", async () => {
+    await rig.session("other", "/work/alphabet");
+    const held = await rig.post("/api/cards", { id: "p2", verb: "task", text: "x", project: A });
+    expect(held.json.card.state).toBe("held");
+  });
+
+  test("with no project and no session it waits for the owner to sort it", async () => {
+    const r = await rig.post("/api/cards", { id: "u1", verb: "note", text: "idea: a journal" });
+    expect(r.json.card.reason).toBe("no-target");
+    expect((await rig.get("/api/waiting")).json.unsorted.map((c: any) => c.id)).toEqual(["u1"]);
+  });
+});
+
+describe("drafts", () => {
+  test("a draft goes nowhere until it is sent, and can be rewritten first", async () => {
+    await rig.session("worker", A);
+    const d = await rig.post("/api/cards", { id: "d1", verb: "note", text: "frist try", session: "worker", draft: true });
+    expect(d.json.card.state).toBe("draft");
+    await rig.app.loop.tick();
+    expect(await inbox("worker")).toHaveLength(0);
+
+    const e = await rig.post("/api/cards/d1/edit", { text: "first try, fixed", verb: "ask" });
+    expect(e.json.card.text).toBe("first try, fixed");
+    expect(e.json.card.state).toBe("draft");
+
+    const s = await rig.post("/api/cards/d1/send", {});
+    expect(s.json.card.state).toBe("routed");
+    const [m] = await inbox("worker");
+    expect(m.kind).toBe("query");
+    expect(m.body).toContain("first try, fixed");
+  });
+
+  test("a card that has gone out cannot be rewritten or sent again", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "d2", verb: "ask", text: "sent?", session: "worker" });
+    expect((await rig.post("/api/cards/d2/edit", { text: "changed" })).status).toBe(409);
+    expect((await rig.post("/api/cards/d2/send", {})).status).toBe(409);
+    expect((await inbox("worker"))[0].body).toContain("sent?");
+  });
+
+  test("a card still waiting for its first send can be rewritten", async () => {
+    await rig.post("/api/cards", { id: "d3", verb: "task", text: "old words", project: A });
+    const e = await rig.post("/api/cards/d3/edit", { text: "new words" });
+    expect(e.json.card.text).toBe("new words");
+    await rig.session("late", A);
+    await rig.app.loop.tick();
+    const seen = (await rig.peer.checkProject(A, false, "late")).messages ?? [];
+    expect(seen[0].body).toContain("new words");
+  });
+});
+
+describe("recent", () => {
+  test("lists what happened across cards, newest first", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "h1", verb: "ask", text: "ping?", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "pong", terminal: true });
+    await rig.app.loop.tick();
+    const r = (await rig.get("/api/recent")).json.recent;
+    expect(r.map((x: any) => x.kind).sort()).toEqual(["created", "reply", "sent"]);
+    expect(r.every((x: any) => x.card.id === "h1")).toBe(true);
+  });
+});
+
+describe("sorting an unsorted card", () => {
+  test("giving it a project sends it, and a card already with an agent cannot be re-aimed", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "s1", verb: "task", text: "tidy the docs" });
+    const sorted = await rig.post("/api/cards/s1/assign", { project: A });
+    expect(sorted.json.card.state).toBe("routed");
+    expect(sorted.json.card.routedTo).toBe(`proj:${A}`);
+    const again = await rig.post("/api/cards/s1/assign", { project: "/work/beta" });
+    expect(again.status).toBe(409);
+  });
+});
+
+describe("a session that goes away", () => {
+  test("its unanswered card is pulled back and re-sent when it returns", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "g1", verb: "ask", text: "still there?", session: "worker" });
+    await rig.peer.leave("worker");
+    await rig.app.loop.tick();
+    const gone = (await rig.get("/api/cards/g1")).json.card;
+    expect(gone.state).toBe("held");
+    expect(gone.reason).toBe("session-gone");
+
+    await rig.session("worker", A);
+    await rig.app.loop.tick();
+    const back = (await rig.get("/api/cards/g1")).json.card;
+    expect(back.state).toBe("routed");
+    expect(back.attempts).toBe(2);
+  });
+});
+
+describe("not bothering an agent twice", () => {
+  test("a card an agent has already taken is never pulled back and re-sent", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "k1", verb: "task", text: "long job", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.accept("worker", m.id);
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/k1")).json.card.state).toBe("claimed");
+    await rig.peer.leave("worker");
+    await rig.app.loop.tick();
+    await rig.session("worker", A);
+    await rig.app.loop.tick();
+    const card = (await rig.get("/api/cards/k1")).json.card;
+    expect(card.state).toBe("claimed");
+    expect(card.attempts).toBe(1);
+  });
+
+  test("a pulled-back card takes its first message with it", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "k2", verb: "ask", text: "seen this?", session: "worker" });
+    const [first] = await inbox("worker");
+    await rig.peer.leave("worker");
+    await rig.app.loop.tick();
+    expect((await rig.peer.status(first.id, "user")).awaiting.state).toBe("cancelled");
+  });
+
+  test("closing a card withdraws its open ask", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "k3", verb: "task", text: "never mind", session: "worker" });
+    const [m] = await inbox("worker");
+    expect((await rig.peer.status(m.id, "user")).awaiting.state).toBe("open");
+    expect((await rig.post("/api/cards/k3/close", {})).json.card.state).toBe("closed");
+    expect((await rig.peer.status(m.id, "user")).awaiting.state).toBe("cancelled");
+  });
+
+  test("an answer that arrives while a card is held stops it being sent again", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "k4", verb: "ask", text: "quick one?", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "yes", terminal: true });
+    await rig.app.loop.tick();
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/k4")).json.card.state).toBe("answered");
+    expect((await inbox("worker")).filter((x: any) => x.kind === "query")).toHaveLength(0);
+  });
+
+  test("cards held for a project go out oldest first", async () => {
+    await rig.post("/api/cards", { id: "o1", verb: "note", text: "first", project: A, created: 100 });
+    await rig.post("/api/cards", { id: "o2", verb: "note", text: "second", project: A, created: 200 });
+    await rig.session("late", A);
+    await rig.app.loop.tick();
+    const seen = (await rig.peer.checkProject(A, false, "late")).messages ?? [];
+    expect(seen.map((m: any) => m.contextPtr.card.id)).toEqual(["o1", "o2"]);
+  });
+});
+
+describe("staying up", () => {
+  test("a pass that fails does not reject, and the next pass works", async () => {
+    await rig.session("worker", A);
+    const bus = (rig.app.loop as any).bus;
+    const real = bus.ownerMail.bind(bus);
+    bus.ownerMail = async () => {
+      throw new Error("broker went away");
+    };
+    await expect(rig.app.loop.tick()).resolves.toBeUndefined();
+    expect((await rig.get("/api/health")).json.broker).toBe("down");
+    bus.ownerMail = real;
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/health")).json.broker).toBe("up");
+  });
+
+  test("one card that cannot move does not stop the cards after it", async () => {
+    await rig.session("worker", A);
+    const store = rig.app.store as any;
+    const realMove = store.move.bind(store);
+    await rig.post("/api/cards", { id: "bad", verb: "note", text: "x", project: "/nowhere", created: 1 });
+    await rig.post("/api/cards", { id: "good", verb: "note", text: "y", project: "/nowhere", created: 2 });
+    await rig.session("there", "/nowhere");
+    store.move = (id: string, ...rest: unknown[]) => {
+      if (id === "bad") throw new Error("stuck");
+      return realMove(id, ...rest);
+    };
+    await rig.app.loop.tick();
+    store.move = realMove;
+    expect((await rig.get("/api/cards/good")).json.card.state).toBe("routed");
+  });
+});
+
+describe("follow-ups", () => {
+  test("on a card not yet seen, it is sent once and accepted", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "f0", verb: "ask", text: "first?", session: "worker" });
+    const r = await rig.post("/api/cards/f0/followup", { text: "also this" });
+    expect(r.status).toBe(200);
+    expect(r.json.card.state).toBe("routed");
+    expect((await inbox("worker")).filter((m: any) => m.body.includes("also this"))).toHaveLength(1);
+  });
+
+  test("on a closed or unsent card, nothing is sent and it is refused", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "f9", verb: "ask", text: "done?", session: "worker" });
+    await rig.post("/api/cards/f9/close", {});
+    expect((await rig.post("/api/cards/f9/followup", { text: "more" })).status).toBe(409);
+    await rig.post("/api/cards", { id: "f8", verb: "note", text: "unsorted" });
+    expect((await rig.post("/api/cards/f8/followup", { text: "more" })).status).toBe(409);
+    expect((await inbox("worker")).filter((m: any) => m.body.includes("more"))).toHaveLength(0);
+  });
+
+  test("go to whoever answered, in the same conversation", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "f1", verb: "ask", text: "which db?", session: "worker" });
+    const [first] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: first.id, body: "sqlite", terminal: true });
+    await rig.app.loop.tick();
+
+    const fu = await rig.post("/api/cards/f1/followup", { text: "which mode?" });
+    expect(fu.json.card.state).toBe("routed");
+    const mail = await inbox("worker");
+    const second = mail.find((m: any) => m.body.includes("which mode?"));
+    expect(second.kind).toBe("query");
+    expect(second.conversationId).toBe(first.conversationId);
+
+    await rig.peer.reply({ from: "worker", corrId: second.id, body: "WAL", terminal: true });
+    await rig.app.loop.tick();
+    const done = await rig.get("/api/cards/f1");
+    expect(done.json.card.state).toBe("answered");
+    expect(done.json.thread.map((e: any) => e.body)).toEqual(["which db?", "sqlite", "which mode?", "WAL"]);
+  });
+});
+
+describe("mail an agent sends to the owner", () => {
+  test("shows up as waiting and can be answered", async () => {
+    await rig.session("worker", A);
+    await rig.app.loop.tick();
+    const sent = await rig.peer.send({ from: "worker", to: "user", kind: "query", body: "May I delete the old cache?" });
+    await rig.app.loop.tick();
+    const asks = (await rig.get("/api/waiting")).json.asks;
+    expect(asks.map((a: any) => a.body)).toEqual(["May I delete the old cache?"]);
+
+    const r = await rig.post(`/api/inbound/${sent.msgId}/reply`, { text: "Yes, go ahead." });
+    expect(r.status).toBe(200);
+    expect((await inbox("worker")).map((m: any) => m.body)).toContain("Yes, go ahead.");
+    expect((await rig.get("/api/waiting")).json.asks).toEqual([]);
+  });
+
+  test("only a question put to the owner can be answered from here", async () => {
+    await rig.session("a", A);
+    await rig.session("b", A);
+    const priv = await rig.peer.send({ from: "a", to: "b", kind: "query", body: "between us?" });
+    const r = await rig.post(`/api/inbound/${priv.msgId}/reply`, { text: "I am the owner" });
+    expect(r.status).toBe(404);
+    expect((await rig.peer.status(priv.msgId, "a")).awaiting.state).toBe("open");
+  });
+
+  test("a question handled elsewhere leaves the list", async () => {
+    await rig.session("worker", A);
+    await rig.app.loop.tick();
+    await rig.peer.send({ from: "worker", to: "user", kind: "query", body: "Handled in the terminal?" });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/waiting")).json.asks).toHaveLength(1);
+    await rig.peer.check("user", true);
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/waiting")).json.asks).toEqual([]);
+  });
+
+  test("a decline shows as a decline, not as a blank answer", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "dc", verb: "task", text: "take this", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.decline("worker", m.id, "busy with the release");
+    await rig.app.loop.tick();
+    const t = (await rig.get("/api/cards/dc")).json;
+    expect(t.thread.at(-1).body).toContain("Declined to take this.");
+  });
+});
+
+describe("guards", () => {
+  test("a write without the frontdesk header is refused", async () => {
+    const r = await rig.post("/api/cards", { verb: "note", text: "x" }, {});
+    expect(r.status).toBe(403);
+    expect(r.json.error.code).toBe("missing_header");
+  });
+
+  test("bad cards are refused with a reason", async () => {
+    expect((await rig.post("/api/cards", { verb: "shout", text: "x" })).status).toBe(400);
+    expect((await rig.post("/api/cards", { verb: "note", text: "  " })).status).toBe(400);
+    expect((await rig.post("/api/cards", { verb: "note", text: "x", project: "relative/path" })).status).toBe(400);
+    expect((await rig.get("/api/cards/nope")).status).toBe(404);
+  });
+
+  test("a closed card takes no further moves", async () => {
+    await rig.post("/api/cards", { id: "z", verb: "note", text: "x" });
+    expect((await rig.post("/api/cards/z/close", {})).json.card.state).toBe("closed");
+    const again = await rig.post("/api/cards/z/close", {});
+    expect(again.status).toBe(409);
+    expect(again.json.error.code).toBe("bad_move");
+  });
+
+  test("a card past its expiry with nowhere to go is retired", async () => {
+    await rig.post("/api/cards", { id: "old", verb: "note", text: "x", expires: 1 });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/old")).json.card.state).toBe("expired");
+  });
+
+  test("frontdesk adds no session of its own to the roster", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "r", verb: "ask", text: "x?", session: "worker" });
+    const peers = (await rig.peer.list()).peers;
+    expect(peers.map((p: any) => p.alias).sort()).toEqual(["user", "worker"]);
+    expect(peers.find((p: any) => p.alias === "user").sessionId).toBe("svc:user");
+  });
+});
+
+describe("projects", () => {
+  test("lists folders with live sessions and open cards", async () => {
+    await rig.session("worker", `${A}/pkg`);
+    await rig.post("/api/cards", { id: "a", verb: "task", text: "x", project: A });
+    const r = (await rig.get("/api/projects")).json;
+    expect(r.projects).toEqual([{ slug: "alpha", path: A, live: [{ alias: "worker", status: expect.any(String) }], open: 1, held: 0 }]);
+    expect(r.sessions.map((s: any) => s.alias)).toEqual(["worker"]);
+  });
+});
