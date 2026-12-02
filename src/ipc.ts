@@ -45,7 +45,12 @@ export interface Outgoing {
   card: Record<string, unknown>;
 }
 
+/** The things the read-only view of the broker can show. */
+export type Look = "peers" | "asks" | "projects" | "history" | "message" | "inbox";
+
 export interface Bus {
+  /** Read from the broker for the owner's phone view. Optional so a stand-in bus need not have it. */
+  look?(what: Look, arg?: Record<string, string | undefined>): Promise<unknown>;
   /** Make sure frontdesk can speak as the owner. Safe to call repeatedly. */
   ready(): Promise<void>;
   send(m: Outgoing): Promise<{ msgId: string; conversationId: string | null }>;
@@ -170,6 +175,20 @@ export class IpcBus implements Bus {
       status: p.status,
       live: !p.sessionId.startsWith("svc:") && p.status !== "offline",
     }));
+  }
+
+  /**
+   * Look at the broker without changing anything: who is around, what is being asked,
+   * what was said. Every call here only reads, and a mailbox is peeked, never emptied.
+   */
+  async look(what: Look, arg: Record<string, string | undefined> = {}): Promise<unknown> {
+    const c = (await this.connect()) as any;
+    if (what === "peers") return c.list();
+    if (what === "asks") return c.asksAll();
+    if (what === "projects") return c.projects();
+    if (what === "history") return c.history({ peer: arg.peer || undefined, since: arg.since ? Number(arg.since) : undefined, conversationId: arg.conversation || undefined }, OWNER, true);
+    if (what === "message") return c.status(arg.id, OWNER, true);
+    return c.check(arg.alias, false);
   }
 
   async deliveries(msgId: string): Promise<string[]> {

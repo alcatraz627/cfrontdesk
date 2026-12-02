@@ -36,6 +36,34 @@ export function canonical(c: SignedFields): string {
 
 const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** The bytes a signed request covers: what is being asked for, and when. */
+export const requestBytes = (method: string, pathAndQuery: string, ts: number): string => `fd-request-v1\n${method}\n${pathAndQuery}\n${ts}`;
+
+/**
+ * Check a request the owner's phone signed, sent as the header `x-fd-auth: <key>.<time>.<signature>`.
+ *
+ * The signature covers the method, the path with its query, and the time, and is good for
+ * two minutes either side. A captured header cannot be used for another path or much later.
+ */
+export function verifyRequest(header: string | null, method: string, pathAndQuery: string, keysDir: string, now: number): { ok: true; keyId: string } | { ok: false; why: string } {
+  const parts = (header ?? "").split(".");
+  if (parts.length !== 3) return { ok: false, why: "this view needs a request signed by the owner's key" };
+  const [keyId, tsText, value] = parts as [string, string, string];
+  const ts = Number(tsText);
+  if (!KEY_ID.test(keyId) || !Number.isInteger(ts)) return { ok: false, why: "the signed header is malformed" };
+  if (Math.abs(now - ts) > 120) return { ok: false, why: "the signed request is too old or too new" };
+  const file = join(keysDir, `${keyId}.pem`);
+  if (!existsSync(file)) return { ok: false, why: `no owner key called ${keyId} is installed` };
+  try {
+    const key = createPublicKey(readFileSync(file));
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return { ok: false, why: "the installed key is not a P-256 key" };
+    const good = createVerify("SHA256").update(requestBytes(method, pathAndQuery, ts), "utf8").verify(key, Buffer.from(value, "base64url"));
+    return good ? { ok: true, keyId } : { ok: false, why: "the signature does not match the request" };
+  } catch {
+    return { ok: false, why: "the signature or the installed key could not be read" };
+  }
+}
+
 /** True when `sig` is a valid ES256 signature of the card by the named key in `keysDir`. Never throws. */
 export function verifySignature(c: SignedFields, sig: Sig, keysDir: string): { ok: true } | { ok: false; why: string; unknownKey?: boolean } {
   if (sig.alg !== "ES256") return { ok: false, why: "only ES256 signatures are accepted" };

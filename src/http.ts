@@ -13,7 +13,7 @@ import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
-import { verifySignature } from "./sign.ts";
+import { verifyRequest, verifySignature } from "./sign.ts";
 
 export const VERSION = "0.1.0";
 
@@ -298,6 +298,25 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
           "cache-control": "private, max-age=31536000, immutable",
         },
       });
+    }
+
+    // A read-only look at the broker for the owner's phone: every agent's mail is visible
+    // here, so each request must be signed by one of the owner's keys.
+    if (seg[1] === "ipc" && seg[2] && req.method === "GET") {
+      const signed = verifyRequest(req.headers.get("x-fd-auth"), "GET", path + url.search, d.ownerKeys, Math.floor(Date.now() / 1000));
+      if (!signed.ok) throw new HttpError(401, "unsigned", signed.why);
+      if (!d.bus.look) throw new HttpError(503, "no_view", "the broker view is not available");
+      const q = (name: string) => url.searchParams.get(name) ?? undefined;
+      const what = seg[2];
+      try {
+        if (what === "peers" || what === "asks" || what === "projects") return json({ [what]: await d.bus.look(what) });
+        if (what === "history") return json({ history: await d.bus.look("history", { peer: q("peer"), since: q("since"), conversation: q("conversation") }) });
+        if (what === "message" && seg[3] && /^[\w-]{1,80}$/.test(seg[3])) return json({ message: await d.bus.look("message", { id: seg[3] }) });
+        if (what === "inbox" && seg[3] && seg[3].length <= 128) return json({ inbox: await d.bus.look("inbox", { alias: decodeURIComponent(seg[3]) }) });
+      } catch (e) {
+        throw new HttpError(502, "broker", e instanceof Error ? e.message : "the broker did not answer");
+      }
+      throw new HttpError(404, "not_found", `no broker view called ${what}`);
     }
 
     if (path === "/api/search" && req.method === "GET") {

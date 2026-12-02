@@ -3,7 +3,7 @@ import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonical, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
+import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -94,6 +94,33 @@ describe("signed cards", () => {
     const later = (await rig.peer.check("worker", false)).messages.filter((m: any) => m.contextPtr?.card?.id === "go1").at(-1);
     expect(later.body).toContain("and one more thing");
     expect(later.contextPtr.card.sig).toBeNull();
+  });
+
+  test("the broker view answers only a request signed by the owner, for that path, right now", async () => {
+    await rig.session("worker", "/work/alpha");
+    await rig.app.loop.tick();
+    await rig.peer.send({ from: "worker", to: "user", kind: "query", body: "may I rebase?" });
+    const auth = (path: string, ts = NOW, key = priv, keyId = "day") => `${keyId}.${ts}.${createSign("SHA256").update(requestBytes("GET", path, ts), "utf8").sign(key).toString("base64url")}`;
+    const get = async (path: string, header?: string) => {
+      const r = await fetch(rig.app.url + path, { headers: header ? { "x-fd-auth": header } : {} });
+      return { status: r.status, json: (await r.json()) as any };
+    };
+    const peers = await get("/api/ipc/peers", auth("/api/ipc/peers"));
+    expect(peers.status).toBe(200);
+    expect(JSON.stringify(peers.json)).toContain("worker");
+    const inbox = await get("/api/ipc/inbox/user", auth("/api/ipc/inbox/user"));
+    expect(JSON.stringify(inbox.json)).toContain("may I rebase?");
+    // Reading through the view leaves the mailbox as it was.
+    expect((await rig.peer.check("user", false)).messages.length).toBe(1);
+    expect((await get("/api/ipc/history?peer=worker", auth("/api/ipc/history?peer=worker"))).status).toBe(200);
+
+    expect((await get("/api/ipc/peers")).status).toBe(401);
+    expect((await get("/api/ipc/asks", auth("/api/ipc/peers"))).status).toBe(401);
+    expect((await get("/api/ipc/history?peer=other", auth("/api/ipc/history?peer=worker"))).status).toBe(401);
+    expect((await get("/api/ipc/peers", auth("/api/ipc/peers", NOW - 3600))).status).toBe(401);
+    expect((await get("/api/ipc/peers", auth("/api/ipc/peers", NOW, generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey))).status).toBe(401);
+    expect((await get("/api/ipc/peers", auth("/api/ipc/peers", NOW, priv, "nobody"))).status).toBe(401);
+    expect((await get("/api/ipc/nothing", auth("/api/ipc/nothing"))).status).toBe(404);
   });
 
   test("the published test vector verifies, and one changed byte does not", () => {
