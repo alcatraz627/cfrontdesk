@@ -267,6 +267,16 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json(await takeCard(d, await body(req)));
     }
 
+    if (path === "/api/search" && req.method === "GET") {
+      const q = (url.searchParams.get("q") ?? "").trim();
+      if (q.length < 2) throw new HttpError(400, "bad_query", "search needs at least two characters");
+      // A short number finds that one card first, then anything that mentions it.
+      const short = /^FD-(\d{1,9})$/i.exec(q);
+      const exact = short ? d.store.byRef(Number(short[1])) : null;
+      const rest = d.store.search(q).filter((c) => c.id !== exact?.id);
+      return json({ cards: exact ? [exact, ...rest] : rest });
+    }
+
     if (path === "/api/stops" && write) {
       const b = (await body(req)) as Record<string, unknown>;
       const text = typeof b?.text === "string" && b.text.trim() ? b.text.trim().slice(0, 500) : "Stop what you are doing and wait for me.";
@@ -295,7 +305,18 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg.length === 3 && req.method === "GET") {
-      return json({ card: d.store.get(seg[2]), thread: d.store.thread(seg[2]) });
+      // A card answers to its long id and to its short number, written FD-12.
+      const short = /^FD-(\d{1,9})$/i.exec(seg[2]);
+      const card = short ? d.store.byRef(Number(short[1])) : d.store.find(seg[2]);
+      if (!card) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
+      const thread = d.store.thread(card.id);
+      const brief = (c: Card) => ({ id: c.id, ref: c.ref, verb: c.verb, state: c.state, text: c.text.slice(0, 140) });
+      // The cards this one names by number, and the cards that name it.
+      const named = new Set<number>();
+      for (const words of [card.text, ...thread.map((e) => e.body)]) for (const m of words.matchAll(/\bFD-(\d{1,9})\b/gi)) named.add(Number(m[1]));
+      named.delete(card.ref);
+      const links = [...named].map((n) => d.store.byRef(n)).filter((c): c is Card => !!c).map(brief);
+      return json({ card, thread, links, mentionedBy: d.store.mentioning(card.ref).map(brief) });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {

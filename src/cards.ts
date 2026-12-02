@@ -63,6 +63,8 @@ export interface Card {
   nonce: string | null;
   sig: Signature | null;
   attempts: number;
+  /** The short number shown as FD-12: unique, never reused, easy to say and paste. */
+  ref: number;
 }
 
 /** Where the clerk would put a card the owner left unsorted. Never applied without the owner. */
@@ -143,6 +145,7 @@ interface CardRow {
   nonce: string | null;
   sig: string | null;
   attempts: number;
+  ref: number;
 }
 
 function toCard(r: CardRow): Card {
@@ -162,6 +165,7 @@ function toCard(r: CardRow): Card {
     nonce: r.nonce,
     sig: r.sig ? (JSON.parse(r.sig) as Signature) : null,
     attempts: r.attempts,
+    ref: r.ref,
   };
 }
 
@@ -196,6 +200,40 @@ export class CardStore {
         card_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, project TEXT, why TEXT NOT NULL
       );
     `);
+    // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
+    const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "ref")) this.db.exec("ALTER TABLE cards ADD COLUMN ref INTEGER");
+    const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
+    for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");
+  }
+
+  /** The card with this short number, or null. */
+  byRef(ref: number): Card | null {
+    const r = this.db.query("SELECT * FROM cards WHERE ref = ?").get(ref) as CardRow | null;
+    return r ? toCard(r) : null;
+  }
+
+  /**
+   * Cards whose own words, or any message on their thread, contain the given text.
+   * Newest first. The match is plain text, with no wildcards of the caller's.
+   */
+  search(text: string, limit = 50): Card[] {
+    const like = `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    const rows = this.db
+      .query(
+        `SELECT * FROM cards WHERE text LIKE ?1 ESCAPE '\\'
+            OR id IN (SELECT card_id FROM entries WHERE body LIKE ?1 ESCAPE '\\')
+         ORDER BY updated DESC, id LIMIT ?2`,
+      )
+      .all(like, limit) as CardRow[];
+    return rows.map(toCard);
+  }
+
+  /** Every card whose words or thread name the given card by its short number. */
+  mentioning(ref: number): Card[] {
+    const named = new RegExp(`\\bFD-${ref}\\b`, "i");
+    return this.search(`FD-${ref}`, 200).filter((c) => c.ref !== ref && (named.test(c.text) || this.thread(c.id).some((e) => named.test(e.body))));
   }
 
   /**
@@ -235,8 +273,8 @@ export class CardStore {
     const t = this.now();
     this.db
       .query(
-        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
       )
       .run(
         c.id,

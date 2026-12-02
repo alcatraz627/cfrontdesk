@@ -421,6 +421,33 @@ describe("guards the review asked for", () => {
     expect((await rig.get("/api/projects/no-such-place/journal")).status).toBe(404);
   });
 
+  test("each card has a short number that finds it, links it and searches it", async () => {
+    const one = (await rig.post("/api/cards", { id: "long-id-one", verb: "note", text: "the uploader drops files over 2 GB", project: A })).json.card;
+    const two = (await rig.post("/api/cards", { id: "long-id-two", verb: "ask", text: `is this the same bug as FD-${one.ref}? 100% sure it is not FD-999`, project: A })).json.card;
+    expect([one.ref, two.ref]).toEqual([1, 2]);
+    const byShort = (await rig.get(`/api/cards/fd-${one.ref}`)).json;
+    expect(byShort.card.id).toBe("long-id-one");
+    expect(byShort.mentionedBy.map((c: any) => c.id)).toEqual(["long-id-two"]);
+    expect((await rig.get("/api/cards/long-id-two")).json.links.map((c: any) => c.ref)).toEqual([one.ref]);
+    expect((await rig.get("/api/cards/FD-404")).status).toBe(404);
+
+    expect((await rig.get("/api/search?q=uploader")).json.cards.map((c: any) => c.id)).toEqual(["long-id-one"]);
+    expect((await rig.get(`/api/search?q=FD-${one.ref}`)).json.cards.map((c: any) => c.id)).toEqual(["long-id-one", "long-id-two"]);
+    // A percent sign is a character to find, not a wildcard.
+    expect((await rig.get("/api/search?q=100%25")).json.cards.map((c: any) => c.id)).toEqual(["long-id-two"]);
+    expect((await rig.get("/api/search?q=%25%25")).json.cards).toEqual([]);
+    expect((await rig.get("/api/search?q=x")).status).toBe(400);
+  });
+
+  test("a search also reads what agents wrote back", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "sr1", verb: "ask", text: "which port?", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "the hub listens on 3999", terminal: true });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/search?q=3999")).json.cards.map((c: any) => c.id)).toEqual(["sr1"]);
+  });
+
   test("folders that share a name each get their own place name", async () => {
     for (const [i, p] of ["/a/alpha", "/b/alpha", "/c/alpha-2"].entries()) await rig.post("/api/cards", { id: `sl${i}`, verb: "note", text: "x", project: p });
     const places = (await rig.get("/api/projects")).json.projects as { slug: string; path: string }[];
