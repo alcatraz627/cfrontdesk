@@ -34,6 +34,11 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Built and tested | Drafts you can save, rewrite and send later |
 | Built and tested | Web dashboard: list, table, board, recent and journal views of the same cards, a keyboard map, drafts, and places you can filter by |
 | Built and tested | A journal per place: what is in progress, queued, waiting on you and done this week, derived from commits, goal rows and cards. Nobody writes it, and every line shows its source |
+| Built and tested | A short number on every card, written `FD-12`. Writing a number in a card or reply links the two cards, and each shows the other |
+| Built and tested | Threads shown as markdown: headings, lists, code, tables, quotes and links. Nothing a card or reply holds is ever run as HTML |
+| Built and tested | Files both ways. You attach by button, paste or drop. A file an agent names in a reply is copied in and shown under that reply, but only when it sits inside the card's project folder |
+| Built and tested | Search over card text and agent replies |
+| Built and tested | A read-only view of the broker for a phone, at `/api/ipc/*`. Each request must be signed with an owner key |
 | Built and tested | Signed cards. A card signed with ES256 is checked against the public keys in `owner-keys`; a bad signature, an expired card and a reused nonce are refused. `docs/signing-vector.json` is a test vector for whatever does the signing |
 | Built and tested | A puller that collects cards held on an always-on machine while this one was asleep. Off until `FRONTDESK_PI_URL` is set |
 | Built and tested | A task card an agent takes is filed as a row on the project's goal, when `FRONTDESK_GOAL_LINK=1` and a goal tool is installed |
@@ -108,6 +113,11 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `POST /api/inbound/:msgId/reply` | Answer a question an agent asked you. Body: `{ text }` |
 | `GET /api/projects` | Project folders with their live sessions and open and held counts, plus all live sessions |
 | `GET /api/projects/:slug/journal` | That place's journal: four sections (`now`, `queued`, `waiting`, `done`), each with at most a handful of lines and a count of what was left out. Every line has `text`, `src` (`commit:<sha>`, `goal:<id>#<row>` or `card:<id>`) and `ts` |
+| `GET /api/cards/FD-12` | The same card by its short number. The answer also carries `links`, `mentionedBy` and `files` |
+| `GET /api/search?q=` | Cards whose text or thread holds the words, newest first |
+| `POST /api/files` | Store a file. The body is the raw bytes, with `content-type` and `x-filename` headers. Returns `{ file, markdown }`, where `markdown` is the text to put in a card. Up to 20 MB |
+| `GET /api/files/:sha` | The file. A picture comes inline, anything else as a download |
+| `GET /api/ipc/peers`, `asks`, `projects`, `history`, `message/:id`, `inbox/:alias` | A read-only look at the broker. Needs the header `x-fd-auth: <key>.<unix seconds>.<signature>`, signed over `fd-request-v1\nGET\n<path and query>\n<unix seconds>` |
 | `POST /api/stops` | Leave a stop for a live session. Body: `{ session, text }`. It lasts an hour. Does nothing unless the stop hook is registered |
 | `POST /api/stops/:session/clear` | Remove that stop |
 | `GET /api/health` | `{ ok, broker, brokerError, held, version }`, where `broker` is `up` or `down` |
