@@ -9,6 +9,7 @@
 
 import { basename } from "node:path";
 import type { Clerk } from "./clerk.ts";
+import { filesTrailer, type Files } from "./files.ts";
 import type { GoalLink } from "./goals.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { CardError, type Card, type CardStore, type HoldReason, type Verb } from "./cards.ts";
@@ -72,7 +73,7 @@ export class Loop {
     private store: CardStore,
     private bus: Bus,
     private now: () => number = () => Math.floor(Date.now() / 1000),
-    private helpers: { clerk?: Clerk; goals?: GoalLink } = {},
+    private helpers: { clerk?: Clerk; goals?: GoalLink; files?: Files } = {},
   ) {}
 
   /** The clerk's current look at an unsorted card, if one is running. Tests wait on it. */
@@ -132,6 +133,11 @@ export class Loop {
     }
   }
 
+  /** Tells the agent where on disk the files named in these words are. Empty when none are named. */
+  private trailer(text: string): string {
+    return this.helpers.files ? filesTrailer(text, this.helpers.files.dir) : "";
+  }
+
   /** An agent took a task card, so the work is filed on the project's goal. Done once per card. */
   private linkGoal(card: Card, peers: Peer[]): void {
     const goals = this.helpers.goals;
@@ -179,7 +185,7 @@ export class Loop {
   private async sendCard(card: Card, to: string): Promise<void> {
     let sent: { msgId: string; conversationId: string | null };
     try {
-      sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card), conversationId: card.conversationId, card: stamp(card) });
+      sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card) + this.trailer(card.text), conversationId: card.conversationId, card: stamp(card) });
     } catch (e) {
       this.brokerError = message(e);
       if (card.state !== "held" || card.reason !== "broker-down") this.store.move(card.id, "held", { reason: "broker-down" });
@@ -224,7 +230,7 @@ export class Loop {
     const peers = await this.bus.peers();
     const lastAgent = [...thread].reverse().find((e) => e.kind === "reply" || e.kind === "progress")?.from;
     const to = lastAgent && peers.some((p) => p.alias === lastAgent && p.live) ? lastAgent : card.routedTo;
-    const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}`, conversationId: card.conversationId, card: stamp({ ...card, sig: null }) });
+    const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`, conversationId: card.conversationId, card: stamp({ ...card, sig: null }) });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
     if (card.state === "routed") return this.store.get(cardId);
     return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });
@@ -248,6 +254,12 @@ export class Loop {
       const fresh = this.store.addEntry({ cardId, msgId: m.id, kind: fromBroker ? "notice" : m.terminal ? "reply" : "progress", from: m.from, body, ts: m.ts });
       if (!fresh || fromBroker) continue;
       const card = this.store.get(cardId);
+      // Files the agent named are taken in now, while they are still where the agent left them.
+      try {
+        this.helpers.files?.collect(m.id, m.body, card.project ?? peers.find((p) => p.alias === m.from)?.cwd ?? null);
+      } catch (e) {
+        this.lastError = `card ${cardId}: ${message(e)}`;
+      }
       const open = card.state === "routed" || card.state === "delivered" || card.state === "claimed";
       if (m.terminal && open) this.store.move(cardId, "answered");
       else if (!m.terminal && (card.state === "routed" || card.state === "delivered")) this.store.move(cardId, "claimed");

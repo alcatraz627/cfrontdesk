@@ -67,6 +67,15 @@ export interface Card {
   ref: number;
 }
 
+/** A file kept by frontdesk, named by the SHA-256 of its bytes. */
+export interface FileInfo {
+  sha: string;
+  name: string;
+  type: string;
+  size: number;
+  ts: number;
+}
+
 /** Where the clerk would put a card the owner left unsorted. Never applied without the owner. */
 export interface Hint {
   ts: number;
@@ -200,12 +209,48 @@ export class CardStore {
         card_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, project TEXT, why TEXT NOT NULL
       );
     `);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS files (
+        sha TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, ts INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS entry_files (
+        msg_id TEXT NOT NULL, sha TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (msg_id, sha)
+      );
+    `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "ref")) this.db.exec("ALTER TABLE cards ADD COLUMN ref INTEGER");
     const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
     for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");
+  }
+
+  /** Remember a stored file by the hash of its bytes. The same bytes are one file, whatever they were called. */
+  addFile(f: FileInfo): void {
+    this.db.query("INSERT OR IGNORE INTO files (sha, name, type, size, ts) VALUES (?, ?, ?, ?, ?)").run(f.sha, f.name, f.type, f.size, f.ts);
+  }
+
+  file(sha: string): FileInfo | null {
+    return (this.db.query("SELECT sha, name, type, size, ts FROM files WHERE sha = ?").get(sha) as FileInfo | null) ?? null;
+  }
+
+  /** Note that a message on a thread came with this file. */
+  attach(msgId: string, sha: string, name: string): void {
+    this.db.query("INSERT OR IGNORE INTO entry_files (msg_id, sha, name) VALUES (?, ?, ?)").run(msgId, sha, name);
+  }
+
+  /** The files that came with each message of a card's thread, by message id. */
+  attachments(cardId: string): Record<string, { sha: string; name: string; type: string; size: number }[]> {
+    const rows = this.db
+      .query(
+        `SELECT ef.msg_id AS msg, ef.sha AS sha, ef.name AS name, f.type AS type, f.size AS size
+           FROM entry_files ef JOIN files f ON f.sha = ef.sha JOIN entries e ON e.msg_id = ef.msg_id
+          WHERE e.card_id = ? ORDER BY ef.rowid`,
+      )
+      .all(cardId) as { msg: string; sha: string; name: string; type: string; size: number }[];
+    const out: Record<string, { sha: string; name: string; type: string; size: number }[]> = {};
+    for (const r of rows) (out[r.msg] ??= []).push({ sha: r.sha, name: r.name, type: r.type, size: r.size });
+    return out;
   }
 
   /** The card with this short number, or null. */

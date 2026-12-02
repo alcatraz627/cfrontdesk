@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb } from "./cards.ts";
+import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
@@ -30,6 +31,8 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /** The files that travel with cards. */
+  files: Files;
   /** Whether the puller for the Pi's held cards is on, and why its last round failed if it did. */
   pi?: () => { on: boolean; error: string | null };
   /** Folder where a stop for a session is left for that session's tool-call hook to find. */
@@ -202,8 +205,11 @@ export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, ra
 }
 
 async function body(req: Request): Promise<unknown> {
+  // The server lets large bodies in for file uploads; anything read as JSON stays small.
+  const raw = await req.text();
+  if (raw.length > 256 * 1024) throw new HttpError(413, "too_large", "the request is larger than 256 KB");
   try {
-    return await req.json();
+    return JSON.parse(raw);
   } catch {
     throw new HttpError(400, "bad_json", "the body is not valid JSON");
   }
@@ -267,6 +273,33 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json(await takeCard(d, await body(req)));
     }
 
+    if (path === "/api/files" && write) {
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      const name = decodeURIComponent(req.headers.get("x-filename") ?? "file");
+      try {
+        const info = d.files.put(bytes, name, (req.headers.get("content-type") ?? "").split(";")[0]);
+        // The text to drop into a card: a picture shows in place, anything else is a link.
+        const mark = `${INLINE.has(info.type) ? "!" : ""}[${info.name}](fd-file:${info.sha})`;
+        return json({ file: info, markdown: mark });
+      } catch (e) {
+        throw new HttpError(400, "bad_file", e instanceof Error ? e.message : "the file could not be stored");
+      }
+    }
+
+    if (seg[1] === "files" && seg[2] && req.method === "GET") {
+      const info = /^[0-9a-f]{64}$/.test(seg[2]) ? d.store.file(seg[2]) : null;
+      if (!info || !existsSync(d.files.pathOf(info.sha))) throw new HttpError(404, "not_found", "no such file");
+      const inline = INLINE.has(info.type);
+      return new Response(Bun.file(d.files.pathOf(info.sha)), {
+        headers: {
+          "content-type": inline ? info.type : "application/octet-stream",
+          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${info.name.replace(/"/g, "")}"`,
+          "x-content-type-options": "nosniff",
+          "cache-control": "private, max-age=31536000, immutable",
+        },
+      });
+    }
+
     if (path === "/api/search" && req.method === "GET") {
       const q = (url.searchParams.get("q") ?? "").trim();
       if (q.length < 2) throw new HttpError(400, "bad_query", "search needs at least two characters");
@@ -316,7 +349,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       for (const words of [card.text, ...thread.map((e) => e.body)]) for (const m of words.matchAll(/\bFD-(\d{1,9})\b/gi)) named.add(Number(m[1]));
       named.delete(card.ref);
       const links = [...named].map((n) => d.store.byRef(n)).filter((c): c is Card => !!c).map(brief);
-      return json({ card, thread, links, mentionedBy: d.store.mentioning(card.ref).map(brief) });
+      return json({ card, thread, links, mentionedBy: d.store.mentioning(card.ref).map(brief), files: d.store.attachments(card.id) });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {

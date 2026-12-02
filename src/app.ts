@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CardStore } from "./cards.ts";
 import { Clerk } from "./clerk.ts";
 import type { Config } from "./config.ts";
+import { Files, MAX_FILE_BYTES } from "./files.ts";
 import { goalLink } from "./goals.ts";
 import { makeHandler, takeCard } from "./http.ts";
 import { Puller } from "./pull.ts";
@@ -28,18 +29,20 @@ export interface App {
 export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources } = {}): App {
   const store = new CardStore(cfg.dbPath);
   const clerk = cfg.clerk.enabled ? new Clerk(store, { ...cfg.clerk, cwd: cfg.home }) : undefined;
-  const loop = new Loop(store, bus, undefined, { clerk, goals: cfg.goalLink ? goalLink(cfg.gs) : undefined });
+  const files = new Files(store, join(cfg.home, "files"));
+  const loop = new Loop(store, bus, undefined, { clerk, goals: cfg.goalLink ? goalLink(cfg.gs) : undefined, files });
   const web = join(import.meta.dir, "..", "web");
   const hosts = new Set<string>();
   let puller: Puller | undefined;
   const server = Bun.serve({
     hostname: cfg.host,
     port: cfg.port,
-    // A card is a few lines of text; nothing legitimate is near this size.
-    maxRequestBodySize: 256 * 1024,
+    // Room for one attached file. Anything read as JSON is held to 256 KB by the handler.
+    maxRequestBodySize: MAX_FILE_BYTES + 1024,
     fetch: makeHandler({
       hosts,
       ownerKeys: cfg.ownerKeys,
+      files,
       pi: () => ({ on: !!cfg.pi.url, error: puller?.lastError ?? null }),
       stopsDir: join(cfg.home, "stops"),
       journal: opts.journal ?? liveSources(cfg.gs),
