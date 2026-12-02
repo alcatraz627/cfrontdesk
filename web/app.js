@@ -82,6 +82,8 @@
     showKeys: false,
     data: null,
     threads: {},
+    extras: {},
+    found: null,
     journals: {},
     journalFailed: {},
     loadedAt: null,
@@ -238,7 +240,9 @@
     return items.filter((it) => {
       if (state.filter === 'unsorted' && it.project) return false;
       if (state.filter && state.filter !== 'unsorted' && it.project !== state.filter) return false;
-      if (q && !(it.text + ' ' + baseName(it.project) + ' ' + it.withWho + ' ' + STAGES[it.stage].word + ' ' + it.kind.word).toLowerCase().includes(q)) return false;
+      // A card matches by what its row shows, by its number, or because the desk found the words in its thread.
+      const shown = (it.text + ' ' + baseName(it.project) + ' ' + it.withWho + ' ' + STAGES[it.stage].word + ' ' + it.kind.word + (it.type === 'card' ? ' ' + refWord(it.card) : '')).toLowerCase();
+      if (q && !shown.includes(q) && !(it.type === 'card' && state.found && state.found.has(it.card.id))) return false;
       return true;
     });
   }
@@ -278,7 +282,142 @@
     done(it);
   }
   async function loadThread(id) {
-    try { const r = await api('/api/cards/' + id); state.threads[id] = r.thread; if (state.sel === 'card:' + id) drawDetail(false); } catch (e) { /* shown on the next refresh */ }
+    try {
+      const r = await api('/api/cards/' + id);
+      state.threads[id] = r.thread;
+      state.extras[id] = { links: r.links || [], mentionedBy: r.mentionedBy || [], files: r.files || {} };
+      if (state.sel === 'card:' + id) drawDetail(false);
+    } catch (e) { /* shown on the next refresh */ }
+  }
+
+  // writing with structure: markdown, card numbers, files
+
+  const refWord = (card) => 'FD-' + card.ref;
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Row text stays one plain line: a file shows as its name, and the marks are left out.
+  const plain = (text) => text.replace(/!?\[([^\]]*)\]\(fd-file:[0-9a-f]{64}\)/g, '[$1]').replace(/^\|[\s:|-]+\|\s*$/gm, '').replace(/^(#{1,3}|>|[-*])\s+/gm, '').replace(/[*`]{1,3}/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s*\n\s*/g, ' ').trim();
+  function inline(s) {
+    // Code spans are lifted out first so nothing inside them is read as markup.
+    const held = [];
+    let t = esc(s).replace(/`([^`\n]+)`/g, (_, c) => { held.push('<code>' + c + '</code>'); return '\u0000' + (held.length - 1) + '\u0000'; });
+    t = t.replace(/!\[([^\]]*)\]\(fd-file:([0-9a-f]{64})\)/g, '<a class="fd-md-img" href="/api/files/$2" target="_blank" rel="noopener"><img src="/api/files/$2" alt="$1" loading="lazy"></a>')
+      .replace(/\[([^\]]+)\]\(fd-file:([0-9a-f]{64})\)/g, '<a class="fd-md-file" href="/api/files/$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<em>$2</em>')
+      .replace(/\bFD-(\d{1,9})\b/g, '<a class="fd-md-ref" href="#FD-$1" data-ref="$1">FD-$1</a>');
+    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
+  }
+  // A small, strict markdown reader. Everything is escaped first, and only the tags written here can come out.
+  function md(text) {
+    const out = [];
+    const lines = text.replace(/\r/g, '').split('\n');
+    let i = 0;
+    const para = [];
+    const flush = () => { if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para.length = 0; } };
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^```/.test(line)) {
+        flush();
+        const code = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+        i++;
+        out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>');
+        continue;
+      }
+      const head = /^(#{1,3})\s+(.*)$/.exec(line);
+      if (head) { flush(); out.push('<h' + (head[1].length + 2) + '>' + inline(head[2]) + '</h' + (head[1].length + 2) + '>'); i++; continue; }
+      if (/^\s*([-*]|\d+[.)])\s+/.test(line)) {
+        flush();
+        const ordered = /^\s*\d/.test(line);
+        const items = [];
+        while (i < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[i])) items.push('<li>' + inline(lines[i++].replace(/^\s*([-*]|\d+[.)])\s+/, '')) + '</li>');
+        out.push((ordered ? '<ol>' : '<ul>') + items.join('') + (ordered ? '</ol>' : '</ul>'));
+        continue;
+      }
+      if (/^>\s?/.test(line)) {
+        flush();
+        const quoted = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) quoted.push(inline(lines[i++].replace(/^>\s?/, '')));
+        out.push('<blockquote>' + quoted.join('<br>') + '</blockquote>');
+        continue;
+      }
+      if (/^\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+        flush();
+        const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim()));
+        const headRow = cells(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        out.push('<div class="fd-md-table"><table><thead><tr>' + headRow.map((c) => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' + rows.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>');
+        continue;
+      }
+      if (line.trim() === '') { flush(); i++; continue; }
+      para.push(line);
+      i++;
+    }
+    flush();
+    const box = h('div', { class: 'fd-md' });
+    box.innerHTML = out.join('');
+    return box;
+  }
+  const sizeWord = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  function fileList(files) {
+    if (!files || !files.length) return null;
+    return h('div', { class: 'fd-files' }, files.map((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type)
+      ? h('a', { class: 'fd-file is-image', href: '/api/files/' + f.sha, target: '_blank', rel: 'noopener', 'data-tip': f.name }, h('img', { src: '/api/files/' + f.sha, alt: f.name, loading: 'lazy' }))
+      : h('a', { class: 'fd-file', href: '/api/files/' + f.sha, target: '_blank', rel: 'noopener' }, icon('save'), h('span', { class: 'fd-file-name' }, f.name), h('span', { class: 'fd-file-size' }, sizeWord(f.size)))));
+  }
+  async function uploadFile(file) {
+    const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted') }, body: file });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || 'The file was refused.');
+    return j.markdown;
+  }
+  function insertAt(area, text) {
+    const a = area.selectionStart, b = area.selectionEnd;
+    const lead = a > 0 && !/\s$/.test(area.value.slice(0, a)) ? ' ' : '';
+    area.setRangeText(lead + text + ' ', a, b, 'end');
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  async function addFiles(area, files) {
+    for (const f of files) {
+      try { insertAt(area, await uploadFile(f)); } catch (e) { flash('Not attached. ' + e.message, true); }
+    }
+    area.focus();
+  }
+  // Any writing box takes files three ways: pasted, dropped, or picked with the Attach button.
+  function takesFiles(area) {
+    area.addEventListener('paste', (e) => { const fs = [...(e.clipboardData ? e.clipboardData.files : [])]; if (fs.length) { e.preventDefault(); addFiles(area, fs); } });
+    area.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); area.classList.add('is-drop'); } });
+    area.addEventListener('dragleave', () => area.classList.remove('is-drop'));
+    area.addEventListener('drop', (e) => { area.classList.remove('is-drop'); const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])]; if (fs.length) { e.preventDefault(); addFiles(area, fs); } });
+  }
+  function writeTools(area) {
+    const pick = h('input', { type: 'file', multiple: true, hidden: true, 'aria-hidden': 'true', tabindex: '-1' });
+    pick.addEventListener('change', () => { addFiles(area, [...pick.files]); pick.value = ''; });
+    const view = h('div', { class: 'fd-preview', hidden: true, 'aria-live': 'polite' });
+    const show = h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-pressed': 'false', 'aria-label': 'Preview', 'data-tip': 'Preview how it will read' }, icon('eye'), h('span', {}, 'Preview'));
+    const redraw = () => { if (!view.hidden) view.replaceChildren(area.value.trim() ? md(area.value) : h('p', { class: 'fd-quiet' }, 'Nothing written yet.')); };
+    show.addEventListener('click', () => { view.hidden = !view.hidden; show.setAttribute('aria-pressed', String(!view.hidden)); redraw(); });
+    area.addEventListener('input', redraw);
+    takesFiles(area);
+    return [h('div', { class: 'fd-tools' }, h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-label': 'Attach', 'data-tip': 'Attach a file, or paste or drop one', on: { click: () => pick.click() } }, icon('save'), h('span', {}, 'Attach')), show, pick), view];
+  }
+  function copyRef(card) {
+    const word = refWord(card);
+    (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
+  }
+  const refChip = (card) => h('button', { type: 'button', class: 'fd-ref', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, refWord(card));
+  function openRef(n) {
+    const d = state.data;
+    const card = d && [...d.cards, ...d.closed].find((c) => c.ref === n);
+    if (!card) { flash('FD-' + n + ' is not on this desk.', true); return; }
+    if (card.state === 'closed' || card.state === 'expired') state.showDone = true;
+    state.filter = null;
+    select('card:' + card.id, { scroll: true });
   }
 
   // the capture box
@@ -406,12 +545,14 @@
       it.unread ? h('span', { class: 'fd-unseen', role: 'img', 'aria-label': 'Not read yet' }) : null,
       h('p', { class: 'fd-meta' },
         it.type === 'ask' ? h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from) : h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
+        // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
+        it.type === 'card' ? (matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card)) : null,
         stagePip(it),
         it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : null,
         it.type === 'card' && it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null,
         h('span', { class: 'fd-time' }, ago(it.ts))),
-      h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, it.text),
-      it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), it.reply.body) : null,
+      h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
+      it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
       hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
@@ -592,7 +733,8 @@
       try { await send(area.value.trim()); area.value = ''; refresh(); }
       catch (e) { err.textContent = 'Not sent. ' + e.message; go.disabled = false; }
     });
-    return h('div', { class: 'fd-reply-box' }, area, h('div', { class: 'fd-reply-foot' }, err, go));
+    const [tools, view] = writeTools(area);
+    return h('div', { class: 'fd-reply-box' }, area, view, h('div', { class: 'fd-reply-foot' }, tools, err, go));
   }
   function keysSheet() {
     return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Keyboard'), quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')),
@@ -610,7 +752,7 @@
     });
     return [
       h('div', { class: 'fd-kinds', role: 'radiogroup', 'aria-label': 'Kind of card' }, KINDS.map((k) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === card.verb), on: { click: () => save({ verb: k.verb, text: area.value }) } }, icon(k.icon), h('span', {}, k.word)))),
-      h('div', { class: 'fd-reply-box' }, area),
+      h('div', { class: 'fd-reply-box' }, area, ...writeTools(area).reverse()),
       h('p', { class: 'fd-label' }, 'Place'),
       h('div', { class: 'fd-chips' },
         h('button', { type: 'button', class: 'kit-btn fd-chip', 'aria-pressed': String(!card.project), on: { click: () => save({ project: null, session: null, text: area.value }) } }, tile(null, 'is-small'), 'Unsorted'),
@@ -630,17 +772,29 @@
     }
     const card = it.card;
     const s = STAGES[it.stage];
-    const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
+    const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), refChip(card), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
       whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
     if (unsent) return [...head, editor(it)];
     const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
     // Until the full thread arrives, show what the list already knows: the card and its latest answer.
     const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
-    const lines = said.map((e) => e.kind === 'sent' ? h('p', { class: 'fd-said' }, e.body) : h('div', { class: 'fd-back' }, h('p', { class: 'fd-back-who' }, face(e.from), e.from + (e.kind === 'progress' ? ' said' : ' answered')), h('p', { class: 'fd-back-body' }, e.body)));
+    const extra = state.extras[card.id] || { links: [], mentionedBy: [], files: {} };
+    // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
+    const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
+    const lines = said.map((e) => e.kind === 'sent'
+      ? h('div', { class: 'fd-said' }, md(e.body))
+      : h('div', { class: 'fd-back' },
+        h('p', { class: 'fd-back-who' }, face(e.from), e.from + (e.kind === 'progress' ? ' said' : ' answered'), e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
+          it.stage !== 'done' && card.routedTo ? h('button', { type: 'button', class: 'fd-quote', 'data-tip': 'Quote this in your follow-up', on: { click: () => quote(e) } }, icon('reply'), 'Quote') : null),
+        h('div', { class: 'fd-back-body' }, md(e.body)), fileList(extra.files[e.msgId])));
     const projects = (state.data && state.data.projects) || [];
     const open = it.stage !== 'done';
+    const related = [...extra.links.map((c) => ({ c, word: 'Mentions' })), ...extra.mentionedBy.map((c) => ({ c, word: 'Mentioned by' }))];
+    const about = () => { const area = $('fd-text'); area.value = 'Re ' + refWord(card) + ': '; area.dispatchEvent(new Event('input', { bubbles: true })); if (card.project) setPlace({ project: card.project, session: null }); area.focus(); };
     return [...head, h('div', { class: 'fd-thread' }, lines),
+      related.length ? h('div', { class: 'fd-related' }, h('p', { class: 'fd-label' }, 'Linked cards'), related.map(({ c, word }) => h('button', { type: 'button', class: 'kit-btn fd-relcard', on: { click: () => openRef(c.ref) } }, h('span', { class: 'fd-ref is-flat' }, 'FD-' + c.ref), h('span', { class: 'fd-relcard-word' }, word), h('span', { class: 'fd-relcard-text' }, plain(c.text))))) : null,
+      !open ? h('div', { class: 'fd-actions' }, button('New card about this', 'pencil', about)) : null,
       it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
       open && card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
       open ? h('div', { class: 'fd-actions' },
@@ -655,7 +809,7 @@
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
     if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
-    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects]);
+    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects]);
     zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, stagePip(it), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
   }
 
@@ -825,12 +979,40 @@
   $('fd-send').addEventListener('click', () => submit(false));
   $('fd-draft').addEventListener('click', () => submit(true));
   $('fd-text').addEventListener('input', readMarks);
+  {
+    const [tools, view] = writeTools($('fd-text'));
+    $('fd-text').after(view);
+    $('fd-hint').before(tools);
+  }
   $('fd-text').addEventListener('keydown', (e) => {
     if (e.repeat) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit(true); }
   });
-  $('fd-search').addEventListener('input', (e) => { state.query = e.target.value; drawAll(true); });
+  let searchTimer = 0;
+  $('fd-search').addEventListener('input', (e) => {
+    state.query = e.target.value;
+    state.found = null;
+    drawAll(true);
+    clearTimeout(searchTimer);
+    const q = state.query.trim();
+    if (q.length < 2) return;
+    // The page only holds each card's own words; the desk also reads what agents wrote back.
+    searchTimer = setTimeout(async () => {
+      try {
+        const r = await api('/api/search?q=' + encodeURIComponent(q));
+        if (state.query.trim() !== q) return;
+        state.found = new Set(r.cards.map((c) => c.id));
+        if (r.cards.some((c) => c.state === 'closed' || c.state === 'expired')) state.showDone = true;
+        drawAll(true);
+      } catch (err) { /* the rows already show what matches on the page */ }
+    }, 200);
+  });
+  // A card number written anywhere in a thread opens that card.
+  document.addEventListener('click', (e) => {
+    const link = e.target instanceof Element ? e.target.closest('a[data-ref]') : null;
+    if (link) { e.preventDefault(); openRef(Number(link.dataset.ref)); }
+  });
   window.addEventListener('resize', () => markClipped(document));
 
   $('fd-text').value = stored('fd-scratch', '');

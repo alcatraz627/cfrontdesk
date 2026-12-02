@@ -25,9 +25,12 @@ A = "/Users/someone/Code/alpha"
 B = "/Users/someone/Code/billing-service"
 
 
+REFS = iter(range(1, 1000))
+
+
 def card(cid, verb, text, state, **kw):
     base = dict(id=cid, verb=verb, text=text, project=A, session=None, state=state, reason=None, routedTo="worker-7c",
-                conversationId="conv-1", created=NOW - 900, updated=NOW - 300, expires=None, nonce=None, sig=None, attempts=1)
+                conversationId="conv-1", created=NOW - 900, updated=NOW - 300, expires=None, nonce=None, sig=None, attempts=1, ref=next(REFS))
     return {**base, **kw}
 
 
@@ -63,6 +66,22 @@ FULL = dict(
                         dict(card=REPLY, kind="sent", **{"from": "user"}, body=REPLY["text"], ts=NOW - 320),
                         dict(card=CLOSED, kind="created", **{"from": "user"}, body=CLOSED["text"], ts=NOW - 90000)]),
 )
+# A card that uses everything a thread can hold: marks, a picture, files from the agent, and links to other cards.
+SHA_A, SHA_B, SHA_C = "a1" * 32, "b2" * 32, "c3" * 32
+PIXEL = __import__("base64").b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+RICH = card("md1", "ask", f"Why does the upload fail at 2 GB? ![shot.png](fd-file:{SHA_A})\n\nIs it the same as FD-{REPLY['ref']}?", "answered", updated=NOW - 200)
+RICH_ANSWER = "\n".join([
+    "## What I found", "", "The limit is in **two** places:", "", "- the proxy, at `client_max_body_size`", "- the uploader's own check", "",
+    "```", "client_max_body_size 2g;", "```", "", "| Layer | Limit |", "|---|---|", "| proxy | 2 GB |", "| uploader | 4 GB |", "",
+    f"> not the same bug as FD-{REPLY['ref']}", "", "The marker word is zephyrine. <img src=x onerror=\"window.__pwned=1\"> <script>window.__pwned=2</script>",
+])
+RICH_THREAD = [entry("md1", "m30", "sent", "user", RICH["text"], 260), entry("md1", "m31", "reply", "worker-7c", RICH_ANSWER, 200)]
+THREADS["md1"] = RICH_THREAD
+BRIEF = lambda c: dict(id=c["id"], ref=c["ref"], verb=c["verb"], state=c["state"], text=c["text"][:140])
+EXTRAS = dict(md1=dict(links=[BRIEF(REPLY)], mentionedBy=[BRIEF(CLOSED)],
+                       files=dict(m31=[dict(sha=SHA_B, name="chart.png", type="image/png", size=420), dict(sha=SHA_C, name="proxy-trace.log", type="text/plain", size=48213)])))
+RICH_FULL = {**FULL, "waiting": {**FULL["waiting"], "replies": [*FULL["waiting"]["replies"], dict(card=RICH, last=RICH_THREAD[1], thread=RICH_THREAD)]},
+             "cards": dict(cards=[RICH, *FULL["cards"]["cards"]])}
 EMPTY = dict(waiting=dict(replies=[], asks=[], unsorted=[]), cards=dict(cards=[]), projects=dict(projects=[], sessions=[]),
              health=dict(ok=True, broker="up", brokerError=None, held=0, version="0.1.0"), closed=dict(cards=[]), recent=dict(recent=[]))
 SENTENCES = {"f1": "Not seen yet.", "f2": "Seen by worker-7c.", "f3": "Being worked on by ledger-2a.", "f4": "Waiting for someone to open billing-service",
@@ -99,6 +118,15 @@ def serve(page, mode):
     def api(route):
         req = route.request
         path = req.url.split("/api/", 1)[1]
+        if req.method == "POST" and path == "files":
+            name = req.headers.get("x-filename", "file")
+            mode["posts"].append((path, dict(name=name, type=req.headers.get("content-type"))))
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(file=dict(sha=SHA_A, name=name), markdown=f"![{name}](fd-file:{SHA_A})")))
+        if req.method == "GET" and path.startswith("files/"):
+            return route.fulfill(content_type="image/png", body=PIXEL)
+        if req.method == "GET" and path.startswith("search"):
+            hit = [c for c in mode["data"]["cards"]["cards"] if "zephyrine" in req.url and c["id"] == "md1"]
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(cards=hit)))
         if req.method == "POST":
             mode["posts"].append((path, json.loads(req.post_data or "{}")))
             if mode.get("fail_post"):
@@ -116,7 +144,7 @@ def serve(page, mode):
         one = re.fullmatch(r"cards/([A-Za-z0-9_-]+)", path)
         if one:
             found = next((c for c in d["cards"]["cards"] + d["closed"]["cards"] if c["id"] == one.group(1)), None)
-            return route.fulfill(content_type="application/json", body=json.dumps(dict(card=found, thread=THREADS.get(one.group(1), []))))
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(card=found, thread=THREADS.get(one.group(1), []), **EXTRAS.get(one.group(1), {}))))
         key = next((k for k in ("waiting", "projects", "health", "recent") if path.startswith(k)), "closed" if "state=closed" in path else "cards")
         route.fulfill(content_type="application/json", body=json.dumps(d[key]))
     page.route("**/api/**", api)
@@ -382,6 +410,73 @@ def main(url, browser):
         ctx, page, mode, errors = open_page(browser, url, view=view)
         row(f"text contrast holds in dark ({view})", not (bad := page.evaluate(CONTRAST)), bad)
         ctx.close()
+    # A thread that holds marks, a picture, files and links.
+    ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    rich = page.locator(".fd-row[data-sel='card:md1']")
+    row("every card row carries its number, and the row text shows a file as its name", rich.locator(".fd-ref").inner_text() == f"FD-{RICH['ref']}" and "fd-file:" not in rich.inner_text() and "[shot.png]" in rich.inner_text(), rich.inner_text())
+    snippet = rich.locator(".fd-snippet").inner_text()
+    row("a row previews an answer as plain words, with no marks left in", not re.search(r"[#*`|]|```", snippet) and "What I found" in snippet, snippet)
+    foot = page.evaluate("(() => { const s = document.querySelector('#fd-send').getBoundingClientRect(), d = document.querySelector('.fd-capture .fd-tools').getBoundingClientRect(); return Math.abs((s.top + s.bottom) / 2 - (d.top + d.bottom) / 2); })()")
+    row("the capture box keeps its tools and Send on one line", foot < 8, foot)
+    rich.locator(".fd-ref").click()
+    page.wait_for_function("document.querySelector('#fd-sent').textContent.includes('FD-')")
+    row("pressing the number copies it and says so", f"Copied FD-{RICH['ref']}." in page.locator("#fd-sent").inner_text() and page.evaluate("navigator.clipboard.readText()") == f"FD-{RICH['ref']}", page.locator("#fd-sent").inner_text())
+    rich.click()
+    page.wait_for_selector("#fd-detail .fd-md table")
+    det = page.locator("#fd-detail")
+    made = page.evaluate("['h4','ul li','pre code','table th','strong','blockquote','code'].map(s => document.querySelectorAll('#fd-detail .fd-md ' + s).length)")
+    row("an answer written with marks reads as headings, lists, code and a table", all(n > 0 for n in made) and "**" not in det.inner_text() and "```" not in det.inner_text() and "|---" not in det.inner_text(), made)
+    row("markup an agent writes is shown as words and never runs", page.evaluate("window.__pwned") is None and page.locator("#fd-detail img[src='x']").count() == 0 and "<script>" in det.inner_text())
+    page.wait_for_function("[...document.querySelectorAll('#fd-detail img')].every(i => i.complete && i.naturalWidth > 0)")
+    row("an attached picture shows in the card, and the agent's files sit under its answer", det.locator(".fd-said .fd-md-img img").count() == 1 and det.locator(".fd-files .is-image img").count() == 1 and "proxy-trace.log" in det.locator(".fd-files").inner_text() and "47 KB" in det.locator(".fd-files").inner_text(), det.locator(".fd-files").inner_text())
+    rel = det.locator(".fd-relcard").all_inner_texts()
+    row("linked cards are listed both ways with their numbers", len(rel) == 2 and f"FD-{REPLY['ref']}" in rel[0] and "Mentions" in rel[0] and "Mentioned by" in rel[1], rel)
+    over = page.evaluate(OVERFLOW)
+    row("the full thread overflows nothing at 1440", over["page"] <= 0 and not over["controls"], over)
+    row("text contrast holds in a full thread (dark)", not (bad := page.evaluate(CONTRAST)), bad)
+    shot(page, "thread-rich-dark-1440")
+    det.locator(".fd-quote").click()
+    quoted = det.locator("textarea[data-draft='detail']").input_value()
+    row("Quote puts the agent's words in the follow-up box as a quote", quoted.startswith("> ## What I found") and page.evaluate("document.activeElement.dataset.draft") == "detail", quoted[:60])
+    det.locator(".fd-tool", has_text="Preview").click()
+    row("Preview shows a follow-up as it will read", det.locator(".fd-preview blockquote").count() == 1)
+    det.locator(".fd-reply-box input[type=file]").set_input_files(dict(name="notes.txt", mimeType="text/plain", buffer=b"hello"))
+    page.wait_for_function("document.querySelector(\"#fd-detail textarea[data-draft='detail']\").value.includes('fd-file:')")
+    row("Attach uploads a file and writes it into the follow-up", posts_to(mode, "files")[-1][1]["name"] == "notes.txt" and "![notes.txt](fd-file:" in det.locator("textarea[data-draft='detail']").input_value(), mode["posts"][-1:])
+    shot(page, "thread-rich-writing-dark-1440", full=False)
+    det.locator(".fd-md-ref").first.click()
+    row("a card number inside a thread opens that card", page.locator("#fd-detail .fd-ref").first.inner_text() == f"FD-{REPLY['ref']}" and ANSWER in page.locator("#fd-detail").inner_text())
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.locator("#fd-text").fill("## Plan\n\n- one\n- two")
+    page.locator(".fd-capture .fd-tool[aria-label='Preview']").click()
+    row("the capture box previews what you write", page.locator(".fd-capture .fd-preview h4").inner_text() == "Plan" and page.locator(".fd-capture .fd-preview li").count() == 2)
+    page.locator(".fd-capture input[type=file]").set_input_files(dict(name="shot.png", mimeType="image/png", buffer=PIXEL))
+    page.wait_for_function("document.querySelector('#fd-text').value.includes('fd-file:')")
+    row("a picture attached to a new card shows in its preview", page.locator(".fd-capture .fd-preview img").count() == 1)
+    shot(page, "capture-preview-dark-1440", full=False)
+    page.locator("#fd-text").fill("")
+    page.locator("#fd-search").fill("zephyrine")
+    page.wait_for_function("document.querySelectorAll('#fd-view .fd-row').length === 1")
+    row("search finds a card by words only its answer holds", page.locator("#fd-view .fd-row").get_attribute("data-sel") == "card:md1")
+    row("no script errors in the full thread", not errors, errors)
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL, scheme="light")
+    page.locator(".fd-row[data-sel='card:md1']").click()
+    page.wait_for_selector("#fd-detail .fd-md table")
+    row("text contrast holds in a full thread (light)", not (bad := page.evaluate(CONTRAST)), bad)
+    shot(page, "thread-rich-light-1440")
+    ctx.close()
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL, width=390, height=844, scheme=scheme, phone=True)
+        page.locator(".fd-row[data-sel='card:md1']").click()
+        page.wait_for_selector("#fd-detail .fd-md table")
+        over = page.evaluate(OVERFLOW)
+        row(f"a full thread overflows nothing on a phone ({scheme})", over["page"] <= 0 and not over["controls"], over)
+        shot(page, f"thread-rich-{scheme}-390", full=False)
+        ctx.close()
+
     ctx, page, mode, errors = open_page(browser, url, view="journal", fail_journal=True)
     row("a journal that cannot be read says so", "could not be read" in page.locator(".fd-journal[data-journal='alpha']").inner_text() and not errors, errors)
     shot(page, "journal-failed-read-dark-1440", full=False)
