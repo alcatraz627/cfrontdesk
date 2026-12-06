@@ -437,7 +437,7 @@
       type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === state.verb), 'data-tip': k.help, 'data-tip-start': true,
       on: { click: () => setVerb(k.verb, true) },
     }, icon(k.icon), h('span', {}, k.word))));
-    $('fd-hint').replaceChildren(kindOf(state.verb).help, ' Start with ', ...KINDS.slice(1).flatMap((k) => [kbd(k.mark), ' ']), 'or ', kbd('@place'), ' to set these as you type.');
+    $('fd-hint').replaceChildren(kindOf(state.verb).help, ' Start with ', ...KINDS.slice(1).flatMap((k) => [kbd(k.mark), ' ']), 'or ', kbd('@place'), ' to set these as you type. A line of ', kbd('---'), ' starts another card.');
   }
   function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawKinds(); drawPlace(); if (focus) $('fd-text').focus(); }
 
@@ -446,7 +446,7 @@
     // The empty box says what kind of card it will be and where it will go.
     $('fd-text').placeholder = 'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later');
     // With no place chosen nothing goes out, so the button does not claim to send.
-    $('fd-send-word').textContent = state.place ? 'Send' : 'Keep unsorted';
+    syncSend();
     $('fd-place-tile').replaceChildren(tile(state.place ? state.place.project : null, 'is-small'));
     const panel = $('fd-place-panel');
     if (panel.hidden) return;
@@ -497,10 +497,31 @@
     store('fd-scratch', box.value);
     syncSend();
   }
+  // A line of three or more dashes splits what you wrote into separate cards.
+  // Each piece may start with its own kind mark and @place; one without them takes the box's.
+  function pieces(text) {
+    const projects = (state.data && state.data.projects) || [];
+    return text.split(/^[ \t]*-{3,}[ \t]*$/m).map((s) => s.trim()).filter(Boolean).map((s) => {
+      let verb = state.verb;
+      let place = state.place;
+      const kind = KINDS.find((k) => s.startsWith(k.mark + ' '));
+      if (kind) { verb = kind.verb; s = s.slice(2).trimStart(); }
+      const at = s.match(/^@([A-Za-z0-9._-]+)\s/);
+      if (at) {
+        const want = at[1].toLowerCase();
+        const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
+        const sess = projects.flatMap((p) => p.live.map((x) => ({ project: p.path, session: x.alias }))).find((x) => x.session.toLowerCase().startsWith(want));
+        if (proj || sess) { place = proj ? { project: proj.path, session: null } : sess; s = s.slice(at[0].length).trim(); }
+      }
+      return { verb, place, text: s };
+    }).filter((p) => p.text);
+  }
   function syncSend() {
     const blank = $('fd-text').value.trim() === '';
     $('fd-send').disabled = blank;
     $('fd-draft').disabled = blank;
+    const n = blank ? 0 : pieces($('fd-text').value).length;
+    $('fd-send-word').textContent = n > 1 ? 'Send ' + n + ' cards' : state.place ? 'Send' : 'Keep unsorted';
   }
   let sending = false;
   async function submit(asDraft) {
@@ -510,6 +531,27 @@
     sending = true;
     $('fd-send').disabled = true;
     $('fd-draft').disabled = true;
+    const all = pieces(text);
+    if (all.length > 1) {
+      // Several cards go one at a time; whatever did not go stays in the box to try again.
+      let done = 0;
+      try {
+        for (const p of all) {
+          await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, draft: asDraft });
+          done += 1;
+        }
+        box.value = '';
+        flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
+      } catch (e) {
+        box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
+        flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
+      }
+      store('fd-scratch', box.value);
+      refresh();
+      sending = false;
+      syncSend();
+      return;
+    }
     try {
       const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
       box.value = '';

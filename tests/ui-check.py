@@ -382,6 +382,17 @@ def main(url, browser):
     page.keyboard.press("Meta+Enter")
     page.wait_for_timeout(300)
     row("two quick presses send one card", len(posts_to(mode, "cards")) == before + 1, posts_to(mode, "cards")[before:])
+    before = len(posts_to(mode, "cards"))
+    page.locator("#fd-text").fill("! @alpha Fix the flaky login test\n---\nRename the staging bucket\n---\n? Is the cache warm")
+    page.wait_for_timeout(100)
+    word = page.locator("#fd-send-word").inner_text()
+    shot(page, "capture-several-dark-1440", full=False)
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_function("document.getElementById('fd-sent').textContent.includes('3 cards')")
+    many = [p[1] for p in posts_to(mode, "cards")[before:]]
+    row("a line of dashes splits the box into several cards, and Send says how many", word == "Send 3 cards" and [m["text"] for m in many] == ["Fix the flaky login test", "Rename the staging bucket", "Is the cache warm"], (word, many))
+    # The leading marks set the box itself, so the unmarked middle card takes them; the last one's own mark wins.
+    row("each piece keeps its own kind and place, and the rest take the box's", [m["verb"] for m in many] == ["task", "task", "ask"] and all(m["project"] == A for m in many) and page.locator("#fd-text").input_value() == "", many)
     page.locator("#fd-place").click()
     page.locator(".fd-place-opt", has_text="Unsorted").first.click()
     row("with no place chosen the button does not claim to send", page.locator("#fd-send-word").inner_text() == "Keep unsorted" and "to sort later" in page.locator("#fd-text").get_attribute("placeholder"))
