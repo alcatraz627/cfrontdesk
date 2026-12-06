@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,8 +33,9 @@ import urllib.request
 VERSION = "0.1.0"
 BASE = os.environ.get("FRONTDESK_URL", "http://127.0.0.1:5127").rstrip("/")
 BY = "desk"
-# Where questions are asked. A test points this at a file to answer them without a terminal.
+# Where questions are asked. Only a terminal or a FIFO counts; a test feeds answers through a FIFO.
 TTY = os.environ.get("DESK_TTY", "/dev/tty")
+# The shared screen-drawing library, loaded from this fixed place whatever folder desk is run from.
 TUI = os.path.join(os.path.expanduser("~"), ".claude", "scripts", "tui")
 
 GREEN, AMBER, CYAN, RED = "\033[32m", "\033[33m", "\033[36m", "\033[31m"
@@ -45,6 +47,17 @@ STATE = {"color": False, "dry": False}
 
 class DeskError(Exception):
     """Something to tell the owner in plain words, then exit 1."""
+
+
+def load_tuikit():
+    """The screen-drawing library, or one plain sentence when it is not installed where it should be."""
+    if TUI not in sys.path:
+        sys.path.insert(0, TUI)
+    try:
+        import tuikit
+    except ImportError:
+        raise DeskError("the screen needs the terminal library at %s, and it is not there." % TUI)
+    return tuikit
 
 
 def paint(code, text):
@@ -147,12 +160,13 @@ def rank(card):
     return (group, -card["updated"])
 
 
-def base(path):
-    return os.path.basename((path or "").rstrip("/")) or ("/" if path else "")
-
-
 def one_line(text):
-    return re.sub(r"\s+", " ", text).strip()
+    """Text as a single line with no control characters, so a card cannot split a row or move the cursor."""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text or "").strip()
+
+
+def base(path):
+    return one_line(os.path.basename((path or "").rstrip("/")) or ("/" if path else ""))
 
 
 def clip(text, width):
@@ -206,17 +220,13 @@ def whereabouts(card):
 
 def _title(text):
     if STATE["color"]:
-        sys.path.insert(0, TUI)
-        import tuikit
-        return tuikit.title(text)
+        return load_tuikit().title(text)
     return [text, "-" * min(len(text), 58)]
 
 
 def _section(text):
     if STATE["color"]:
-        sys.path.insert(0, TUI)
-        import tuikit
-        return tuikit.section(text)
+        return load_tuikit().section(text)
     return ["", "-- %s %s" % (text.upper(), "-" * max(0, 54 - len(text)))]
 
 
@@ -600,8 +610,7 @@ def ui_header():
 
 
 def ui_keys():
-    sys.path.insert(0, TUI)
-    from tuikit import legend
+    legend = load_tuikit().legend
     return legend([[("enter", "read", CYAN), ("ctrl-r", "reply", GREEN), ("ctrl-n", "new card", GREEN)],
                    [("ctrl-e", "edit draft", CYAN), ("ctrl-s", "send draft", GREEN), ("ctrl-x", "mark done", AMBER)]], key_width=6, words_width=11)
 
