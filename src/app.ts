@@ -51,6 +51,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       bus,
       webDir: existsSync(web) ? web : null,
       kit: { "colors.css": cfg.kit.colors, "kit.css": cfg.kit.css, "kit.js": cfg.kit.js },
+      proposals: { bin: cfg.clerk.bin, usageGate: cfg.clerk.usageGate, cwd: cfg.home, ...cfg.proposals },
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);

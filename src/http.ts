@@ -13,6 +13,7 @@ import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
+import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
 import { verifyRequest, verifySignature } from "./sign.ts";
 
 export const VERSION = "0.1.0";
@@ -41,6 +42,8 @@ export interface Deps {
   ownerKeys: string;
   /** Where a project's journal reads its commits and goal rows. */
   journal: JournalSources;
+  /** Turning a card into a gcc proposal. Absent means the feature is off. */
+  proposals?: ProposalConfig;
 }
 
 export class HttpError extends Error {
@@ -399,6 +402,25 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ card, thread, links, mentionedBy: d.store.mentioning(card.ref).map(brief), files: d.store.attachments(card.id) });
     }
 
+    if (path === "/api/proposals/models" && req.method === "GET") {
+      return json({ models: d.proposals?.models ?? [] });
+    }
+
+    // A card becomes a gcc proposal in two presses: draft with the model the owner picked, then file what they approved.
+    if (seg[1] === "cards" && seg[2] && seg[3] === "proposal" && (seg[4] === "draft" || seg[4] === "file") && write) {
+      if (!d.proposals) throw new HttpError(404, "off", "drafting proposals is not set up here");
+      const card = d.store.get(seg[2]);
+      const b = ((await body(req)) ?? {}) as Record<string, unknown>;
+      if (seg[4] === "draft") {
+        const model = typeof b.model === "string" ? b.model : "";
+        return json({ draft: await draftProposal(d.proposals, card, d.store.thread(card.id), model) });
+      }
+      const filed = await fileProposal(d.proposals, checkDraft(b), card);
+      const said = filed.outcome === "filed" ? `Filed as gcc proposal ${filed.id}.` : `Added as evidence to gcc proposal ${filed.id}, which already covers this.`;
+      d.store.addEntry({ cardId: card.id, msgId: `proposal:${filed.id}:${Date.now()}`, kind: "notice", from: "frontdesk", body: said, ts: Math.floor(Date.now() / 1000) });
+      return json({ ...filed, said });
+    }
+
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
       const card = await d.loop.followUp(seg[2], textOf(await body(req)));
       return json({ card, thread: d.store.thread(card.id) });
@@ -490,6 +512,10 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return await route(req);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status);
+      if (e instanceof ProposalError) {
+        const status = e.code === "bad_model" || e.code === "bad_draft" ? 422 : e.code === "gated" ? 429 : 502;
+        return json({ error: { code: e.code, message: e.message } }, status);
+      }
       if (e instanceof CardError) {
         const status = e.code === "not_found" ? 404 : e.code === "bad_card" ? 400 : 409;
         return json({ error: { code: e.code, message: e.message } }, status);

@@ -51,6 +51,7 @@ FLIGHT = [
 UNSORTED = card("u1", "note", "Idea: a weekly digest of what every project shipped.", "held", reason="no-target", project=None, routedTo=None, attempts=0)
 DRAFT = card("dr1", "task", "Draft: tidy the docs folder", "draft", routedTo=None, attempts=0, updated=NOW - 30,
              writtenBy=dict(via="api", by="ledger-2a", ts=NOW - 30))
+PROPOSAL = dict(title="Show the hub port in the ledger view", body="The owner had to ask which port the hub uses. Show it where the ledger lists services.", category="scripts", effort="small", tags=["hub", "ledger"])
 CLOSED = card("d1", "note", "The hub moved to port 3999.", "closed", updated=NOW - 90000)
 THREADS = {"r1": [entry("r1", "m1", "sent", "user", REPLY["text"], 320), entry("r1", "m9", "reply", "worker-7c", ANSWER, 280)]}
 FULL = dict(
@@ -128,8 +129,14 @@ def serve(page, mode):
         if req.method == "GET" and path.startswith("search"):
             hit = [c for c in mode["data"]["cards"]["cards"] if "zephyrine" in req.url and c["id"] == "md1"]
             return route.fulfill(content_type="application/json", body=json.dumps(dict(cards=hit)))
+        if req.method == "GET" and path == "proposals/models":
+            return route.fulfill(content_type="application/json", body=json.dumps(dict(models=["haiku", "sonnet"])))
         if req.method == "POST":
             mode["posts"].append((path, json.loads(req.post_data or "{}")))
+            if path.endswith("proposal/draft"):
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(draft=PROPOSAL)))
+            if path.endswith("proposal/file"):
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(id="prop-20261206-120000-ab", outcome="filed", said="Filed as gcc proposal prop-20261206-120000-ab.")))
             if mode.get("fail_post"):
                 return route.fulfill(status=500, content_type="application/json", body=json.dumps(dict(error=dict(code="internal", message="The stand-in refused it"))))
             body = dict(card=card("new", "note", "x", "held", reason="no-target", project=None, routedTo=None), created=True, ok=True, thread=[])
@@ -453,6 +460,24 @@ def main(url, browser):
     shot(page, "thread-rich-writing-dark-1440", full=False)
     det.locator(".fd-md-ref").first.click()
     row("a card number inside a thread opens that card", page.locator("#fd-detail .fd-ref").first.inner_text() == f"FD-{REPLY['ref']}" and ANSWER in page.locator("#fd-detail").inner_text())
+    det.locator("[data-act='proposal']").click()
+    page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
+    det.locator("[data-proposal] [role=radio]", has_text="sonnet").click()
+    shot(page, "proposal-pick-dark-1440", full=False)
+    det.locator("[data-act='proposal-draft']").click()
+    page.wait_for_selector("#fd-detail [data-proposal='edit']")
+    drafted = posts_to(mode, f"cards/{REPLY['id']}/proposal/draft")
+    title = det.locator(f"[data-draft='prop-title:{REPLY['id']}']")
+    row("a proposal is drafted with the model the owner picked, and nothing is filed yet", drafted and drafted[-1][1] == {"model": "sonnet"} and title.input_value() == PROPOSAL["title"] and not posts_to(mode, f"cards/{REPLY['id']}/proposal/file"), drafted)
+    over = page.evaluate(OVERFLOW)
+    row("the proposal draft overflows nothing at 1440", over["page"] <= 0 and not over["controls"], over)
+    shot(page, "proposal-edit-dark-1440", full=False)
+    title.fill("Show the hub port where the ledger lists it")
+    det.locator(f"[data-draft='prop-effort:{REPLY['id']}']").select_option("medium")
+    det.locator("[data-act='proposal-file']").click()
+    page.wait_for_function("document.querySelector('#fd-sent').textContent.includes('prop-')")
+    filed = posts_to(mode, f"cards/{REPLY['id']}/proposal/file")
+    row("the owner's edits are what gets filed, and the desk says where it went", filed and filed[-1][1]["title"] == "Show the hub port where the ledger lists it" and filed[-1][1]["effort"] == "medium" and filed[-1][1]["tags"] == ["hub", "ledger"] and "prop-20261206-120000-ab" in page.locator("#fd-sent").inner_text(), filed[-1:])
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
     page.locator("#fd-text").fill("## Plan\n\n- one\n- two")

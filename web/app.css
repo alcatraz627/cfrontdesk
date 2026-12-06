@@ -277,6 +277,16 @@ textarea.is-drop { outline: 2px dashed var(--brand); outline-offset: 2px; }
 .fd-chips { display: flex; flex-wrap: wrap; gap: var(--gap-1); }
 .fd-chip { border: 1px solid var(--border); white-space: normal; text-align: left; }
 .fd-chip[aria-pressed="true"] { border-color: var(--brand); background: var(--surface-2); }
+.fd-chip[aria-checked="true"] { border-color: var(--brand); background: var(--surface-2); font-weight: 600; }
+.fd-proposal { display: grid; gap: var(--gap-2); margin-top: var(--gap-3); padding: var(--gap-2) var(--gap-3) var(--gap-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.fd-proposal .fd-detail-head .fd-label { margin: 0; font-weight: 600; color: var(--text); }
+.fd-proposal p { margin: 0; }
+.fd-prop-field { display: grid; gap: 4px; }
+.fd-prop-field .fd-label { margin: 0; }
+.fd-prop-input { width: 100%; min-height: var(--control); padding: var(--gap-1) var(--gap-2); font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
+.fd-prop-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.fd-prop-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap-2); }
 .fd-actions { display: flex; flex-wrap: wrap; gap: var(--gap-1); }
 .is-armed { color: var(--err-line); background: var(--err-soft); }
 .fd-keys { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--gap-2) var(--gap-3); margin: 0; font-size: var(--fd-small); }

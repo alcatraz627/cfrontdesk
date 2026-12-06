@@ -779,6 +779,65 @@
         button(state.armed === it.key ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' })),
     ];
   }
+  // A card becomes a gcc proposal in steps the owner drives: pick a model, read the draft, change it, file it.
+  const PROPOSAL_KINDS = ['hooks', 'scripts', 'skills', 'config', 'docs', 'other'];
+  const PROPOSAL_EFFORTS = ['small', 'medium', 'large'];
+  function setProposal(patch) { state.proposal = patch && { ...state.proposal, ...patch }; drawAll(true); }
+  async function openProposal(card) {
+    state.proposal = { id: card.id, phase: 'pick', models: [], model: null, draft: null, error: null };
+    try {
+      const { models } = await api('/api/proposals/models');
+      setProposal(models.length ? { models, model: models[0] } : { error: 'Drafting proposals is not set up on this desk.' });
+    } catch (e) { setProposal({ error: e.message }); }
+  }
+  async function draftIt(card) {
+    const p = state.proposal;
+    setProposal({ phase: 'drafting', error: null });
+    try {
+      const { draft } = await api('/api/cards/' + card.id + '/proposal/draft', { model: p.model });
+      if (state.proposal && state.proposal.id === card.id) setProposal({ phase: 'edit', draft });
+    } catch (e) { if (state.proposal) setProposal({ phase: 'pick', error: e.message }); }
+  }
+  async function fileIt(card) {
+    const read = (name) => { const el = document.querySelector('[data-draft="prop-' + name + ':' + card.id + '"]'); return el ? el.value : ''; };
+    const draft = { title: read('title'), body: read('body'), category: read('category'), effort: read('effort'), tags: read('tags').split(/[\s,]+/).filter(Boolean) };
+    setProposal({ phase: 'filing', error: null, draft });
+    try {
+      const r = await api('/api/cards/' + card.id + '/proposal/file', draft);
+      state.proposal = null;
+      flash(r.said);
+      drawAll(true);
+    } catch (e) { if (state.proposal) setProposal({ phase: 'edit', error: e.message }); }
+  }
+  function proposalPanel(card) {
+    const p = state.proposal && state.proposal.id === card.id ? state.proposal : null;
+    if (!p) return h('div', { class: 'fd-actions' }, button('Draft a gcc proposal', 'goal', () => openProposal(card), { act: 'proposal' }));
+    const head = h('div', { class: 'fd-detail-head' }, h('p', { class: 'fd-label' }, 'gcc proposal from this card'), quick('Close the proposal', 'close', () => setProposal(null)));
+    const err = p.error ? h('p', { class: 'fd-err', role: 'alert' }, p.error) : null;
+    if (p.phase === 'pick' || p.phase === 'drafting') {
+      return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
+        h('p', { class: 'fd-quiet' }, 'Pick the model that writes the draft. Nothing is filed until you approve it.'),
+        p.models.length ? h('div', { class: 'fd-chips', role: 'radiogroup', 'aria-label': 'Model' }, p.models.map((m) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-chip', 'aria-checked': String(m === p.model), disabled: p.phase === 'drafting', on: { click: () => setProposal({ model: m }) } }, m))) : null,
+        err,
+        p.model ? h('div', { class: 'fd-actions' }, p.phase === 'drafting'
+          ? h('p', { class: 'fd-quiet', role: 'status' }, 'Writing the draft with ' + p.model + '. This can take a minute.')
+          : button('Write the draft with ' + p.model, 'pencil', () => draftIt(card), { cls: 'fd-send', act: 'proposal-draft' })) : null);
+    }
+    const f = p.draft;
+    const key = (name) => 'prop-' + name + ':' + card.id;
+    const choose = (name, label, options, value) => h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, label),
+      h('select', { class: 'fd-prop-input', 'data-draft': key(name) }, options.map((o) => h('option', { value: o, selected: o === value }, o))));
+    return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
+      h('p', { class: 'fd-quiet' }, 'Written by ' + p.model + '. Change anything that is wrong, then file it.'),
+      h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Title'), h('input', { class: 'fd-prop-input', 'data-draft': key('title'), value: f.title })),
+      h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'What to change and why'), h('textarea', { class: 'fd-prop-input', rows: '6', 'data-draft': key('body') }, f.body)),
+      h('div', { class: 'fd-prop-pair' }, choose('category', 'Part of the gcc', PROPOSAL_KINDS, f.category), choose('effort', 'Effort', PROPOSAL_EFFORTS, f.effort)),
+      h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Tags, separated by spaces'), h('input', { class: 'fd-prop-input', 'data-draft': key('tags'), value: f.tags.join(' ') })),
+      err,
+      h('div', { class: 'fd-actions' },
+        button(p.phase === 'filing' ? 'Filing the proposal' : 'File the proposal', 'check', () => fileIt(card), { cls: 'fd-send', disabled: p.phase === 'filing', act: 'proposal-file' }),
+        button('Write it again', 'pencil', () => setProposal({ phase: 'pick', error: null }), { disabled: p.phase === 'filing' })));
+  }
   function detailBody(it) {
     if (it.type === 'ask') {
       return [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from + ' asks you'), h('span', { class: 'fd-time' }, ago(it.ts))),
@@ -794,7 +853,7 @@
         : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
         : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-    if (unsent) return [...head, editor(it)];
+    if (unsent) return [...head, editor(it), proposalPanel(card)];
     const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
     // Until the full thread arrives, show what the list already knows: the card and its latest answer.
     const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -818,7 +877,8 @@
       open && card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
       open ? h('div', { class: 'fd-actions' },
         it.stage === 'answered' ? button('Done', 'check', () => done(it), { key: 'e' }) : null,
-        it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null) : null];
+        it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null) : null,
+      proposalPanel(card)];
   }
   function drawDetail(force) {
     const pane = $('fd-detail');
@@ -828,7 +888,7 @@
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
     if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
-    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects]);
+    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
     zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, stagePip(it), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
   }
 

@@ -34,6 +34,8 @@ export interface Config {
   goalLink: boolean;
   /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
   clerk: { enabled: boolean; bin: string; model: string; usageGate: string };
+  /** Drafting a gcc proposal from a card: the models the owner may pick, and the script that files it. */
+  proposals: { models: string[]; propose: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -56,6 +58,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       bin: env.FRONTDESK_CLERK_BIN ?? "claude",
       model: env.FRONTDESK_CLERK_MODEL ?? "haiku",
       usageGate: env.FRONTDESK_USAGE_GATE ?? join(homedir(), ".claude/scripts/cron/usage-gate.sh"),
+    },
+    proposals: {
+      models: (env.FRONTDESK_PROPOSAL_MODELS ?? "haiku,sonnet,opus").split(",").map((m) => m.trim()).filter(Boolean),
+      propose: env.FRONTDESK_PROPOSE ?? join(homedir(), ".claude/scripts/propose.sh"),
     },
     kit: {
       colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),

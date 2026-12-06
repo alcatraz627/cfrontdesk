@@ -134,3 +134,44 @@ describe("the goal link", () => {
     expect(taskCalls()).toEqual([]);
   });
 });
+
+describe("drafting a gcc proposal from a card", () => {
+  const DRAFT = JSON.stringify({ title: "Let cards become proposals", body: "Owners lose ideas. Add a button.", category: "scripts", effort: "small", tags: ["Frontdesk UI", "x"] });
+  function proposalRig(opts: { answer?: string; propose?: string; gate?: string } = {}): Rig {
+    return makeRig((home) => ({
+      FRONTDESK_CLERK_BIN: script(join(home, "model"), `echo "$3" >> "${join(home, "models.log")}"\ncat > "${join(home, "prompt.txt")}"\necho '${opts.answer ?? DRAFT}'`),
+      FRONTDESK_PROPOSE: script(join(home, "propose"), opts.propose ?? `printf '%s\\n' "$@" > "${join(home, "filed.txt")}"\necho "✓ filed prop-20261206-120000-ab"`),
+      FRONTDESK_USAGE_GATE: opts.gate === undefined ? "" : script(join(home, "gate"), opts.gate),
+      FRONTDESK_PROPOSAL_MODELS: "haiku,sonnet",
+    }));
+  }
+
+  test("the owner's chosen model drafts it, and nothing is filed until they approve", async () => {
+    rig = proposalRig();
+    await rig.post("/api/cards", { id: "p1", verb: "task", text: "file gcc proposals from cards" });
+    expect((await rig.get("/api/proposals/models")).json.models).toEqual(["haiku", "sonnet"]);
+    const d = await rig.post("/api/cards/p1/proposal/draft", { model: "sonnet" });
+    expect(d.json.draft).toMatchObject({ title: "Let cards become proposals", category: "scripts", effort: "small", tags: ["frontdesk-ui", "x"] });
+    expect(lines(join(rig.home, "models.log"))).toEqual(["sonnet"]);
+    expect(readFileSync(join(rig.home, "prompt.txt"), "utf8")).toContain("file gcc proposals from cards");
+    expect(existsSync(join(rig.home, "filed.txt"))).toBe(false);
+
+    const f = await rig.post("/api/cards/p1/proposal/file", { ...d.json.draft, title: "Edited by the owner" });
+    expect(f.json).toMatchObject({ id: "prop-20261206-120000-ab", outcome: "filed" });
+    const args = lines(join(rig.home, "filed.txt"));
+    expect(args.slice(0, 3)).toEqual(["add", "--title", "Edited by the owner"]);
+    expect(args[args.indexOf("--tags") + 1]).toBe("frontdesk card:FD-1 frontdesk-ui x");
+  });
+
+  test("a model not on the list, a closed usage gate, and a refused filing each say why", async () => {
+    rig = proposalRig({ gate: "exit 1", propose: "echo 'propose add: invalid --effort' >&2; exit 2" });
+    await rig.post("/api/cards", { id: "p2", verb: "note", text: "idea" });
+    expect((await rig.post("/api/cards/p2/proposal/draft", { model: "gpt" })).json.error.code).toBe("bad_model");
+    const gated = await rig.post("/api/cards/p2/proposal/draft", { model: "haiku" });
+    expect([gated.status, gated.json.error.code]).toEqual([429, "gated"]);
+    expect(existsSync(join(rig.home, "models.log"))).toBe(false);
+    const refused = await rig.post("/api/cards/p2/proposal/file", { title: "t", body: "b", category: "docs", effort: "small", tags: [] });
+    expect([refused.status, refused.json.error.message]).toEqual([502, "propose add: invalid --effort"]);
+    expect((await rig.post("/api/cards/p2/proposal/file", { title: "", body: "b" })).json.error.code).toBe("bad_draft");
+  });
+});

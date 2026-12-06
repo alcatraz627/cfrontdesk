@@ -41,6 +41,7 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Built and tested | A read-only view of the broker for a phone, at `/api/ipc/*`. Each request must be signed with an owner key |
 | Built and tested | A mark for "this card waits on the owner". An agent sets it by starting a reply with `NEEDS YOU:` and the reason, or with `POST /api/cards/:id/gate` and `{ why, by }`. Marked cards come first under Needs you. A follow-up, a close, or `POST /api/cards/:id/ungate` clears it. Each card carries `needsOwner`, and `GET /api/waiting` lists them as `gates` |
 | Built and tested | Drafts say who wrote them. Each draft carries `writtenBy`: `dashboard` when the page made it, `phone` when it came through the csync agent, or `api` with the name a program gave in `by`. A program that rewrites a draft becomes its writer. The page marks a draft you did not write and says so before Send. This reads request headers, so it catches honest mistakes; it does not stop a process that fakes them |
+| Built and tested | A gcc proposal from any card. In the opened card, "Draft a gcc proposal" asks which model to use (`FRONTDESK_PROPOSAL_MODELS`, default haiku, sonnet, opus), makes one call through the clerk's model command, and shows the draft as fields you can change. Nothing is filed until you press "File the proposal", which runs `~/.claude/scripts/propose.sh` (`FRONTDESK_PROPOSE`). The usage gate stops the model call when the account is near its limit. If an open proposal already covers the need, propose.sh adds evidence to it instead and the desk says which one |
 | Built and tested | Signed cards. A card signed with ES256 is checked against the public keys in `owner-keys`; a bad signature, an expired card and a reused nonce are refused. `docs/signing-vector.json` is a test vector for whatever does the signing |
 | Built and tested | A puller that collects cards held on an always-on machine while this one was asleep. Off until `FRONTDESK_PI_URL` is set |
 | Built and tested | A task card an agent takes is filed as a row on the project's goal, when `FRONTDESK_GOAL_LINK=1` and a goal tool is installed |
@@ -95,6 +96,8 @@ Everything is read once at start-up.
 | `FRONTDESK_CLERK` | off | `1` turns the clerk on. `FRONTDESK_CLERK_BIN` (default `claude`) and `FRONTDESK_CLERK_MODEL` (default `haiku`) say what it calls; `FRONTDESK_USAGE_GATE` is a script whose non-zero exit pauses it |
 | `FRONTDESK_PI_URL`, `FRONTDESK_PI_TOKEN` | empty | Address and token of the machine that holds cards while this one is away. Empty leaves the puller off. `FRONTDESK_PI_EVERY_MS` (default 30000) is how often it looks |
 | `FRONTDESK_KIT_COLORS`, `FRONTDESK_KIT_CSS`, `FRONTDESK_KIT_JS` | files under the author's `~/.claude` | The shared page kit the dashboard takes its colours, base styles and theme switch from. They are served under `/kit/`. Point them at your own copies, or the dashboard loads without them |
+| `FRONTDESK_PROPOSAL_MODELS` | `haiku,sonnet,opus` | The models you may pick when drafting a gcc proposal from a card |
+| `FRONTDESK_PROPOSE` | `~/.claude/scripts/propose.sh` | The script that files an approved proposal |
 
 ## HTTP API
 
@@ -117,6 +120,9 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `GET /api/projects/:slug/journal` | That place's journal: four sections (`now`, `queued`, `waiting`, `done`), each with at most a handful of lines and a count of what was left out. Every line has `text`, `src` (`commit:<sha>`, `goal:<id>#<row>` or `card:<id>`) and `ts` |
 | `GET /api/cards/FD-12` | The same card by its short number. The answer also carries `links`, `mentionedBy` and `files` |
 | `GET /api/search?q=` | Cards whose text or thread holds the words, newest first |
+| `GET /api/proposals/models` | The models you may pick for a proposal draft |
+| `POST /api/cards/:id/proposal/draft` | One model call that drafts a gcc proposal from the card and its thread. Body: `{ model }`. Returns `{ draft: { title, body, category, effort, tags } }` and files nothing |
+| `POST /api/cards/:id/proposal/file` | File an approved draft with propose.sh. Body: the draft. Returns `{ id, outcome, said }`, where `outcome` is `filed` or `evidence` |
 | `POST /api/files` | Store a file. The body is the raw bytes, with `content-type` and `x-filename` headers. Returns `{ file, markdown }`, where `markdown` is the text to put in a card. Up to 20 MB |
 | `GET /api/files/:sha` | The file. A picture comes inline, anything else as a download |
 | `GET /api/ipc/peers`, `asks`, `projects`, `history`, `message/:id`, `inbox/:alias` | A read-only look at the broker. Needs the header `x-fd-auth: <key>.<unix seconds>.<signature>`, signed over `fd-request-v1\nGET\n<path and query>\n<unix seconds>` |

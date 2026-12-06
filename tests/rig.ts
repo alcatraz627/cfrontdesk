@@ -60,6 +60,8 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
     // Never the owner's real usage gate or model command either.
     FRONTDESK_USAGE_GATE: "",
     FRONTDESK_CLERK_BIN: join(home, "no-model"),
+    // Nor the owner's real proposal backlog.
+    FRONTDESK_PROPOSE: join(home, "no-propose"),
     ...extra(home),
   });
   const app = createApp(cfg, new IpcBus(cfg), { autoTick: false });
