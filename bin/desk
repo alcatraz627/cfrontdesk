@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# desk: browse the frontdesk board from a terminal, and write, reply to and close its cards.
+#
+# This file only draws the screen and hands each command to cli/desk-helper.py, which
+# talks to frontdesk over HTTP. Run `desk help` for the commands.
+set -u
+# A list command that fails must fail as a whole, or its screen opens empty.
+set -o pipefail
+
+PY=/usr/bin/python3
+case "$0" in
+  */*) SELF="${DESK_SELF:-$0}" ;;
+  *)   SELF="${DESK_SELF:-$(command -v desk || printf '%s' "$0")}" ;;
+esac
+
+# The folder a file really lives in, following any links to it. The tool is installed as a link.
+real_dir() {
+  local file="$1" dir target
+  while [ -L "$file" ]; do
+    dir=$(cd -P "$(dirname "$file")" && pwd)
+    target=$(readlink "$file")
+    case "$target" in /*) file="$target" ;; *) file="$dir/$target" ;; esac
+  done
+  (cd -P "$(dirname "$file")" && pwd)
+}
+HELPER="$(real_dir "$SELF")/../cli/desk-helper.py"
+hp() { "$PY" "$HELPER" "$@"; }
+
+# Run the command that fills the screen once before the screen opens, and say so when it fails.
+screen_ready() {
+  local out
+  if out=$("$@" 2>&1) && [ -n "$out" ]; then return 0; fi
+  printf 'desk could not start.\n%s\n' "$out" >&2
+  return 1
+}
+
+screen() {
+  local q after
+  screen_ready "$SELF" --__rows || exit 1
+  q=$(printf '%q' "$SELF")
+  # fzf drops any action chained after a reload, so the header and pane are refreshed first.
+  after="transform-header($q --__header)+refresh-preview+reload($q --__rows)"
+  hp ui-rows | fzf --ansi --reverse --height=100% --info=inline-right --no-scrollbar --prompt='find > ' \
+    --delimiter=$'\t' --with-nth=2 --sync --track --id-nth=1 \
+    --header "$(hp ui-header)" --footer "$(hp ui-keys)" \
+    --preview "$q --__detail {1}" --preview-window "right,58%,border-left" \
+    --bind "start:pos(2)" \
+    --bind "enter:execute($q --__page {1})" \
+    --bind "ctrl-r:execute($q --__reply {1})+$after" \
+    --bind "ctrl-e:execute($q --__edit {1})+$after" \
+    --bind "ctrl-n:execute($q --__new)+$after" \
+    --bind "ctrl-s:transform($q --__flow send {1})" \
+    --bind "ctrl-x:transform($q --__flow close {1})" >/dev/null
+  return 0
+}
+
+# Everything after `desk` that is not a command is a screen option: --all and --project.
+open_screen() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --all) export DESK_ALL=1 ;;
+      --project) [ "$#" -ge 2 ] || { printf 'desk: --project needs a name or folder\n' >&2; exit 2; }
+                 # Name it once, as a folder, so every step of the screen agrees.
+                 DESK_PROJECT="$2"; export DESK_PROJECT; shift ;;
+      *) printf 'desk: %s is not a command or an option. Try: desk help\n' "$1" >&2; exit 2 ;;
+    esac
+    shift
+  done
+  if [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
+    screen
+  else
+    # Piped, or no fzf: the same cards as plain lines.
+    local args=()
+    [ "${DESK_ALL:-}" = 1 ] && args+=(--all)
+    [ -n "${DESK_PROJECT:-}" ] && args+=(--project "$DESK_PROJECT")
+    hp list ${args[@]+"${args[@]}"}
+  fi
+}
+
+case "${1:-}" in
+  --__rows)   hp ui-rows ;;
+  --__header) hp ui-header ;;
+  --__detail) hp ui-detail "${2:-}" ;;
+  --__page)
+    # The whole thread in a pager. Headings are not cards.
+    case "${2:-}" in group:*|"") exit 0 ;; esac
+    if command -v less >/dev/null 2>&1; then hp ui-page "$2" | less -R; else hp ui-page "$2"; fi
+    ;;
+  --__reply)  hp ui-reply "${2:-}" ;;
+  --__edit)   hp ui-edit "${2:-}" ;;
+  --__new)    hp ui-new ;;
+  --__flow)
+    # A question asked in a box over the screen. The helper answers with one word,
+    # which becomes what the screen does next.
+    q=$(printf '%q' "$SELF")
+    word=$(hp ui-flow "${2:-}" "${3:-}")
+    case "$word" in
+      refresh) printf 'clear-screen+transform-header(%s --__header)+refresh-preview+reload(%s --__rows)' "$q" "$q" ;;
+      *)       printf 'clear-screen' ;;
+    esac
+    ;;
+  ""|--all|--project) open_screen "$@" ;;
+  -h|--help) hp help ;;
+  -V|--version) printf 'desk %s\n' "$(hp version)" ;;
+  help|examples|list|show|add|edit|send|close|reply|assign|search|projects) hp "$@" ;;
+  *)
+    # A bare card number is a look at that card.
+    case "$1" in
+      [0-9]*|FD-*|fd-*) hp show "$1" ;;
+      *) printf 'desk: no command %s. Try: desk help\n' "$1" >&2; exit 2 ;;
+    esac
+    ;;
+esac
