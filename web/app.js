@@ -82,6 +82,7 @@
     sel: null,
     showDone: false,
     showKeys: false,
+    showPlaces: false,
     data: null,
     threads: {},
     extras: {},
@@ -276,6 +277,7 @@
     state.sel = key;
     state.armed = null;
     state.showKeys = false;
+    state.showPlaces = false;
     const it = findItem(key);
     markSeen(it);
     if (it && it.type === 'card') loadThread(it.card.id);
@@ -776,7 +778,7 @@
 
   function drawRail(items, force) {
     const d = state.data;
-    zone('fd-rail', JSON.stringify([d && d.projects, state.filter, items.map((it) => [it.project, it.stage, it.unread])]), () => {
+    zone('fd-rail', JSON.stringify([d && d.projects, state.filter, state.showPlaces, items.map((it) => [it.project, it.stage, it.unread])]), () => {
       const count = (f) => items.filter(f).length;
       const entry = (id, glyph, name, line, counts, cls) => h('button', { type: 'button', class: 'kit-btn fd-placecard' + (cls ? ' ' + cls : ''), 'aria-pressed': String(state.filter === id), 'data-place': id === null ? 'all' : id,
         on: { click: () => pickPlace(id) } },
@@ -789,7 +791,9 @@
         { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
         { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
       ];
-      const out = [h('h2', {}, 'Places'), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
+      const manage = h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-manage', 'aria-label': 'Add, rename or merge places', 'data-tip': 'Add, rename or merge places', 'aria-pressed': String(state.showPlaces),
+        on: { click: () => { state.showPlaces = !state.showPlaces; state.showKeys = false; if (state.showPlaces) state.sel = null; drawAll(true); } } }, icon('pencil'));
+      const out = [h('div', { class: 'fd-rail-head' }, h('h2', {}, 'Places'), manage), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
       if (!d) return [...out, loading()];
       for (const p of d.projects) {
         out.push(entry(p.path, tile(p.path), p.slug, p.live.length ? { faces: p.live.map((s) => face(s.alias)), text: p.live.map((s) => s.alias).join(', ') } : { text: 'Nobody here now', quiet: true }, badges((it) => it.project === p.path)));
@@ -832,6 +836,56 @@
   function keysSheet() {
     return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Keyboard'), quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')),
       h('dl', { class: 'fd-keys' }, KEYS.map(([k, what]) => [h('dt', {}, k.split(' ').map((x) => kbd(x))), h('dd', {}, what)]))];
+  }
+  // The place manager: add a place by its folder before any agent is there, rename one, or fold one into another.
+  function placesSheet() {
+    const places = (state.data && state.data.projects) || [];
+    const close = quick('Close', 'close', () => { state.showPlaces = false; drawAll(true); }, 'Esc');
+    const field = (key, placeholder, value) => h('input', { class: 'fd-prop-input', 'data-draft': key, placeholder, 'aria-label': placeholder, value: value || '' });
+    const read = (key) => { const el = document.querySelector('[data-draft="' + key + '"]'); return el ? el.value.trim() : ''; };
+    const add = () => act(async () => {
+      const path = read('place-new-path');
+      if (!path) { flash('Write the folder for the new place first.', true); return; }
+      await api('/api/places', { path, name: read('place-new-name') || null });
+      flash('Added the place ' + (read('place-new-name') || baseName(path)) + '.');
+      for (const k of ['place-new-path', 'place-new-name']) { const el = document.querySelector('[data-draft="' + k + '"]'); if (el) el.value = ''; }
+    });
+    const rows = places.map((p) => {
+      const others = places.filter((o) => o.path !== p.path);
+      return h('section', { class: 'fd-placerow', 'data-place-row': p.path },
+        h('p', { class: 'fd-placerow-head' }, tile(p.path), h('span', { class: 'fd-placerow-name' }, p.slug), h('span', { class: 'fd-quiet fd-placerow-path' }, p.path)),
+        h('div', { class: 'fd-placerow-acts' },
+          field('place-name:' + p.path, 'New name for ' + p.slug, ''),
+          button('Rename', 'pencil', () => act(async () => { const name = read('place-name:' + p.path); if (!name) return; await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); })),
+          others.length ? h('select', { class: 'fd-prop-input', 'data-draft': 'place-into:' + p.path, 'aria-label': 'Merge ' + p.slug + ' into' }, others.map((o) => h('option', { value: o.path }, o.slug))) : null,
+          others.length ? button('Merge into', 'folder', () => act(async () => {
+            const into = read('place-into:' + p.path);
+            const r = await api('/api/places/merge', { from: p.path, into });
+            flash('Moved ' + r.moved + (r.moved === 1 ? ' card' : ' cards') + ' from ' + p.slug + ' to ' + baseName(into) + '.');
+          })) : null));
+    });
+    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), close),
+      h('section', { class: 'fd-placerow is-new' },
+        h('p', { class: 'fd-label' }, 'A new place, before any agent works there'),
+        h('div', { class: 'fd-placerow-acts' }, field('place-new-path', 'Folder, like ~/Code/new-project'), field('place-new-name', 'Name, if not the folder’s'), button('Add place', 'folder', add))),
+      rows.length ? rows : empty('No places yet.')];
+  }
+  // Move or copy an open card to another place, from the card itself.
+  function moveCopy(card) {
+    const places = ((state.data && state.data.projects) || []).filter((p) => p.path !== card.project);
+    if (!places.length) return null;
+    const pick = () => { const el = document.querySelector('[data-draft="move-to:' + card.id + '"]'); return el ? el.value : ''; };
+    const go = (how) => act(async () => {
+      const to = pick();
+      const r = await api('/api/cards/' + card.id + '/' + how, { project: to });
+      flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to) + '.');
+    });
+    return h('div', { class: 'fd-movecopy' },
+      h('p', { class: 'fd-label' }, 'File under another place'),
+      h('div', { class: 'fd-placerow-acts' },
+        h('select', { class: 'fd-prop-input', 'data-draft': 'move-to:' + card.id, 'aria-label': 'Place for ' + refWord(card) }, places.map((p) => h('option', { value: p.path }, p.slug))),
+        button('Move', 'send', () => go('move')),
+        button('Copy', 'copy', () => go('copy'))));
   }
   function editor(it) {
     const card = it.card;
@@ -933,7 +987,7 @@
         : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
         : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-    if (unsent) return [...head, editor(it), proposalPanel(card)];
+    if (unsent) return [...head, editor(it), moveCopy(card), proposalPanel(card)];
     const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
     // Until the full thread arrives, show what the list already knows: the card and its latest answer.
     const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -956,6 +1010,7 @@
       related.length ? h('div', { class: 'fd-related' }, h('p', { class: 'fd-label' }, 'Linked cards'), related.map(({ c, word }) => h('button', { type: 'button', class: 'kit-btn fd-relcard', on: { click: () => openRef(c.ref) } }, h('span', { class: 'fd-ref is-flat' }, 'FD-' + c.ref), h('span', { class: 'fd-relcard-word' }, word), h('span', { class: 'fd-relcard-text' }, plain(c.text))))) : null,
       !open ? h('div', { class: 'fd-actions' }, button('New card about this', 'pencil', about)) : null,
       it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
+      moveCopy(card),
       proposalPanel(card),
       // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
       open ? h('div', { class: 'fd-detail-foot' },
@@ -967,18 +1022,18 @@
   function drawDetail(force) {
     const pane = $('fd-detail');
     const it = state.sel ? findItem(state.sel) : null;
-    const show = state.showKeys || !!it;
+    const show = state.showKeys || state.showPlaces || !!it;
     pane.hidden = !show;
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
     // A half-written reply belongs to its card: moving to another card puts it away, and coming back brings it out.
     const putAway = () => { const area = pane.querySelector('[data-draft="detail"]'); if (area && pane.dataset.shows) { replies.set(pane.dataset.shows, area.value); area.value = ''; } };
     if (!show) { putAway(); pane.dataset.shows = ''; drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
-    const shows = state.showKeys ? 'keys' : String(state.sel);
+    const shows = state.showKeys ? 'keys' : state.showPlaces ? 'places' : String(state.sel);
     const moved = pane.dataset.shows !== shows;
     if (moved) putAway();
-    const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
-    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    const sig = state.showKeys ? 'keys' : state.showPlaces ? JSON.stringify(['places', state.data && state.data.projects]) : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
+    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : state.showPlaces ? placesSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
     if (moved) {
       const area = pane.querySelector('[data-draft="detail"]');
       if (area && replies.get(shows)) { area.value = replies.get(shows); area.dispatchEvent(new Event('input')); }
@@ -1123,7 +1178,7 @@
       }
       if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
       if (!$('fd-place-panel').hidden) { togglePlace(false); return; }
-      if (state.showKeys) { state.showKeys = false; drawAll(true); return; }
+      if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(true); return; }
       if (state.sel) { state.sel = null; drawAll(true); }
       return;
     }
@@ -1196,7 +1251,7 @@
     searchOpen(false);
     $('fd-find').focus();
   });
-  $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; drawAll(true); });
+  $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(true); });
   $('fd-place').addEventListener('click', () => togglePlace());
   $('fd-send').addEventListener('click', () => submit(false));
   $('fd-draft').addEventListener('click', () => submit(true));

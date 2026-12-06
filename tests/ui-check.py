@@ -135,6 +135,8 @@ def serve(page, mode):
             mode["posts"].append((path, json.loads(req.post_data or "{}")))
             if path.endswith("proposal/draft"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(draft=PROPOSAL)))
+            if path == "places/merge":
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(moved=2, into=B)))
             if path.endswith("proposal/file"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(id="prop-20261206-120000-ab", outcome="filed", said="Filed as gcc proposal prop-20261206-120000-ab.")))
             if mode.get("fail_post"):
@@ -346,6 +348,30 @@ def owner_notes(url, browser):
         row(f"on a phone, the number chip in an open card is no taller than its line ({scheme})", 0 < chip <= 28, chip)
         row(f"no script errors on the phone notes ({scheme})", not errors, errors)
         ctx.close()
+
+    # Places: add one by its folder, merge one into another, and move or copy an open card.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator(".fd-manage").click()
+    page.wait_for_selector("#fd-detail [data-draft='place-new-path']")
+    page.locator("#fd-detail [data-draft='place-new-path']").fill("~/Code/gamma")
+    page.locator("#fd-detail button", has_text="Add place").click()
+    page.wait_for_timeout(150)
+    added = posts_to(mode, "places")
+    page.locator(f"#fd-detail [data-place-row='{A}'] button", has_text="Merge into").click()
+    page.wait_for_timeout(150)
+    merged = posts_to(mode, "places/merge")
+    row("the place manager adds a place by its folder and merges one into another", added and added[-1][1] == {"path": "~/Code/gamma", "name": None} and merged and merged[-1][1] == {"from": A, "into": B} and "Moved 2 cards" in page.locator("#fd-sent").inner_text(), (added, merged))
+    shot(page, "places-sheet-dark-1440", full=False)
+    page.keyboard.press("Escape")
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.locator("#fd-detail .fd-movecopy button", has_text="Move").click()
+    page.wait_for_timeout(150)
+    page.locator("#fd-detail .fd-movecopy button", has_text="Copy").click()
+    page.wait_for_timeout(150)
+    row("an open card can be moved or copied to another place", posts_to(mode, "cards/r1/move")[-1:] == [("cards/r1/move", {"project": B})] and posts_to(mode, "cards/r1/copy")[-1:] == [("cards/r1/copy", {"project": B})], mode["posts"][-2:])
+    row("no script errors with places", not errors, errors)
+    shot(page, "movecopy-dark-1440", full=False)
+    ctx.close()
 
     # The board with a card open must not hide a lane past the edge with no cue.
     ctx, page, mode, errors = open_page(browser, url, view="board")
