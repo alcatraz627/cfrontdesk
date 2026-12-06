@@ -261,6 +261,14 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const seg = path.split("/").filter(Boolean);
+    // Every card route answers to the short number (FD-12) as well as the long id,
+    // so a person or a CLI can act on the number they see.
+    const short = seg[1] === "cards" && seg[2] ? /^FD-(\d{1,9})$/i.exec(seg[2]) : null;
+    if (short) {
+      const found = d.store.byRef(Number(short[1]));
+      if (!found) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
+      seg[2] = found.id;
+    }
     const write = req.method === "POST";
     if (d.hosts.size) {
       const host = req.headers.get("host") ?? "";
@@ -339,8 +347,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     // An agent marks a card as waiting on the owner, or the owner lifts the mark without replying.
     if (seg[1] === "cards" && seg[2] && (seg[3] === "gate" || seg[3] === "ungate") && write) {
-      const short = /^FD-(\d{1,9})$/i.exec(seg[2]);
-      const card = short ? d.store.byRef(Number(short[1])) : d.store.find(seg[2]);
+      const card = d.store.find(seg[2]);
       if (!card) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
       if (seg[3] === "ungate") return json({ card: d.store.setNeedsOwner(card.id, null) });
       const b = (await body(req)) as Record<string, unknown>;
@@ -388,9 +395,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg.length === 3 && req.method === "GET") {
-      // A card answers to its long id and to its short number, written FD-12.
-      const short = /^FD-(\d{1,9})$/i.exec(seg[2]);
-      const card = short ? d.store.byRef(Number(short[1])) : d.store.find(seg[2]);
+      const card = d.store.find(seg[2]);
       if (!card) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
       const thread = d.store.thread(card.id);
       const brief = (c: Card) => ({ id: c.id, ref: c.ref, verb: c.verb, state: c.state, text: c.text.slice(0, 140) });

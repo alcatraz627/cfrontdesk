@@ -444,6 +444,9 @@ describe("guards the review asked for", () => {
     expect(byShort.mentionedBy.map((c: any) => c.id)).toEqual(["long-id-two"]);
     expect((await rig.get("/api/cards/long-id-two")).json.links.map((c: any) => c.ref)).toEqual([one.ref]);
     expect((await rig.get("/api/cards/FD-404")).status).toBe(404);
+    // Actions take the short number too, so a CLI can close what the owner sees.
+    expect((await rig.post(`/api/cards/FD-${two.ref}/close`, {})).json.card.id).toBe("long-id-two");
+    expect((await rig.post("/api/cards/FD-404/close", {})).status).toBe(404);
 
     expect((await rig.get("/api/search?q=uploader")).json.cards.map((c: any) => c.id)).toEqual(["long-id-one"]);
     expect((await rig.get(`/api/search?q=FD-${one.ref}`)).json.cards.map((c: any) => c.id)).toEqual(["long-id-one", "long-id-two"]);
