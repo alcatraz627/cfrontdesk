@@ -249,7 +249,7 @@ describe("the screen's steps", () => {
     await rig.post("/api/cards", { id: "g2", verb: "task", text: "gated", project: "/work/alpha" });
     await rig.post("/api/cards/g2/gate", { why: "needs a key", by: "worker" });
     const rows = (await desk(["--__rows"])).out.trim().split("\n");
-    const keys = rows.map((r) => r.split("\t")[0]);
+    const keys = rows.map((r) => r.split("\t")[0] ?? "");
     expect(keys.every((k) => /^FD-\d+$/.test(k) || k.startsWith("group:"))).toBe(true);
     expect(keys[0]).toBe("group:needs you");
     expect(keys.indexOf("group:drafts")).toBeGreaterThan(keys.findIndex((k) => k.startsWith("FD-")));
@@ -260,7 +260,7 @@ describe("the screen's steps", () => {
     await rig.post("/api/cards", { id: "x1", verb: "note", text: "a\x1b[31mred\nsecond\tline", project: "/work/we\tird\nname" });
     const rows = (await desk(["--__rows"])).out.split("\n").filter((l) => l.startsWith("FD-"));
     expect(rows).toHaveLength(1);
-    expect(rows[0].split("\t")).toHaveLength(2);
+    expect(rows[0]?.split("\t")).toHaveLength(2);
     expect(rows[0]).toContain("a [31mred second line");
     expect(rows[0]).toContain("[we ird name]");
   });
