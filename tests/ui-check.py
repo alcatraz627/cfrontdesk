@@ -207,8 +207,153 @@ OPAQUE = """sel => { const el = document.querySelector(sel); const r = el.getBou
     const bg = getComputedStyle(el).backgroundColor; return {hits: hits.slice(0, 5), clear: /, 0\\)$|transparent/.test(bg)}; }"""
 
 
+HEALTH_NAME = "(() => { const h = document.querySelector('#fd-health'); return [h.getAttribute('aria-label'), h.dataset.tip, h.innerText].join(' '); })()"
+# A picked row or place must be marked all the way round. A coloured bar on one side
+# (a left border, an inset shadow on one edge, or a thin ::before strip) is what the
+# owner ruled out.
+ONE_SIDED = """sels => { const bad = [];
+  for (const el of document.querySelectorAll(sels)) { if (!el.offsetParent) continue;
+    const cs = getComputedStyle(el); const l = parseFloat(cs.borderLeftWidth), r = parseFloat(cs.borderRightWidth);
+    const lc = cs.borderLeftColor; const seen = c => !/, 0\\)$|transparent/.test(c);
+    if (l > r + 0.5 && seen(lc)) bad.push((el.dataset.sel || el.className) + ' border-left ' + l);
+    for (const s of cs.boxShadow.split(/,(?![^(]*\\))/)) { if (!s.includes('inset')) continue;
+      const [x, y, blur] = (s.replace(/rgba?\\([^)]*\\)/, '').match(/-?[\\d.]+px/g) || []).map(parseFloat);
+      if (x && !y && !blur) bad.push((el.dataset.sel || el.className) + ' inset edge shadow ' + x); }
+    const b = getComputedStyle(el, '::before'); if (b.content !== 'none' && parseFloat(b.width) <= 5 && parseFloat(b.height) > 20 && seen(b.backgroundColor)) bad.push((el.dataset.sel || el.className) + ' ::before strip');
+  } return bad; }"""
+IN_VIEW = "sel => { const e = document.querySelector(sel); if (!e || !e.offsetParent) return false; const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1; }"
+
+
 def posts_to(mode, path):
     return [p for p in mode["posts"] if p[0] == path]
+
+
+def owner_notes(url, browser):
+    """The owner's notes from the 2026-12-06 UI trial and the misses of the hydrogen mock, as rows."""
+    ctx, page, mode, errors = open_page(browser, url)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    # Counts must agree with what they count.
+    label = " ".join(page.locator(".fd-placecard").first.locator(".fd-badge").evaluate_all("els => els.map(e => e.getAttribute('aria-label'))"))
+    said = re.search(r"(\d+) needs? you", label)
+    listed = page.locator("#fd-view .fd-group").first.locator(".fd-row").count()
+    row("Everything's need-you count matches the rows under Needs you", said and int(said.group(1)) == listed, (label, listed))
+    words = page.evaluate("[...document.querySelectorAll('.fd-placecard .fd-badge')].filter(b => b.offsetParent).map(b => b.innerText.replace(/[0-9\\s]/g, '')).filter(Boolean)")
+    icons = page.evaluate("[...document.querySelectorAll('.fd-placecard .fd-badge')].filter(b => b.offsetParent).every(b => b.querySelector('svg') && (b.dataset.tip || b.getAttribute('aria-label')))")
+    row("place counts are icons with numbers, each named on hover", not words and icons, words)
+    healthy = page.evaluate(HEALTH_NAME)
+    row("a healthy connection is a green dot, named on hover", page.locator("#fd-health").inner_text().strip() == "" and "Connected" in healthy, healthy)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.locator(".fd-placecard[data-place$='alpha']").hover()
+    bad = page.evaluate(ONE_SIDED, ".fd-row, .fd-placecard, .fd-lane .fd-row")
+    row("a picked row or place is marked all round, never by a bar on one side", not bad, bad)
+    page.locator("#fd-detail .fd-ref").first.click()
+    page.wait_for_timeout(150)
+    row("the number at the top of an open card copies on a click", "Copied FD-" in page.locator("#fd-sent").inner_text(), page.locator("#fd-sent").inner_text())
+    page.keyboard.press("e")
+    page.wait_for_timeout(200)
+    nxt = page.evaluate("document.querySelector('.fd-row.is-sel')?.dataset.sel")
+    row("Done moves straight to the next card that needs you", nxt is not None and nxt != "card:r1" and page.locator("#fd-detail").is_visible(), nxt)
+    page.locator("#fd-text").fill("same as FD-")
+    page.wait_for_timeout(150)
+    opts = page.locator("[role=listbox].fd-suggest [role=option]").all_inner_texts()
+    row("typing FD- offers the cards it could mean", any("FD-" in o for o in opts), opts)
+    page.keyboard.press("Enter")
+    row("picking a suggestion writes its number into the card", re.search(r"same as FD-\d+", page.locator("#fd-text").input_value()), page.locator("#fd-text").input_value())
+    page.locator("#fd-text").fill("")
+    shot(page, "notes-list-dark-1440", full=False)
+    ctx.close()
+
+    # A long thread keeps its actions in reach, and code can be copied.
+    ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL, height=760)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.locator(".fd-row[data-sel='card:md1']").click()
+    page.wait_for_selector("#fd-detail .fd-md table")
+    row("on a long thread the follow-up box and Done stay in view", page.evaluate(IN_VIEW, "#fd-detail textarea[data-draft='detail']") and page.evaluate(IN_VIEW, "#fd-detail [data-act='done']"))
+    copy = page.locator("#fd-detail .fd-code .fd-copy")
+    ok = copy.count() == 1
+    if ok:
+        copy.click()
+        page.wait_for_timeout(150)
+        ok = page.evaluate("navigator.clipboard.readText()").strip() == "client_max_body_size 2g;"
+    row("a code block in an answer has a Copy button that copies just the code", ok)
+    # A half-written follow-up stays with its card when the owner looks at another one.
+    page.locator("#fd-detail textarea[data-draft='detail']").fill("half a thought for md1")
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    other = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    page.locator(".fd-row[data-sel='card:md1']").click()
+    back = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    row("a half-written follow-up stays with its own card", other == "" and back == "half a thought for md1", (other, back))
+    page.locator("#fd-detail textarea[data-draft='detail']").fill("")
+    page.locator(".fd-row[data-sel='card:md1']").focus()
+    before = len([p for p in mode["posts"] if p[0].endswith("/close")])
+    # A held key repeats every few dozen milliseconds, long after the first close has come back.
+    for i in range(3):
+        page.evaluate(f"document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: 'e', repeat: {'true' if i else 'false'}, bubbles: true}}))")
+        page.wait_for_timeout(250)
+    closed = len([p for p in mode["posts"] if p[0].endswith("/close")]) - before
+    row("holding e closes one card, not every card after it", closed == 1, closed)
+    shot(page, "notes-thread-dark-1440-760", full=False)
+    ctx.close()
+
+    ctx, page, mode, errors = open_page(browser, url, view="journal", fail_journal=True)
+    retry = page.locator(".fd-journal[data-journal='alpha'] button", has_text="Try again")
+    ok = retry.count() == 1
+    if ok:
+        mode["fail_journal"] = False
+        retry.click()
+        page.wait_for_selector(".fd-journal[data-journal='alpha'] .fd-jline")
+    row("a journal that could not be read has Try again, and it works", ok)
+    ctx.close()
+
+    # Phone: the bar is icons, search and size open in place, and the capture box splits its buttons.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, scheme=scheme, phone=True)
+        find = page.locator("button[aria-label='Find a card']")
+        row(f"on a phone, search is an icon until opened ({scheme})", find.count() == 1 and find.is_visible() and find.inner_text().strip() == "" and not page.locator("#fd-search").is_visible())
+        size = page.locator("#fd-size")
+        row(f"on a phone, text size is an icon ({scheme})", size.is_visible() and size.inner_text().strip() == "")
+        row(f"on a phone, a healthy connection is only a green dot ({scheme})", page.locator("#fd-health").inner_text().strip() == "")
+        foot = page.evaluate("""(() => { const c = document.querySelector('.fd-capture').getBoundingClientRect();
+            const bs = [...document.querySelectorAll('.fd-capture-foot button')].filter(b => b.offsetParent).map(b => b.getBoundingClientRect());
+            const s = document.querySelector('#fd-send').getBoundingClientRect();
+            return {left: Math.min(...bs.map(b => b.left)) - c.left, right: c.right - s.right}; })()""")
+        row(f"on a phone, the capture box puts its tools at the left and Send at the right ({scheme})", foot["left"] <= 24 and foot["right"] <= 24, foot)
+        picked = page.evaluate("""(() => { const e = document.querySelector('.fd-placecard[aria-pressed="true"]'); const cs = getComputedStyle(e);
+            const w = ['Top', 'Right', 'Bottom', 'Left'].map(s => parseFloat(cs['border' + s + 'Width'])); return {w, radius: parseFloat(cs.borderTopLeftRadius)}; })()""")
+        row(f"on a phone, the picked place tab is rounded with a border all round ({scheme})", min(picked["w"]) > 0 and max(picked["w"]) - min(picked["w"]) < 0.5 and picked["radius"] >= 8, picked)
+        strip = page.evaluate("(() => { const r = document.querySelector('.fd-rail'); return r.scrollWidth <= r.clientWidth + 1 || getComputedStyle(r).maskImage.includes('gradient') || getComputedStyle(r).webkitMaskImage.includes('gradient'); })()")
+        row(f"on a phone, a place strip wider than the screen fades at its edge instead of cutting a tab ({scheme})", strip)
+        shot(page, f"notes-phone-{scheme}-390", full=False)
+        if find.count():
+            find.tap()
+            page.wait_for_timeout(150)
+            box = page.locator("#fd-search")
+            row(f"on a phone, opened search is a wide field with the cursor in it and a way to close ({scheme})", box.is_visible() and page.evaluate("document.activeElement.id") == "fd-search" and box.bounding_box()["width"] >= 240 and page.locator("button[aria-label='Close search']").is_visible())
+            shot(page, f"notes-phone-search-open-{scheme}-390", full=False)
+            if page.locator("button[aria-label='Close search']").is_visible():
+                page.locator("button[aria-label='Close search']").tap()
+            else:
+                page.keyboard.press("Escape")
+        size.tap()
+        page.wait_for_timeout(150)
+        opts = page.locator("[role=menu] [role=menuitemradio]")
+        row(f"on a phone, text size opens a choice of three sizes ({scheme})", opts.count() == 3 and opts.first.is_visible(), opts.all_inner_texts())
+        shot(page, f"notes-phone-size-open-{scheme}-390", full=False)
+        page.keyboard.press("Escape")
+        page.locator(".fd-row[data-sel='card:r1']").tap()
+        page.wait_for_timeout(150)
+        chip = page.evaluate("(() => { const e = document.querySelector('#fd-detail .fd-ref'); return e ? e.getBoundingClientRect().height : 0; })()")
+        row(f"on a phone, the number chip in an open card is no taller than its line ({scheme})", 0 < chip <= 28, chip)
+        row(f"no script errors on the phone notes ({scheme})", not errors, errors)
+        ctx.close()
+
+    # The board with a card open must not hide a lane past the edge with no cue.
+    ctx, page, mode, errors = open_page(browser, url, view="board")
+    page.locator(".fd-lane .fd-row").first.click()
+    cue = page.evaluate("(() => { const b = document.querySelector('.fd-board'); return b.scrollWidth <= b.clientWidth + 1 || getComputedStyle(b).maskImage.includes('gradient') || getComputedStyle(b).webkitMaskImage.includes('gradient') || !!document.querySelector('.fd-lanejump'); })()")
+    row("a board wider than its box shows a cue or lane jumps, not a cut lane", cue)
+    shot(page, "notes-board-open-dark-1440", full=False)
+    ctx.close()
 
 
 def main(url, browser):
@@ -306,7 +451,7 @@ def main(url, browser):
     page.keyboard.press("Escape")
     page.keyboard.press("3")
     lanes = page.locator(".fd-lane h2").all_inner_texts()
-    row("3 shows the board with a lane for each place a card can be", [l.split("\n")[0] for l in lanes] == ["Drafts", "Waiting to go out", "Sent", "With an agent", "Needs you", "Done"], lanes)
+    row("3 shows the board with Needs you first, then a lane for each place a card can be", [l.split("\n")[0] for l in lanes] == ["Needs you", "Drafts", "Waiting to go out", "Sent", "With an agent", "Done"], lanes)
     in_wait = page.locator(".fd-lane[data-lane='waiting'] .fd-row").evaluate_all("els => els.map(e => e.dataset.sel).sort()")
     row("held cards sit in the waiting lane with their reason in words", in_wait == ["card:f4", "card:f5", "card:f6", "card:u1"] and "Pulled back" in page.locator(".fd-lane[data-lane='waiting']").inner_text(), in_wait)
     over = page.evaluate(OVERFLOW)
@@ -636,7 +781,7 @@ def main(url, browser):
     shot(page, "failed-load-dark-1440", full=False)
     mode["fail_read"] = False
     page.wait_for_selector(".fd-row", timeout=9000)
-    row("the notice goes away when loading works again", page.locator("#fd-notice").is_hidden() and "Connected" in page.locator("#fd-health").inner_text())
+    row("the notice goes away when loading works again", page.locator("#fd-notice").is_hidden() and "Connected" in page.evaluate(HEALTH_NAME))
     mode["fail_read"] = True
     page.wait_for_selector("#fd-notice:not([hidden])", timeout=9000)
     row("a later failure keeps the rows and says when they are from", page.locator(".fd-row").count() > 0 and "This is what it showed at" in page.locator("#fd-notice").inner_text())
@@ -658,6 +803,7 @@ if __name__ == "__main__":
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
                 main(base + "/", b)
+                owner_notes(base + "/", b)
             except Exception as e:
                 row("the check ran to the end", False, repr(e)[:600])
             b.close()

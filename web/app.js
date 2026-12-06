@@ -30,16 +30,17 @@
     seen: { word: 'Seen', icon: 'eye', col: 'agent' },
     working: { word: 'Working', icon: 'work', col: 'agent' },
     gated: { word: 'Waiting on you', icon: 'alert', col: 'you', tone: 'warn' },
-    answered: { word: 'Answered', icon: 'reply', col: 'you' },
-    asked: { word: 'Asks you', icon: 'ask', col: 'you' },
+    answered: { word: 'Answered', icon: 'reply', col: 'you', tone: 'you' },
+    asked: { word: 'Asks you', icon: 'ask', col: 'you', tone: 'you' },
     done: { word: 'Done', icon: 'check', col: 'done' },
   };
+  // Needs you leads, so the cards waiting on the owner never sit past the right edge.
   const COLUMNS = [
+    { id: 'you', title: 'Needs you', empty: 'Nothing needs you.' },
     { id: 'drafts', title: 'Drafts', empty: 'Nothing saved for later.' },
     { id: 'waiting', title: 'Waiting to go out', empty: 'Nothing is held back.' },
     { id: 'sent', title: 'Sent', empty: 'Nothing unseen.' },
     { id: 'agent', title: 'With an agent', empty: 'No agent has a card.' },
-    { id: 'you', title: 'Needs you', empty: 'Nothing needs you.' },
     { id: 'done', title: 'Done', empty: 'Nothing finished yet.' },
   ];
   const VIEWS = [
@@ -283,13 +284,28 @@
     if (opts && opts.scroll) { const el = document.querySelector('[data-sel="' + key + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
   }
   const findItem = (key) => buildItems().find((it) => it.key === key) || null;
-  const done = (it) => act(() => api('/api/cards/' + it.card.id + '/close', {}));
+  const close = (it) => act(() => api('/api/cards/' + it.card.id + '/close', {}));
+  // Done is how the owner works through what needs them, so it moves straight on to the
+  // next card that does, the one below first.
+  function done(it) {
+    const waiting = new Set(buildItems().filter((x) => needsYou(x) && x.key !== it.key).map((x) => x.key));
+    const at = state.order.indexOf(it.key);
+    const next = state.order.slice(at + 1).find((k) => waiting.has(k)) || state.order.slice(0, Math.max(0, at)).reverse().find((k) => waiting.has(k)) || null;
+    return act(async () => {
+      await api('/api/cards/' + it.card.id + '/close', {});
+      if (state.sel !== it.key) return;
+      // Keyboard focus follows the selection, so only one row is ever ringed.
+      const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
+      if (next) select(next); else { state.sel = null; drawAll(true); }
+      if (next && onRow) { const row = document.querySelector('.fd-row[data-sel="' + next + '"]'); if (row) row.focus({ preventScroll: true }); }
+    });
+  }
   const sendDraft = (it) => act(() => api('/api/cards/' + it.card.id + '/send', {}));
   const assign = (it, project) => act(() => api('/api/cards/' + it.card.id + '/assign', { project }));
   function withdraw(it) {
     if (state.armed !== it.key) { state.armed = it.key; drawAll(true); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(true); } }, 4000); return; }
     state.armed = null;
-    done(it);
+    close(it);
   }
   async function loadThread(id) {
     try {
@@ -371,6 +387,16 @@
     flush();
     const box = h('div', { class: 'fd-md' });
     box.innerHTML = out.join('');
+    // Each code block gets a Copy button that takes just the code.
+    for (const pre of box.querySelectorAll('pre')) {
+      const code = pre.querySelector('code');
+      // The button sits beside the block, not inside it, so it stays put when long code scrolls sideways.
+      const wrap = h('div', { class: 'fd-code' });
+      pre.replaceWith(wrap);
+      wrap.append(pre);
+      wrap.prepend(h('button', { type: 'button', class: 'fd-copy', 'aria-label': 'Copy this code', 'data-tip': 'Copy this code',
+        on: { click: () => (navigator.clipboard ? navigator.clipboard.writeText(code.textContent) : Promise.reject()).then(() => flash('Copied the code.'), () => flash('The code could not be copied here.', true)) } }, icon('copy'), 'Copy'));
+    }
     return box;
   }
   const sizeWord = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
@@ -420,7 +446,8 @@
     const word = refWord(card);
     (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
   }
-  const refChip = (card) => h('button', { type: 'button', class: 'fd-ref', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, refWord(card));
+  // The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
+  const refChip = (card) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card)));
   function openRef(n) {
     const d = state.data;
     const card = d && [...d.cards, ...d.closed].find((c) => c.ref === n);
@@ -593,29 +620,32 @@
   }
   function row(it, compact) {
     const sel = state.sel === it.key;
+    const tone = STAGES[it.stage].tone;
     return h('article', {
-      class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
+      class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
       on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } } },
     },
       it.unread ? h('span', { class: 'fd-unseen', role: 'img', 'aria-label': 'Not read yet' }) : null,
       h('p', { class: 'fd-meta' },
-        it.type === 'ask' ? h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from) : h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
-        // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
-        it.type === 'card' ? (matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card)) : null,
         stagePip(it),
         it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : null,
-        it.type === 'card' && it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null,
+        it.type === 'ask' ? h('span', { class: 'fd-with' }, face(it.ask.from), it.ask.from) : null,
         h('span', { class: 'fd-time' }, ago(it.ts))),
       h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
-      it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
+      it.reply && !compact ? h('p', { class: 'fd-snippet is-answer fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
       it.type === 'card' && it.stage === 'gated' && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why) : null,
       hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
+      it.type === 'card' ? h('p', { class: 'fd-book' },
+        h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
+        // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
+        matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card),
+        it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
   const empty = (text) => h('p', { class: 'fd-empty' }, text);
   const loading = () => h('p', { class: 'fd-empty fd-loading' }, h('span', { class: 'kit-spin', role: 'img', 'aria-label': 'Loading' }), 'Loading');
-  function group(title, items, emptyText, extra) {
-    return h('section', { class: 'fd-group' }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : empty(emptyText));
+  function group(title, items, emptyText, extra, id) {
+    return h('section', { class: 'fd-group', 'data-group': id || null }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : empty(emptyText));
   }
 
   // the four views
@@ -629,10 +659,10 @@
     state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
     const toggle = h('button', { type: 'button', class: 'kit-btn fd-group-toggle', 'aria-expanded': String(state.showDone), on: { click: () => { state.showDone = !state.showDone; drawAll(true); } } }, state.showDone ? 'Hide' : 'Show', icon('chevron', 'fd-chev'));
     return [
-      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.'),
-      drafts.length ? group('Drafts', drafts, '') : null,
-      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.'),
-      h('section', { class: 'fd-group' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
+      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.', null, 'you'),
+      drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
+      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.', null, 'out'),
+      h('section', { class: 'fd-group', 'data-group': 'done' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
     ];
   }
 
@@ -664,7 +694,10 @@
   function boardView(items) {
     const cols = COLUMNS.map((c) => ({ ...c, items: items.filter((it) => STAGES[it.stage].col === c.id).sort(byTime) }));
     state.order = cols.flatMap((c) => c.items.map((it) => it.key));
-    return [h('div', { class: 'fd-board' }, cols.map((c) => h('section', { class: 'fd-lane', 'data-lane': c.id },
+    // One button per lane, so a lane past the edge of a narrow board is a press away.
+    const jump = (id) => { const lane = document.querySelector('.fd-lane[data-lane="' + id + '"]'); if (lane) lane.scrollIntoView({ block: 'nearest', inline: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+    return [h('nav', { class: 'fd-lanejumps', 'aria-label': 'Jump to a lane' }, cols.map((c) => h('button', { type: 'button', class: 'kit-btn fd-lanejump' + (c.id === 'you' && c.items.length ? ' is-you' : ''), on: { click: () => jump(c.id) } }, c.title, h('span', { class: 'fd-count' }, String(c.items.length))))),
+      h('div', { class: 'fd-board' }, cols.map((c) => h('section', { class: 'fd-lane', 'data-lane': c.id },
       h('h2', {}, c.title, h('span', { class: 'fd-count' }, String(c.items.length))),
       c.items.length ? c.items.map((it) => row(it, true)) : empty(c.empty))))];
   }
@@ -702,7 +735,9 @@
       const j = state.journals[p.slug];
       const head = h('h2', { class: 'fd-journal-head' }, tile(p.path, 'is-small'), h('span', {}, p.slug),
         p.live.length ? h('span', { class: 'fd-journal-who' }, p.live.map((s) => face(s.alias)), p.live.map((s) => s.alias).join(', ')) : null);
-      if (!j) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, state.journalFailed[p.slug] ? empty('The journal for this place could not be read.') : loading());
+      if (!j) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, state.journalFailed[p.slug]
+        ? h('div', { class: 'fd-empty fd-retry' }, h('span', {}, 'The journal for this place could not be read.'), button('Try again', 'clock', () => { state.journalFailed[p.slug] = false; drawAll(true); loadJournals(true); }))
+        : loading());
       const total = JOURNAL_PARTS.reduce((n, part) => n + j.sections[part.id].lines.length, 0);
       if (!total) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, empty('Nothing recorded here this week: no commits, goal rows or cards.'));
       const line = (l) => {
@@ -746,11 +781,12 @@
       const entry = (id, glyph, name, line, counts, cls) => h('button', { type: 'button', class: 'kit-btn fd-placecard' + (cls ? ' ' + cls : ''), 'aria-pressed': String(state.filter === id), 'data-place': id === null ? 'all' : id,
         on: { click: () => pickPlace(id) } },
         glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, name), line ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.faces || null, line.text) : null),
-        h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, icon(c.icon), String(c.n)))));
+        h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, c.tone === 'you' ? h('span', { class: 'fd-badge-dot', 'aria-hidden': 'true' }) : null, icon(c.icon), String(c.n)))));
+      // The need-you count uses the same rule as the Needs you list, so the two always agree.
       const badges = (f) => [
-        { n: count((it) => f(it) && (it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked')), icon: 'reply', label: 'need you', tone: 'you' },
+        { n: count((it) => f(it) && needsYou(it)), icon: 'reply', label: 'need you', tone: 'you' },
         { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
-        { n: count((it) => f(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
+        { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
         { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
       ];
       const out = [h('h2', {}, 'Places'), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
@@ -882,16 +918,18 @@
   }
   function detailBody(it) {
     if (it.type === 'ask') {
-      return [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from + ' asks you'), h('span', { class: 'fd-time' }, ago(it.ts))),
-        h('p', { class: 'fd-back-body' }, it.ask.body),
+      return [h('div', { class: 'fd-back' },
+        h('p', { class: 'fd-back-who' }, face(it.ask.from), h('span', { class: 'fd-back-name' }, it.ask.from), 'asks you', h('span', { class: 'fd-time' }, ago(it.ts))),
+        h('p', { class: 'fd-back-body' }, it.ask.body)),
         replyBox('detail', 'Write your answer', 'Answer', (text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text }))];
     }
     const card = it.card;
     const s = STAGES[it.stage];
-    const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), refChip(card), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
+    const head = [h('p', { class: 'fd-detail-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
       it.stage === 'gated'
-        ? h('p', { class: 'fd-where is-warn', 'data-gate': '1' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.'),
-          button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {}))))
+        ? h('div', { class: 'fd-where is-warn is-gate', 'data-gate': '1' },
+          h('div', { class: 'fd-gate-row' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.')),
+          h('div', { class: 'fd-gate-act' }, button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))))
         : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
         : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
@@ -903,9 +941,11 @@
     // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
     const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
     const lines = said.map((e) => e.kind === 'sent'
-      ? h('div', { class: 'fd-said' }, md(e.body))
+      ? h('div', { class: 'fd-turn-you' },
+        h('p', { class: 'fd-turn-who' }, 'You', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null),
+        h('div', { class: 'fd-said' }, md(e.body)))
       : h('div', { class: 'fd-back' },
-        h('p', { class: 'fd-back-who' }, face(e.from), e.from + (e.kind === 'progress' ? ' said' : ' answered'), e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
+        h('p', { class: 'fd-back-who' }, face(e.from), h('span', { class: 'fd-back-name' }, e.from), e.kind === 'progress' ? 'said' : 'answered', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
           it.stage !== 'done' && card.routedTo ? h('button', { type: 'button', class: 'fd-quote', 'data-tip': 'Quote this in your follow-up', on: { click: () => quote(e) } }, icon('reply'), 'Quote') : null),
         h('div', { class: 'fd-back-body' }, md(e.body)), fileList(extra.files[e.msgId])));
     const projects = (state.data && state.data.projects) || [];
@@ -916,11 +956,13 @@
       related.length ? h('div', { class: 'fd-related' }, h('p', { class: 'fd-label' }, 'Linked cards'), related.map(({ c, word }) => h('button', { type: 'button', class: 'kit-btn fd-relcard', on: { click: () => openRef(c.ref) } }, h('span', { class: 'fd-ref is-flat' }, 'FD-' + c.ref), h('span', { class: 'fd-relcard-word' }, word), h('span', { class: 'fd-relcard-text' }, plain(c.text))))) : null,
       !open ? h('div', { class: 'fd-actions' }, button('New card about this', 'pencil', about)) : null,
       it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
-      open && card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
-      open ? h('div', { class: 'fd-actions' },
-        it.stage === 'answered' ? button('Done', 'check', () => done(it), { key: 'e' }) : null,
-        it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null) : null,
-      proposalPanel(card)];
+      proposalPanel(card),
+      // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
+      open ? h('div', { class: 'fd-detail-foot' },
+        card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
+        h('div', { class: 'fd-actions' },
+          it.stage === 'answered' ? button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' }) : null,
+          it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null)) : null];
   }
   function drawDetail(force) {
     const pane = $('fd-detail');
@@ -929,14 +971,26 @@
     pane.hidden = !show;
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
-    if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
+    // A half-written reply belongs to its card: moving to another card puts it away, and coming back brings it out.
+    const putAway = () => { const area = pane.querySelector('[data-draft="detail"]'); if (area && pane.dataset.shows) { replies.set(pane.dataset.shows, area.value); area.value = ''; } };
+    if (!show) { putAway(); pane.dataset.shows = ''; drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
+    const shows = state.showKeys ? 'keys' : String(state.sel);
+    const moved = pane.dataset.shows !== shows;
+    if (moved) putAway();
     const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
-    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, stagePip(it), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    if (moved) {
+      const area = pane.querySelector('[data-draft="detail"]');
+      if (area && replies.get(shows)) { area.value = replies.get(shows); area.dispatchEvent(new Event('input')); }
+      pane.dataset.shows = shows;
+    }
   }
 
   // drawing
 
   const drawn = {};
+  // Half-written replies, kept per card while the owner looks at another one.
+  const replies = new Map();
   // Redraw a region only when what it shows has changed, keeping any half-written text and the focus.
   function zone(id, signature, build, force) {
     const el = $(id);
@@ -974,6 +1028,14 @@
   }
   function setView(id) { state.view = id; store('fd-view', id); drawViews(); drawAll(true); loadJournals(true); }
 
+  // A healthy connection is a quiet green dot named on hover; trouble is said in words.
+  function health(tone, words) {
+    const el = $('fd-health');
+    el.className = 'fd-health is-' + tone;
+    el.dataset.tip = words;
+    el.setAttribute('aria-label', words);
+    $('fd-health-text').textContent = tone === 'ok' ? '' : words;
+  }
   function drawAll(force) {
     const items = buildItems();
     drawRail(items, force);
@@ -1001,8 +1063,7 @@
         $('fd-notice').hidden = !down;
         if (down) $('fd-notice-text').textContent = 'The message broker cannot be reached. Your cards are kept and go out when it is back.';
       }
-      $('fd-health').className = 'fd-health ' + (down ? 'is-bad' : 'is-ok');
-      $('fd-health-text').textContent = down ? 'Message broker unreachable' : 'Connected';
+      health(down ? 'bad' : 'ok', down ? 'Message broker unreachable' : 'Connected');
     }
   }
 
@@ -1032,8 +1093,7 @@
         ? 'Frontdesk is not answering. This is what it showed at ' + clock(state.loadedAt) + '. It reconnects by itself.'
         : 'Frontdesk is not answering, so nothing can be shown yet. It reconnects by itself.';
       $('fd-notice').hidden = false;
-      $('fd-health').className = 'fd-health is-bad';
-      $('fd-health-text').textContent = 'Not connected';
+      health('bad', 'Not connected');
       busy = false;
       if (!state.data) drawAll(true);
       return;
@@ -1055,17 +1115,32 @@
     const t = e.target;
     const typing = t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
     if (e.key === 'Escape') {
-      if (typing) { t.blur(); return; }
+      if (typing) {
+        // Closing an empty search hands focus back to the button that opened it, when there is one.
+        if (t.id === 'fd-search' && !t.value) { searchOpen(false); if ($('fd-find').offsetParent) { $('fd-find').focus(); return; } }
+        t.blur();
+        return;
+      }
+      if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
       if (!$('fd-place-panel').hidden) { togglePlace(false); return; }
       if (state.showKeys) { state.showKeys = false; drawAll(true); return; }
       if (state.sel) { state.sel = null; drawAll(true); }
       return;
     }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    // Inside the text size menu the arrows move between sizes and no page shortcut fires.
+    if (t instanceof Element && t.closest('#fd-size-menu')) {
+      const items = [...$('fd-size-menu').querySelectorAll('[role="menuitemradio"]')];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (step) { e.preventDefault(); items[(items.indexOf(t) + step + items.length) % items.length].focus(); }
+      return;
+    }
     const it = state.sel ? findItem(state.sel) : null;
     const k = e.key;
+    // A held key must not work through several cards: the owner reads each one first.
+    if (e.repeat && 'esx'.includes(k)) return;
     if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
-    else if (k === '/') { e.preventDefault(); $('fd-search').focus(); }
+    else if (k === '/') { e.preventDefault(); $('fd-search-wrap').classList.add('is-open'); $('fd-find').setAttribute('aria-expanded', 'true'); $('fd-search').focus(); }
     else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
     else if ('12345'.includes(k)) setView(VIEWS['12345'.indexOf(k)].id);
     else if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
@@ -1084,16 +1159,42 @@
   const SIZES = ['sm', 'md', 'lg'];
   const SIZE_WORD = { sm: 'small', md: 'medium', lg: 'large' };
   function syncSize() {
-    const tip = 'Text size: ' + SIZE_WORD[document.documentElement.dataset.size || 'sm'];
+    const now = document.documentElement.dataset.size || 'sm';
+    const tip = 'Text size: ' + SIZE_WORD[now];
     $('fd-size').dataset.tip = tip;
-    $('fd-size').setAttribute('aria-label', tip + '. Press to change.');
+    $('fd-size').setAttribute('aria-label', tip + '. Press to choose.');
+    for (const b of $('fd-size-menu').querySelectorAll('[data-size]')) b.setAttribute('aria-checked', String(b.dataset.size === now));
   }
-  $('fd-size').addEventListener('click', () => {
-    const next = SIZES[(SIZES.indexOf(document.documentElement.dataset.size || 'sm') + 1) % SIZES.length];
-    document.documentElement.dataset.size = next;
-    try { localStorage.setItem('fd-size', next); } catch (e) { /* private mode */ }
+  // Text size opens a small menu of the three sizes, so the choice is seen, not cycled blind.
+  function sizeMenu(open) {
+    const menu = $('fd-size-menu');
+    menu.hidden = !open;
+    $('fd-size').setAttribute('aria-expanded', String(open));
+    if (open) (menu.querySelector('[aria-checked="true"]') || menu.querySelector('button')).focus();
+  }
+  $('fd-size').addEventListener('click', () => sizeMenu($('fd-size-menu').hidden));
+  $('fd-size-menu').addEventListener('click', (e) => {
+    const b = e.target instanceof Element ? e.target.closest('[data-size]') : null;
+    if (!b || !SIZES.includes(b.dataset.size)) return;
+    document.documentElement.dataset.size = b.dataset.size;
+    try { localStorage.setItem('fd-size', b.dataset.size); } catch (err) { /* private mode */ }
     syncSize();
+    sizeMenu(false);
+    $('fd-size').focus();
     markClipped(document);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!$('fd-size-menu').hidden && e.target instanceof Element && !e.target.closest('.fd-size-wrap')) sizeMenu(false); });
+  // On a phone, search is an icon that opens a full-width field with a way to close it.
+  function searchOpen(open) {
+    $('fd-search-wrap').classList.toggle('is-open', open);
+    $('fd-find').setAttribute('aria-expanded', String(open));
+    if (open) $('fd-search').focus();
+  }
+  $('fd-find').addEventListener('click', () => searchOpen(!$('fd-search-wrap').classList.contains('is-open')));
+  $('fd-search-close').addEventListener('click', () => {
+    if ($('fd-search').value) { $('fd-search').value = ''; $('fd-search').dispatchEvent(new Event('input', { bubbles: true })); }
+    searchOpen(false);
+    $('fd-find').focus();
   });
   $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; drawAll(true); });
   $('fd-place').addEventListener('click', () => togglePlace());
@@ -1105,6 +1206,46 @@
     $('fd-text').after(view);
     $('fd-hint').before(tools);
   }
+  // Typing FD- in the capture box offers the cards it could mean; Enter or Tab writes the number in.
+  const suggest = { box: h('div', { id: 'fd-suggest', class: 'fd-suggest', role: 'listbox', 'aria-label': 'Cards with that number' }), picks: [], at: 0 };
+  suggest.box.hidden = true;
+  $('fd-text').after(suggest.box);
+  function drawSuggest() {
+    const ta = $('fd-text');
+    const m = /(^|[\s(])FD-(\d*)$/i.exec(ta.value.slice(0, ta.selectionStart));
+    suggest.picks = m ? buildItems().filter((it) => it.type === 'card' && String(it.card.ref).startsWith(m[2])).sort((a, b) => b.card.ref - a.card.ref).slice(0, 6) : [];
+    suggest.at = Math.min(suggest.at, Math.max(0, suggest.picks.length - 1));
+    suggest.box.hidden = !suggest.picks.length;
+    ta.setAttribute('aria-expanded', String(!!suggest.picks.length));
+    suggest.box.replaceChildren(...suggest.picks.map((it, i) => h('div', { role: 'option', class: 'fd-suggest-opt', 'aria-selected': String(i === suggest.at),
+      on: { pointerdown: (e) => { e.preventDefault(); pickSuggest(i); } } }, h('span', { class: 'fd-ref' }, refWord(it.card)), h('span', { class: 'fd-suggest-text' }, plain(it.text)))));
+  }
+  function pickSuggest(i) {
+    const it = suggest.picks[i];
+    const ta = $('fd-text');
+    if (!it) return;
+    const head = ta.value.slice(0, ta.selectionStart).replace(/FD-\d*$/i, refWord(it.card) + ' ');
+    // Picking in the middle of a number replaces the whole number, not just the part before the caret.
+    ta.value = head + ta.value.slice(ta.selectionStart).replace(/^\d+\s?/, '');
+    ta.setSelectionRange(head.length, head.length);
+    suggest.at = 0;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const hideSuggest = () => { suggest.picks = []; suggest.box.hidden = true; $('fd-text').setAttribute('aria-expanded', 'false'); };
+  $('fd-text').addEventListener('input', drawSuggest);
+  // The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
+  $('fd-text').addEventListener('click', drawSuggest);
+  $('fd-text').addEventListener('keyup', (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) drawSuggest(); });
+  $('fd-text').addEventListener('blur', hideSuggest);
+  $('fd-text').addEventListener('keydown', (e) => {
+    if (suggest.box.hidden || !suggest.picks.length || e.metaKey || e.ctrlKey) return;
+    const ta = $('fd-text');
+    if (!/(^|[\s(])FD-\d*$/i.test(ta.value.slice(0, ta.selectionStart))) { hideSuggest(); return; }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) { e.preventDefault(); suggest.at = (suggest.at + step + suggest.picks.length) % suggest.picks.length; drawSuggest(); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); pickSuggest(suggest.at); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideSuggest(); }
+  });
   $('fd-text').addEventListener('keydown', (e) => {
     if (e.repeat) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
