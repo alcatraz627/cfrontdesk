@@ -294,7 +294,10 @@
     return act(async () => {
       await api('/api/cards/' + it.card.id + '/close', {});
       if (state.sel !== it.key) return;
+      // Keyboard focus follows the selection, so only one row is ever ringed.
+      const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
       if (next) select(next); else { state.sel = null; drawAll(true); }
+      if (next && onRow) { const row = document.querySelector('.fd-row[data-sel="' + next + '"]'); if (row) row.focus({ preventScroll: true }); }
     });
   }
   const sendDraft = (it) => act(() => api('/api/cards/' + it.card.id + '/send', {}));
@@ -387,8 +390,12 @@
     // Each code block gets a Copy button that takes just the code.
     for (const pre of box.querySelectorAll('pre')) {
       const code = pre.querySelector('code');
-      pre.prepend(h('button', { type: 'button', class: 'fd-copy', 'aria-label': 'Copy this code', 'data-tip': 'Copy this code',
-        on: { click: () => navigator.clipboard.writeText(code.textContent).then(() => flash('Copied the code.'), () => flash('The code could not be copied.', true)) } }, icon('copy'), 'Copy'));
+      // The button sits beside the block, not inside it, so it stays put when long code scrolls sideways.
+      const wrap = h('div', { class: 'fd-code' });
+      pre.replaceWith(wrap);
+      wrap.append(pre);
+      wrap.prepend(h('button', { type: 'button', class: 'fd-copy', 'aria-label': 'Copy this code', 'data-tip': 'Copy this code',
+        on: { click: () => (navigator.clipboard ? navigator.clipboard.writeText(code.textContent) : Promise.reject()).then(() => flash('Copied the code.'), () => flash('The code could not be copied here.', true)) } }, icon('copy'), 'Copy'));
     }
     return box;
   }
@@ -964,14 +971,26 @@
     pane.hidden = !show;
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
-    if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
+    // A half-written reply belongs to its card: moving to another card puts it away, and coming back brings it out.
+    const putAway = () => { const area = pane.querySelector('[data-draft="detail"]'); if (area && pane.dataset.shows) { replies.set(pane.dataset.shows, area.value); area.value = ''; } };
+    if (!show) { putAway(); pane.dataset.shows = ''; drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
+    const shows = state.showKeys ? 'keys' : String(state.sel);
+    const moved = pane.dataset.shows !== shows;
+    if (moved) putAway();
     const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
     zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    if (moved) {
+      const area = pane.querySelector('[data-draft="detail"]');
+      if (area && replies.get(shows)) { area.value = replies.get(shows); area.dispatchEvent(new Event('input')); }
+      pane.dataset.shows = shows;
+    }
   }
 
   // drawing
 
   const drawn = {};
+  // Half-written replies, kept per card while the owner looks at another one.
+  const replies = new Map();
   // Redraw a region only when what it shows has changed, keeping any half-written text and the focus.
   function zone(id, signature, build, force) {
     const el = $(id);
@@ -1097,7 +1116,8 @@
     const typing = t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
     if (e.key === 'Escape') {
       if (typing) {
-        if (t.id === 'fd-search' && !t.value) { $('fd-search-wrap').classList.remove('is-open'); $('fd-find').setAttribute('aria-expanded', 'false'); }
+        // Closing an empty search hands focus back to the button that opened it, when there is one.
+        if (t.id === 'fd-search' && !t.value) { searchOpen(false); if ($('fd-find').offsetParent) { $('fd-find').focus(); return; } }
         t.blur();
         return;
       }
@@ -1108,8 +1128,17 @@
       return;
     }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    // Inside the text size menu the arrows move between sizes and no page shortcut fires.
+    if (t instanceof Element && t.closest('#fd-size-menu')) {
+      const items = [...$('fd-size-menu').querySelectorAll('[role="menuitemradio"]')];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (step) { e.preventDefault(); items[(items.indexOf(t) + step + items.length) % items.length].focus(); }
+      return;
+    }
     const it = state.sel ? findItem(state.sel) : null;
     const k = e.key;
+    // A held key must not work through several cards: the owner reads each one first.
+    if (e.repeat && 'esx'.includes(k)) return;
     if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
     else if (k === '/') { e.preventDefault(); $('fd-search-wrap').classList.add('is-open'); $('fd-find').setAttribute('aria-expanded', 'true'); $('fd-search').focus(); }
     else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
@@ -1196,19 +1225,26 @@
     const ta = $('fd-text');
     if (!it) return;
     const head = ta.value.slice(0, ta.selectionStart).replace(/FD-\d*$/i, refWord(it.card) + ' ');
-    ta.value = head + ta.value.slice(ta.selectionStart);
+    // Picking in the middle of a number replaces the whole number, not just the part before the caret.
+    ta.value = head + ta.value.slice(ta.selectionStart).replace(/^\d+\s?/, '');
     ta.setSelectionRange(head.length, head.length);
     suggest.at = 0;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
   }
+  const hideSuggest = () => { suggest.picks = []; suggest.box.hidden = true; $('fd-text').setAttribute('aria-expanded', 'false'); };
   $('fd-text').addEventListener('input', drawSuggest);
-  $('fd-text').addEventListener('blur', () => { suggest.box.hidden = true; });
+  // The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
+  $('fd-text').addEventListener('click', drawSuggest);
+  $('fd-text').addEventListener('keyup', (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) drawSuggest(); });
+  $('fd-text').addEventListener('blur', hideSuggest);
   $('fd-text').addEventListener('keydown', (e) => {
     if (suggest.box.hidden || !suggest.picks.length || e.metaKey || e.ctrlKey) return;
+    const ta = $('fd-text');
+    if (!/(^|[\s(])FD-\d*$/i.test(ta.value.slice(0, ta.selectionStart))) { hideSuggest(); return; }
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step) { e.preventDefault(); suggest.at = (suggest.at + step + suggest.picks.length) % suggest.picks.length; drawSuggest(); }
     else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); pickSuggest(suggest.at); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); suggest.picks = []; suggest.box.hidden = true; }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideSuggest(); }
   });
   $('fd-text').addEventListener('keydown', (e) => {
     if (e.repeat) return;

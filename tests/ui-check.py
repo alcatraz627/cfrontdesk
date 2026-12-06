@@ -269,13 +269,29 @@ def owner_notes(url, browser):
     page.locator(".fd-row[data-sel='card:md1']").click()
     page.wait_for_selector("#fd-detail .fd-md table")
     row("on a long thread the follow-up box and Done stay in view", page.evaluate(IN_VIEW, "#fd-detail textarea[data-draft='detail']") and page.evaluate(IN_VIEW, "#fd-detail [data-act='done']"))
-    copy = page.locator("#fd-detail pre .fd-copy")
+    copy = page.locator("#fd-detail .fd-code .fd-copy")
     ok = copy.count() == 1
     if ok:
         copy.click()
         page.wait_for_timeout(150)
         ok = page.evaluate("navigator.clipboard.readText()").strip() == "client_max_body_size 2g;"
     row("a code block in an answer has a Copy button that copies just the code", ok)
+    # A half-written follow-up stays with its card when the owner looks at another one.
+    page.locator("#fd-detail textarea[data-draft='detail']").fill("half a thought for md1")
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    other = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    page.locator(".fd-row[data-sel='card:md1']").click()
+    back = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    row("a half-written follow-up stays with its own card", other == "" and back == "half a thought for md1", (other, back))
+    page.locator("#fd-detail textarea[data-draft='detail']").fill("")
+    page.locator(".fd-row[data-sel='card:md1']").focus()
+    before = len([p for p in mode["posts"] if p[0].endswith("/close")])
+    # A held key repeats every few dozen milliseconds, long after the first close has come back.
+    for i in range(3):
+        page.evaluate(f"document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: 'e', repeat: {'true' if i else 'false'}, bubbles: true}}))")
+        page.wait_for_timeout(250)
+    closed = len([p for p in mode["posts"] if p[0].endswith("/close")]) - before
+    row("holding e closes one card, not every card after it", closed == 1, closed)
     shot(page, "notes-thread-dark-1440-760", full=False)
     ctx.close()
 
