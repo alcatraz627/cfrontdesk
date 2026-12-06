@@ -41,6 +41,7 @@
   <symbol id="kit-i-work" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="kit-i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/></symbol>
   <symbol id="kit-i-all" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="kit-i-clip" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
   <symbol id="kit-i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
   <symbol id="kit-i-journal" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5M8 7h8M8 11h5"/></symbol>
   <symbol id="kit-i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M2 12h6.5M15.5 12H22"/></symbol>
@@ -57,13 +58,15 @@
     <button type="button" class="kit-btn kit-icon-only fd-find-btn" id="fd-find" aria-label="Find a card" data-tip="Find a card" aria-expanded="false" aria-controls="fd-search-wrap"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg></button>
     <button type="button" class="kit-btn kit-icon-only" id="fd-keys" aria-label="Keyboard shortcuts" data-tip="Keyboard shortcuts (?)" aria-expanded="false"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-keys"/></svg></button>
     <div class="fd-size-wrap">
-      <button type="button" class="kit-btn kit-icon-only" id="fd-size" aria-label="Text size" data-tip="Text size" aria-haspopup="menu" aria-expanded="false" aria-controls="fd-size-menu"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-size"/></svg></button>
-      <div class="fd-size-menu" id="fd-size-menu" role="menu" aria-label="Text size" hidden>
+      <button type="button" class="kit-btn kit-icon-only" id="fd-size" aria-label="Display" data-tip="Display" aria-haspopup="menu" aria-expanded="false" aria-controls="fd-size-menu"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-size"/></svg></button>
+      <div class="fd-size-menu" id="fd-size-menu" role="menu" aria-label="Display" hidden>
+        <p class="fd-menu-label" role="presentation">Text size</p>
         <button type="button" role="menuitemradio" data-size="sm" aria-checked="false"><span class="fd-size-a is-sm" aria-hidden="true">A</span>Small</button>
         <button type="button" role="menuitemradio" data-size="md" aria-checked="false"><span class="fd-size-a is-md" aria-hidden="true">A</span>Medium</button>
         <button type="button" role="menuitemradio" data-size="lg" aria-checked="false"><span class="fd-size-a is-lg" aria-hidden="true">A</span>Large</button>
         <div class="fd-menu-sep" role="separator"></div>
-        <button type="button" role="menuitemcheckbox" id="fd-motion" aria-checked="true"><span class="fd-size-a" aria-hidden="true"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-work"/></svg></span>Motion<span class="fd-menu-state" id="fd-motion-state">On</span></button>
+        <p class="fd-menu-label" role="presentation">Motion</p>
+        <button type="button" role="menuitemcheckbox" id="fd-motion" aria-checked="true"><span class="fd-size-a" aria-hidden="true"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-work"/></svg></span>Animate changes<span class="fd-menu-state" id="fd-motion-state">On</span></button>
       </div>
     </div>
     <button type="button" class="kit-theme" data-kit-theme aria-label="Switch theme"><svg class="kit-i kit-i-sun" aria-hidden="true"><use href="#kit-i-sun"/></svg><svg class="kit-i kit-i-moon" aria-hidden="true"><use href="#kit-i-moon"/></svg></button>
@@ -79,13 +82,11 @@
     <section class="fd-capture" aria-label="New card">
       <div class="fd-capture-top">
         <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds"></div>
-        <button type="button" class="kit-btn fd-place" id="fd-place" aria-expanded="false" aria-controls="fd-place-panel"><span id="fd-place-tile"></span><span id="fd-place-name">Unsorted</span><svg class="kit-i fd-chev" aria-hidden="true"><use href="#kit-i-chevron"/></svg></button>
+        <button type="button" class="kit-btn fd-place" id="fd-place" aria-haspopup="dialog" aria-expanded="false"><span id="fd-place-tile"></span><span id="fd-place-name">Unsorted</span><svg class="kit-i fd-chev" aria-hidden="true"><use href="#kit-i-chevron"/></svg></button>
       </div>
-      <div class="fd-place-panel" id="fd-place-panel" hidden></div>
       <textarea id="fd-text" rows="1" aria-label="Card text" placeholder="Write a card for an agent"></textarea>
       <div class="fd-capture-foot">
         <p class="fd-hint" id="fd-hint"></p>
-        <p class="fd-sent" id="fd-sent" aria-live="polite"></p>
         <button type="button" class="kit-btn" id="fd-draft" disabled><svg class="kit-i" aria-hidden="true"><use href="#kit-i-save"/></svg><span>Save draft</span><kbd>&#8984;S</kbd></button>
         <button type="button" class="kit-btn fd-send" id="fd-send" disabled><svg class="kit-i" aria-hidden="true"><use href="#kit-i-send"/></svg><span id="fd-send-word">Send</span><kbd>&#8984;&#8629;</kbd></button>
       </div>
@@ -95,8 +96,10 @@
   </main>
 
   <aside class="fd-detail" id="fd-detail" aria-label="Selected card" hidden></aside>
+  <div class="fd-scrim" id="fd-scrim" hidden></div>
 </div>
 
+<p class="fd-sent" id="fd-sent" role="status" aria-live="polite"></p>
 <script src="/kit/kit.js"></script>
 <script src="/app.js"></script>
 </body>

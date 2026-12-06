@@ -22,14 +22,14 @@
   // Where a card is, as the owner would say it. `col` is its column on the board.
   const STAGES = {
     draft: { word: 'Draft', icon: 'pencil', col: 'drafts' },
-    unsorted: { word: 'Unsorted', icon: 'inbox', col: 'waiting' },
-    waiting: { word: 'Waiting', icon: 'clock', col: 'waiting' },
+    unsorted: { word: 'Unsorted', icon: 'inbox', col: 'you' },
+    waiting: { word: 'Held', icon: 'clock', col: 'waiting' },
     pulled: { word: 'Pulled back', icon: 'alert', col: 'waiting', tone: 'warn' },
     blocked: { word: 'Blocked', icon: 'alert', col: 'waiting', tone: 'bad' },
     sent: { word: 'Sent', icon: 'send', col: 'sent' },
     seen: { word: 'Seen', icon: 'eye', col: 'agent' },
     working: { word: 'Working', icon: 'work', col: 'agent' },
-    gated: { word: 'Waiting on you', icon: 'alert', col: 'you', tone: 'warn' },
+    gated: { word: 'Needs you', icon: 'alert', col: 'you', tone: 'warn' },
     answered: { word: 'Answered', icon: 'reply', col: 'you', tone: 'you' },
     asked: { word: 'Asks you', icon: 'ask', col: 'you', tone: 'you' },
     done: { word: 'Done', icon: 'check', col: 'done' },
@@ -37,9 +37,9 @@
   // Needs you leads, so the cards waiting on the owner never sit past the right edge.
   const COLUMNS = [
     { id: 'you', title: 'Needs you', empty: 'Nothing needs you.' },
-    { id: 'drafts', title: 'Drafts', empty: 'Nothing saved for later.' },
-    { id: 'waiting', title: 'Waiting to go out', empty: 'Nothing is held back.' },
-    { id: 'sent', title: 'Sent', empty: 'Nothing unseen.' },
+    { id: 'drafts', title: 'Drafts', empty: 'None' },
+    { id: 'waiting', title: 'Held', empty: 'None' },
+    { id: 'sent', title: 'Sent', empty: 'None' },
     { id: 'agent', title: 'With an agent', empty: 'No agent has a card.' },
     { id: 'done', title: 'Done', empty: 'Nothing finished yet.' },
   ];
@@ -53,7 +53,7 @@
   const JOURNAL_PARTS = [
     { id: 'now', title: 'Now', icon: 'work' },
     { id: 'queued', title: 'Queued', icon: 'clock' },
-    { id: 'waiting', title: 'Waiting on you', icon: 'reply' },
+    { id: 'waiting', title: 'Needs you', icon: 'reply' },
     { id: 'done', title: 'Done this week', icon: 'check' },
   ];
   const JOURNAL_SOURCE = { commit: ['commit', 'From commit'], goal: ['goal', 'From goal row'], card: ['note', 'From card'] };
@@ -182,10 +182,11 @@
   }
   const face = (alias) => h('span', { class: 'fd-face', 'aria-hidden': 'true' }, alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase());
 
+  // The agent a card went to, when it went to one by name. A card sent to a place is already labelled with that place.
   function who(card) {
-    if (!card.routedTo) return '';
-    return card.routedTo.startsWith('proj:') ? 'whoever is working in ' + baseName(card.routedTo.slice(5)) : card.routedTo;
+    return card.routedTo && !card.routedTo.startsWith('proj:') ? card.routedTo : '';
   }
+  const target = (card) => card.routedTo ? (card.routedTo.startsWith('proj:') ? baseName(card.routedTo.slice(5)) : card.routedTo) : '';
   function stageOf(card) {
     // An agent's "I cannot go on without you" outranks wherever the card otherwise is.
     if (card.needsOwner && card.state !== 'closed' && card.state !== 'expired') return 'gated';
@@ -208,21 +209,18 @@
     const w = card.writtenBy;
     return card.state === 'draft' && w && w.via === 'api' ? (w.by || 'a program') : null;
   }
-  // Where a card is right now, as one full sentence for the detail pane.
+  // What else to know about where a card is, in a few words beside its stage. Empty when the stage says it all.
   function whereabouts(card) {
     switch (stageOf(card)) {
       case 'draft':
-        if (foreignWriter(card)) return 'Written by ' + foreignWriter(card) + ', not by you. Read it before you send it as yours.';
-        return card.writtenBy && card.writtenBy.via === 'phone' ? 'A draft you wrote on your phone. It goes nowhere until you send it.' : 'A draft. It goes nowhere until you send it.';
-      case 'unsorted': return 'Not sorted into a place yet.';
-      case 'waiting': return 'Waiting for someone to open ' + baseName(card.project) + '. It goes out as soon as an agent starts there.';
-      case 'pulled': return 'The session' + (card.session ? ' ' + card.session : '') + ' went away before answering. It goes out again when someone is back.';
-      case 'blocked': return 'The message broker cannot be reached. This goes out when it is back.';
-      case 'sent': return card.routedTo ? 'Sent to ' + who(card) + '. Not seen yet.' : 'Just added.';
-      case 'seen': return 'Seen by ' + who(card) + '.';
-      case 'working': return 'Being worked on by ' + who(card) + '.';
-      case 'answered': return '';
-      default: return card.state === 'expired' ? 'Ran out of time before anyone took it.' : 'Finished.';
+        if (foreignWriter(card)) return 'Written by ' + foreignWriter(card) + ', not you';
+        return card.writtenBy && card.writtenBy.via === 'phone' ? 'From your phone' : '';
+      case 'waiting': return 'No agent in ' + baseName(card.project) + ' yet';
+      case 'pulled': return (card.session || 'The session') + ' left';
+      case 'blocked': return 'Broker unreachable';
+      case 'sent': return 'Not opened yet';
+      case 'seen': case 'working': return who(card);
+      default: return card.state === 'expired' ? 'Expired' : '';
     }
   }
   function placeName(place) {
@@ -442,14 +440,14 @@
     show.addEventListener('click', () => { view.hidden = !view.hidden; show.setAttribute('aria-pressed', String(!view.hidden)); redraw(); });
     area.addEventListener('input', redraw);
     takesFiles(area);
-    return [h('div', { class: 'fd-tools' }, h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-label': 'Attach', 'data-tip': 'Attach a file, or paste or drop one', on: { click: () => pick.click() } }, icon('save'), h('span', {}, 'Attach')), show, pick), view];
+    return [h('div', { class: 'fd-tools' }, h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-label': 'Attach', 'data-tip': 'Attach a file, or paste or drop one', on: { click: () => pick.click() } }, icon('clip'), h('span', {}, 'Attach')), show, pick), view];
   }
   function copyRef(card) {
     const word = refWord(card);
     (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
   }
   // The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
-  const refChip = (card) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card)));
+  const refChip = (card, big) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card), big ? icon('copy') : null));
   function openRef(n) {
     const d = state.data;
     const card = d && [...d.cards, ...d.closed].find((c) => c.ref === n);
@@ -466,7 +464,8 @@
       type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === state.verb), 'data-tip': k.help, 'data-tip-start': true,
       on: { click: () => setVerb(k.verb, true) },
     }, icon(k.icon), h('span', {}, k.word))));
-    $('fd-hint').replaceChildren(kindOf(state.verb).help, ' Start with ', ...KINDS.slice(1).flatMap((k) => [kbd(k.mark), ' ']), 'or ', kbd('@place'), ' to set these as you type. A line of ', kbd('---'), ' starts another card.');
+    // The marks the box understands, each with its word; the kinds explain themselves on hover.
+    $('fd-hint').replaceChildren(...KINDS.slice(1).map((k) => h('span', { class: 'fd-hint-item' }, kbd(k.mark), k.word)), h('span', { class: 'fd-hint-item' }, kbd('@'), 'Place'), h('span', { class: 'fd-hint-item' }, kbd('---'), 'Next card'));
   }
   function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawKinds(); drawPlace(); if (focus) $('fd-text').focus(); }
 
@@ -477,32 +476,130 @@
     // With no place chosen nothing goes out, so the button does not claim to send.
     syncSend();
     $('fd-place-tile').replaceChildren(tile(state.place ? state.place.project : null, 'is-small'));
-    const panel = $('fd-place-panel');
-    if (panel.hidden) return;
-    const projects = (state.data && state.data.projects) || [];
-    const same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
-    const opt = (place, label, sub, cls) => h('button', {
-      type: 'button', role: 'radio', class: 'kit-btn fd-place-opt' + (cls ? ' ' + cls : ''), 'aria-checked': String(same(place, state.place)),
-      on: { click: () => { setPlace(place); togglePlace(false); $('fd-text').focus(); } },
-    }, place && place.session ? face(place.session) : tile(place ? place.project : null, 'is-small'), h('span', {}, label, sub ? h('span', { class: 'fd-place-sub' }, ' ' + sub) : null), icon('check', 'fd-check'));
-    const rows = [opt(null, 'Unsorted', 'Kept until you choose a place')];
-    for (const p of projects) {
-      rows.push(opt({ project: p.path, session: null }, p.slug, p.live.length ? (p.live.length === 1 ? '1 agent working here' : p.live.length + ' agents working here') : 'Nobody here now, so it waits'));
-      for (const s of p.live) rows.push(opt({ project: p.path, session: s.alias }, 'Only ' + s.alias, '', 'is-session'));
-    }
-    panel.replaceChildren(...rows);
   }
   function setPlace(place) { state.place = place; store('fd-place', place); drawPlace(); }
-  function togglePlace(open) {
-    const panel = $('fd-place-panel');
-    const next = open === undefined ? panel.hidden : open;
-    panel.hidden = !next;
-    $('fd-place').setAttribute('aria-expanded', String(next));
-    drawPlace();
+
+  // One floating place picker for every place choice: the capture box, Move, Copy and Merge.
+  // Typing filters; text that matches no place offers to add it; the pencil renames in place.
+  const picker = { el: null, input: null, list: null, opts: null, at: 0, renaming: null, anchor: null };
+  const agentDots = (p) => h('span', { class: 'fd-agent-dots' }, p.live.map((s) => h('span', { class: 'fd-agent-dot is-' + (s.status === 'live' ? 'live' : 'idle'), 'data-tip': s.alias + ', ' + (s.status === 'live' ? 'working' : s.status), 'aria-label': s.alias + ', ' + (s.status === 'live' ? 'working' : s.status) })));
+  function pickerRows() {
+    const q = picker.input.value.trim();
+    const low = q.toLowerCase();
+    const places = ((state.data && state.data.projects) || []).filter((p) => !(picker.opts.exclude || []).includes(p.path) && (!low || p.slug.toLowerCase().includes(low) || p.path.toLowerCase().includes(low)));
+    const rows = [];
+    if (picker.opts.unsorted && !low) rows.push({ kind: 'unsorted' });
+    for (const p of places) rows.push({ kind: 'place', p });
+    const exact = ((state.data && state.data.projects) || []).some((p) => p.slug.toLowerCase() === low || p.path === q);
+    if (q && !exact) rows.push({ kind: 'add', path: /^(\/|~\/)/.test(q) ? q : '~/Code/' + q.replace(/\s+/g, '-') });
+    return rows;
+  }
+  function drawPicker() {
+    const rows = pickerRows();
+    picker.at = Math.max(0, Math.min(picker.at, rows.length - 1));
+    picker.list.replaceChildren(...rows.map((r, i) => {
+      const sel = i === picker.at;
+      if (r.kind === 'unsorted') return h('div', { role: 'option', class: 'fd-pick-opt', 'aria-selected': String(sel), 'data-pick': 'unsorted', on: { click: () => choose(r) } }, tile(null, 'is-small'), h('span', { class: 'fd-pick-name' }, 'Unsorted'), picker.opts.current === null ? icon('check', 'fd-check') : null);
+      if (r.kind === 'add') return h('div', { role: 'option', class: 'fd-pick-opt is-add', 'aria-selected': String(sel), 'data-pick': 'add', on: { click: () => choose(r) } }, h('span', { class: 'fd-tile fd-tile-none is-small', 'aria-hidden': 'true' }, icon('folder')), h('span', { class: 'fd-pick-name' }, 'Add place'), h('span', { class: 'fd-pick-path' }, r.path));
+      const p = r.p;
+      if (picker.renaming === p.path) {
+        const field = h('input', { class: 'fd-pick-rename', value: p.slug, 'aria-label': 'New name for ' + p.slug, on: { keydown: (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); const name = field.value.trim(); picker.renaming = null; if (name && name !== p.slug) act(() => api('/api/places', { path: p.path, name })).then(() => { if (picker.opts) drawPicker(); }); else drawPicker(); picker.input.focus(); }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker.renaming = null; drawPicker(); picker.input.focus(); }
+        } } });
+        setTimeout(() => { field.focus(); field.select(); });
+        return h('div', { role: 'option', class: 'fd-pick-opt is-renaming', 'aria-selected': String(sel) }, tile(p.path, 'is-small'), field);
+      }
+      return h('div', { role: 'option', class: 'fd-pick-opt', 'aria-selected': String(sel), 'data-pick': p.path, on: { click: () => choose(r) } },
+        tile(p.path, 'is-small'), h('span', { class: 'fd-pick-name' }, p.slug), agentDots(p),
+        p.open ? h('span', { class: 'fd-pick-count', 'data-tip': p.open + ' open', 'aria-label': p.open + ' open' }, String(p.open)) : null,
+        picker.opts.current === p.path ? icon('check', 'fd-check') : null,
+        h('button', { type: 'button', class: 'fd-pick-edit', 'aria-label': 'Rename ' + p.slug, 'data-tip': 'Rename', on: { click: (e) => { e.stopPropagation(); picker.renaming = p.path; drawPicker(); } } }, icon('pencil')));
+    }));
+    const on = picker.list.querySelector('[aria-selected="true"]');
+    if (on) on.scrollIntoView({ block: 'nearest' });
+  }
+  async function choose(r) {
+    const opts = picker.opts;
+    if (!opts) return;
+    if (r.kind === 'add') {
+      try {
+        const made = await api('/api/places', { path: r.path });
+        closePicker();
+        flash('Added the place ' + baseName(made.place.path) + '.');
+        await opts.onPick({ project: made.place.path, session: null });
+        refresh();
+      } catch (e) { flash('The place was not added. ' + e.message, true); }
+      return;
+    }
+    closePicker();
+    await opts.onPick(r.kind === 'unsorted' ? null : { project: r.p.path, session: null });
+  }
+  function placePicker(anchor, opts) {
+    if (!picker.el) {
+      picker.input = h('input', { class: 'fd-pick-find', placeholder: 'Find or add a place', 'aria-label': 'Find or add a place', on: {
+        input: () => { picker.at = 0; drawPicker(); },
+        keydown: (e) => {
+          const n = picker.list.children.length;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); picker.at = (picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n); drawPicker(); }
+          else if (e.key === 'Enter') { e.preventDefault(); const rows = pickerRows(); if (rows[picker.at]) choose(rows[picker.at]); }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
+        } } });
+      picker.list = h('div', { class: 'fd-pick-list', role: 'listbox', 'aria-label': 'Places' });
+      picker.el = h('div', { class: 'fd-picker', role: 'dialog' }, picker.input, picker.list);
+      picker.el.hidden = true;
+      document.body.append(picker.el);
+      document.addEventListener('pointerdown', (e) => { if (picker.opts && e.target instanceof Element && !e.target.closest('.fd-picker') && !(picker.anchor && picker.anchor.contains(e.target))) closePicker(); });
+      window.addEventListener('resize', () => { if (picker.opts) placeAt(); });
+      // The panel follows its button when the pane under it scrolls; scrolling the list itself is left alone.
+      document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target instanceof Element && e.target.closest('.fd-picker'))) placeAt(); }, true);
+    }
+    if (picker.opts && picker.anchor === anchor) { closePicker(); return; }
+    picker.opts = opts;
+    picker.anchor = anchor;
+    picker.renaming = null;
+    picker.input.value = '';
+    picker.el.setAttribute('aria-label', opts.title);
+    anchor.setAttribute('aria-expanded', 'true');
+    picker.el.hidden = false;
+    // The cursor starts on the place already chosen, so Enter keeps it and the arrows move from it.
+    picker.at = Math.max(0, pickerRows().findIndex((r) => (r.kind === 'unsorted' && opts.current === null) || (r.kind === 'place' && r.p.path === opts.current)));
+    drawPicker();
+    placeAt();
+    picker.input.focus();
+  }
+  function placeAt() {
+    const r = picker.anchor.getBoundingClientRect();
+    const w = Math.min(360, innerWidth - 16);
+    picker.el.style.width = w + 'px';
+    const below = innerHeight - r.bottom - 12;
+    picker.el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+    if (below >= 260 || below >= r.top) { picker.el.style.top = (r.bottom + 6) + 'px'; picker.el.style.bottom = ''; }
+    else { picker.el.style.top = ''; picker.el.style.bottom = (innerHeight - r.top + 6) + 'px'; }
+  }
+  function closePicker() {
+    if (!picker.opts) return;
+    if (picker.anchor) picker.anchor.setAttribute('aria-expanded', 'false');
+    picker.el.hidden = true;
+    picker.opts = null;
+    const back = picker.anchor;
+    picker.anchor = null;
+    if (back && document.contains(back)) back.focus({ preventScroll: true });
+  }
+  // A button that shows a place the rich way and opens the picker to change it.
+  function placeButton(path, label, opts) {
+    const b = h('button', { type: 'button', class: 'kit-btn fd-place fd-place-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-label': label + ': ' + (path ? baseName(path) : 'Unsorted') },
+      tile(path, 'is-small'), h('span', {}, path ? (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug : 'Unsorted'), icon('chevron', 'fd-chev'));
+    b.addEventListener('click', () => placePicker(b, { title: label, current: path, ...opts }));
+    return b;
   }
 
+  let flashTimer = 0;
   function flash(text, bad) {
     const el = $('fd-sent');
+    clearTimeout(flashTimer);
+    // Long enough to read; a failure stays a little longer.
+    flashTimer = setTimeout(() => { el.textContent = ''; }, bad ? 7000 : 4000);
     el.textContent = text;
     el.className = 'fd-sent' + (bad ? ' is-bad' : '') + ' is-new';
     el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
@@ -586,7 +683,7 @@
       box.value = '';
       store('fd-scratch', '');
       const word = kindOf(state.verb).word;
-      flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + who(r.card) + '.' : word + ' saved. ' + whereabouts(r.card));
+      flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
       refresh();
     } catch (e) {
       flash('Not sent. ' + e.message, true);
@@ -641,7 +738,7 @@
         h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
         // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
         matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card),
-        it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null) : null,
+        it.withWho && !compact ? h('span', { class: 'fd-with' }, face(it.withWho), it.withWho) : null) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
   const empty = (text) => h('p', { class: 'fd-empty' }, text);
@@ -661,34 +758,34 @@
     state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
     const toggle = h('button', { type: 'button', class: 'kit-btn fd-group-toggle', 'aria-expanded': String(state.showDone), on: { click: () => { state.showDone = !state.showDone; drawAll(true); } } }, state.showDone ? 'Hide' : 'Show', icon('chevron', 'fd-chev'));
     return [
-      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.', null, 'you'),
+      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you.', null, 'you'),
       drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
-      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.', null, 'out'),
+      group('Out with agents', out, 'Nothing is out with an agent.', null, 'out'),
       h('section', { class: 'fd-group', 'data-group': 'done' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
     ];
   }
 
   const COLS = [
-    { id: 'kind', title: 'Kind', get: (it) => it.kind.word },
+    { id: 'stage', title: 'State', get: (it) => Object.keys(STAGES).indexOf(it.stage) },
     { id: 'text', title: 'Card', get: (it) => it.text.toLowerCase() },
     { id: 'place', title: 'Place', get: (it) => baseName(it.project) },
-    { id: 'with', title: 'With', get: (it) => it.withWho },
-    { id: 'stage', title: 'Where it is', get: (it) => Object.keys(STAGES).indexOf(it.stage) },
-    { id: 'updated', title: 'Last change', get: (it) => it.ts },
+    { id: 'updated', title: 'Changed', get: (it) => it.ts },
+    { id: 'with', title: 'Agent', get: (it) => it.withWho },
+    { id: 'kind', title: 'Kind', get: (it) => it.kind.word },
   ];
   function tableView(items) {
-    const col = COLS.find((c) => c.id === state.sort.by) || COLS[5];
+    const col = COLS.find((c) => c.id === state.sort.by) || COLS.find((c) => c.id === 'updated');
     const sorted = [...items].sort((a, b) => { const x = col.get(a), y = col.get(b); return (x < y ? -1 : x > y ? 1 : 0) * state.sort.dir; });
     state.order = sorted.map((it) => it.key);
     const head = h('tr', {}, COLS.map((c) => h('th', { scope: 'col', 'aria-sort': state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null },
       h('button', { type: 'button', class: 'kit-btn fd-th', on: { click: () => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(true); } } }, c.title, state.sort.by === c.id ? icon('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : icon('sort', 'fd-sort-idle')))));
     const body = sorted.map((it) => h('tr', { class: 'fd-tr' + (state.sel === it.key ? ' is-sel' : '') + (it.unread ? ' is-unread' : ''), 'data-sel': it.key, tabindex: '0', on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); select(it.key, { focus: true }); } } } },
-      h('td', {}, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word)),
-      h('td', { class: 'fd-td-text' }, h('span', { class: it.type === 'ask' ? '' : 'fd-voice' }, it.text)),
-      h('td', {}, it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-quiet' }, 'Unsorted')),
-      h('td', {}, it.withWho || h('span', { class: 'fd-quiet' }, 'Nobody yet')),
       h('td', {}, stagePip(it)),
-      h('td', { class: 'fd-time' }, ago(it.ts))));
+      h('td', { class: 'fd-td-text' }, h('span', { class: 'fd-voice fd-clip' }, plain(it.text))),
+      h('td', {}, it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-quiet' }, 'Unsorted')),
+      h('td', { class: 'fd-time' }, ago(it.ts)),
+      h('td', {}, it.withWho ? h('span', { class: 'fd-with' }, face(it.withWho), it.withWho) : null),
+      h('td', {}, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word))));
     if (!sorted.length) return [empty('No cards match. Clear the search or pick another place.')];
     return [h('div', { class: 'fd-table-wrap' }, h('table', { class: 'fd-table' }, h('thead', {}, head), h('tbody', {}, body)))];
   }
@@ -701,7 +798,7 @@
     return [h('nav', { class: 'fd-lanejumps', 'aria-label': 'Jump to a lane' }, cols.map((c) => h('button', { type: 'button', class: 'kit-btn fd-lanejump' + (c.id === 'you' && c.items.length ? ' is-you' : ''), on: { click: () => jump(c.id) } }, c.title, h('span', { class: 'fd-count' }, String(c.items.length))))),
       h('div', { class: 'fd-board' }, cols.map((c) => h('section', { class: 'fd-lane', 'data-lane': c.id },
       h('h2', {}, c.title, h('span', { class: 'fd-count' }, String(c.items.length))),
-      c.items.length ? c.items.map((it) => row(it, true)) : empty(c.empty))))];
+      c.items.length ? c.items.map((it) => row(it)) : empty(c.empty))))];
   }
 
   const HAPPENED = { created: ['pencil', 'You wrote'], sent: ['send', 'Went out'], reply: ['reply', 'answered'], progress: ['work', 'said'], notice: ['clock', 'Reminder'] };
@@ -736,7 +833,7 @@
     return places.map((p) => {
       const j = state.journals[p.slug];
       const head = h('h2', { class: 'fd-journal-head' }, tile(p.path, 'is-small'), h('span', {}, p.slug),
-        p.live.length ? h('span', { class: 'fd-journal-who' }, p.live.map((s) => face(s.alias)), p.live.map((s) => s.alias).join(', ')) : null);
+        p.live.length ? h('span', { class: 'fd-journal-who' }, agentDots(p), p.live.map((s) => s.alias).join(', ')) : null);
       if (!j) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, state.journalFailed[p.slug]
         ? h('div', { class: 'fd-empty fd-retry' }, h('span', {}, 'The journal for this place could not be read.'), button('Try again', 'clock', () => { state.journalFailed[p.slug] = false; drawAll(true); loadJournals(true); }))
         : loading());
@@ -748,16 +845,16 @@
         const ref = l.src.slice(kind.length + 1);
         const mark = h('span', { class: 'fd-jsrc', 'data-tip': word + ' ' + ref, 'aria-label': word + ' ' + ref }, icon(ic));
         const text = kind === 'card'
-          ? h('button', { type: 'button', class: 'fd-jtext fd-jlink', on: { click: () => select('card:' + ref) } }, l.text)
+          ? h('button', { type: 'button', class: 'fd-jtext fd-jlink', 'data-tip': 'Open this card', on: { click: () => select('card:' + ref) } }, h('span', {}, l.text), icon('chevron', 'fd-jgo'))
           : h('span', { class: 'fd-jtext' }, l.text);
         return h('li', { class: 'fd-jline', 'data-src': l.src }, mark, text, h('span', { class: 'fd-time' }, ago(l.ts)));
       };
       return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, h('div', { class: 'fd-journal-grid' }, JOURNAL_PARTS.map((part) => {
         const s = j.sections[part.id];
         return h('div', { class: 'fd-jpart', 'data-part': part.id },
-          h('h3', {}, icon(part.icon), part.title, s.lines.length ? h('span', { class: 'fd-count' }, String(s.lines.length + s.more)) : null),
+          h('h3', {}, icon(part.icon), part.title, s.lines.length ? h('span', { class: 'fd-count', 'data-tip': s.more ? 'The latest ' + s.lines.length + ' of ' + (s.lines.length + s.more) : null }, s.more ? s.lines.length + ' of ' + (s.lines.length + s.more) : String(s.lines.length)) : null),
           s.lines.length ? h('ul', {}, s.lines.map(line)) : h('p', { class: 'fd-jnone' }, 'Nothing'),
-          s.more ? h('p', { class: 'fd-jmore' }, s.more + ' more not shown') : null);
+          null);
       })));
     });
   }
@@ -782,13 +879,13 @@
       const count = (f) => items.filter(f).length;
       const entry = (id, glyph, name, line, counts, cls) => h('button', { type: 'button', class: 'kit-btn fd-placecard' + (cls ? ' ' + cls : ''), 'aria-pressed': String(state.filter === id), 'data-place': id === null ? 'all' : id,
         on: { click: () => pickPlace(id) } },
-        glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, name), line ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.faces || null, line.text) : null),
+        glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, h('span', {}, name), line && line.faces ? line.faces : null), line && line.text ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.text) : null),
         h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, c.tone === 'you' ? h('span', { class: 'fd-badge-dot', 'aria-hidden': 'true' }) : null, icon(c.icon), String(c.n)))));
       // The need-you count uses the same rule as the Needs you list, so the two always agree.
       const badges = (f) => [
         { n: count((it) => f(it) && needsYou(it)), icon: 'reply', label: 'need you', tone: 'you' },
         { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
-        { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
+        { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'held' },
         { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
       ];
       const manage = h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-manage', 'aria-label': 'Add, rename or merge places', 'data-tip': 'Add, rename or merge places', 'aria-pressed': String(state.showPlaces),
@@ -796,23 +893,21 @@
       const out = [h('div', { class: 'fd-rail-head' }, h('h2', {}, 'Places'), manage), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
       if (!d) return [...out, loading()];
       for (const p of d.projects) {
-        out.push(entry(p.path, tile(p.path), p.slug, p.live.length ? { faces: p.live.map((s) => face(s.alias)), text: p.live.map((s) => s.alias).join(', ') } : { text: 'Nobody here now', quiet: true }, badges((it) => it.project === p.path)));
+        out.push(entry(p.path, tile(p.path), p.slug, p.live.length ? { faces: agentDots(p) } : null, badges((it) => it.project === p.path)));
       }
       out.push(entry('unsorted', tile(null), 'Unsorted', null, badges((it) => !it.project)));
-      if (!d.projects.length) out.push(empty('No places yet. One appears when an agent starts working in a folder.'));
+      if (!d.projects.length) out.push(h('div', { class: 'fd-empty' }, h('span', {}, 'No places yet.'), addPlaceButton()));
       return out;
     }, force);
   }
   function pickPlace(id) {
     state.filter = state.filter === id ? null : id;
-    if (state.filter && state.filter !== 'unsorted') setPlace({ project: state.filter, session: null });
     drawAll(true);
   }
   function stepPlace(dir) {
     const ids = [null, ...((state.data && state.data.projects) || []).map((p) => p.path), 'unsorted'];
     const next = ids[(ids.indexOf(state.filter) + dir + ids.length) % ids.length];
     state.filter = next;
-    if (next && next !== 'unsorted') setPlace({ project: next, session: null });
     drawAll(true);
   }
 
@@ -837,55 +932,57 @@
     return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Keyboard'), quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')),
       h('dl', { class: 'fd-keys' }, KEYS.map(([k, what]) => [h('dt', {}, k.split(' ').map((x) => kbd(x))), h('dd', {}, what)]))];
   }
-  // The place manager: add a place by its folder before any agent is there, rename one, or fold one into another.
+  // Adds a place by its folder through the picker, which takes a name or a path typed into its search.
+  function addPlaceButton() {
+    const b = button('Add a place', 'folder', () => placePicker(b, { title: 'Add a place', current: undefined, onPick: () => {} }));
+    return b;
+  }
+  // The place manager: every place as one row. The name renames on a click; Merge folds it into another through the picker.
   function placesSheet() {
     const places = (state.data && state.data.projects) || [];
     const close = quick('Close', 'close', () => { state.showPlaces = false; drawAll(true); }, 'Esc');
-    const field = (key, placeholder, value) => h('input', { class: 'fd-prop-input', 'data-draft': key, placeholder, 'aria-label': placeholder, value: value || '' });
-    const read = (key) => { const el = document.querySelector('[data-draft="' + key + '"]'); return el ? el.value.trim() : ''; };
-    const add = () => act(async () => {
-      const path = read('place-new-path');
-      if (!path) { flash('Write the folder for the new place first.', true); return; }
-      await api('/api/places', { path, name: read('place-new-name') || null });
-      flash('Added the place ' + (read('place-new-name') || baseName(path)) + '.');
-      for (const k of ['place-new-path', 'place-new-name']) { const el = document.querySelector('[data-draft="' + k + '"]'); if (el) el.value = ''; }
-    });
+    const rename = (p, field) => {
+      if (field.dataset.done) return;
+      field.dataset.done = '1';
+      const name = field.value.trim();
+      if (!name || name === p.slug) { drawAll(true); return; }
+      act(async () => { await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); });
+    };
+    const nameCell = (p) => {
+      const show = h('button', { type: 'button', class: 'fd-placerow-name', 'data-tip': 'Rename', 'aria-label': 'Rename ' + p.slug, on: { click: () => {
+        const field = h('input', { class: 'fd-pick-rename', value: p.slug, 'aria-label': 'New name for ' + p.slug, on: {
+          keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); rename(p, field); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); drawAll(true); } },
+          blur: () => rename(p, field) } });
+        show.replaceWith(field); field.focus(); field.select();
+      } } }, p.slug, icon('pencil', 'fd-placerow-pen'));
+      return show;
+    };
     const rows = places.map((p) => {
       const others = places.filter((o) => o.path !== p.path);
+      const merge = others.length ? (() => {
+        const b = button('Merge into', 'folder', () => placePicker(b, { title: 'Merge ' + p.slug + ' into', exclude: [p.path], current: null, onPick: (to) => to && act(async () => {
+          const r = await api('/api/places/merge', { from: p.path, into: to.project });
+          flash('Moved ' + r.moved + (r.moved === 1 ? ' card' : ' cards') + ' from ' + p.slug + ' to ' + baseName(to.project) + '.');
+        }) }), { cls: 'fd-placerow-merge' });
+        return b;
+      })() : null;
       return h('section', { class: 'fd-placerow', 'data-place-row': p.path },
-        h('p', { class: 'fd-placerow-head' }, tile(p.path), h('span', { class: 'fd-placerow-name' }, p.slug), h('span', { class: 'fd-quiet fd-placerow-path' }, p.path)),
-        h('div', { class: 'fd-placerow-acts' },
-          field('place-name:' + p.path, 'New name for ' + p.slug, ''),
-          button('Rename', 'pencil', () => act(async () => { const name = read('place-name:' + p.path); if (!name) return; await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); })),
-          others.length ? h('select', { class: 'fd-prop-input', 'data-draft': 'place-into:' + p.path, 'aria-label': 'Merge ' + p.slug + ' into' }, others.map((o) => h('option', { value: o.path }, o.slug))) : null,
-          others.length ? button('Merge into', 'folder', () => act(async () => {
-            const into = read('place-into:' + p.path);
-            const r = await api('/api/places/merge', { from: p.path, into });
-            flash('Moved ' + r.moved + (r.moved === 1 ? ' card' : ' cards') + ' from ' + p.slug + ' to ' + baseName(into) + '.');
-          })) : null));
+        tile(p.path), h('div', { class: 'fd-placerow-text' }, nameCell(p), h('span', { class: 'fd-placerow-path' }, p.path)),
+        agentDots(p), p.open ? h('span', { class: 'fd-pick-count', 'data-tip': p.open + ' open' }, String(p.open)) : null, merge);
     });
-    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), close),
-      h('section', { class: 'fd-placerow is-new' },
-        h('p', { class: 'fd-label' }, 'A new place, before any agent works there'),
-        h('div', { class: 'fd-placerow-acts' }, field('place-new-path', 'Folder, like ~/Code/new-project'), field('place-new-name', 'Name, if not the folder’s'), button('Add place', 'folder', add))),
-      rows.length ? rows : empty('No places yet.')];
+    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), addPlaceButton(), close),
+      rows.length ? h('div', { class: 'fd-placerows' }, rows) : empty('No places yet.')];
   }
-  // Move or copy an open card to another place, from the card itself.
-  function moveCopy(card) {
-    const places = ((state.data && state.data.projects) || []).filter((p) => p.path !== card.project);
-    if (!places.length) return null;
-    const pick = () => { const el = document.querySelector('[data-draft="move-to:' + card.id + '"]'); return el ? el.value : ''; };
-    const go = (how) => act(async () => {
-      const to = pick();
-      const r = await api('/api/cards/' + card.id + '/' + how, { project: to });
-      flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to) + '.');
+  // Move, Copy and a gcc proposal are rare, so they are quiet tools in the open card's head, not rows in its body.
+  function cardTools(card) {
+    const go = (how, to) => to && act(async () => {
+      const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project });
+      flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
     });
-    return h('div', { class: 'fd-movecopy' },
-      h('p', { class: 'fd-label' }, 'File under another place'),
-      h('div', { class: 'fd-placerow-acts' },
-        h('select', { class: 'fd-prop-input', 'data-draft': 'move-to:' + card.id, 'aria-label': 'Place for ' + refWord(card) }, places.map((p) => h('option', { value: p.path }, p.slug))),
-        button('Move', 'send', () => go('move')),
-        button('Copy', 'copy', () => go('copy'))));
+    // Plain icon buttons: the row buttons' double-press guard would swallow a quick Move then Copy.
+    const tool = (label, glyph, act, fn) => { const b = h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-quick', 'aria-label': label, 'data-tip': label, 'data-act': act, on: { click: (e) => { e.stopPropagation(); fn(b); } } }, icon(glyph)); return b; };
+    const opener = (how, word, glyph) => tool(word + ' to another place', glyph, how, (b) => placePicker(b, { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }));
+    return [opener('move', 'Move', 'folder'), opener('copy', 'Copy', 'copy'), tool('Draft a gcc proposal', 'goal', 'proposal', () => openProposal(card))];
   }
   function editor(it) {
     const card = it.card;
@@ -901,9 +998,7 @@
       h('div', { class: 'fd-kinds', role: 'radiogroup', 'aria-label': 'Kind of card' }, KINDS.map((k) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === card.verb), on: { click: () => save({ verb: k.verb, text: area.value }) } }, icon(k.icon), h('span', {}, k.word)))),
       h('div', { class: 'fd-reply-box' }, area, ...writeTools(area).reverse()),
       h('p', { class: 'fd-label' }, 'Place'),
-      h('div', { class: 'fd-chips' },
-        h('button', { type: 'button', class: 'kit-btn fd-chip', 'aria-pressed': String(!card.project), on: { click: () => save({ project: null, session: null, text: area.value }) } }, tile(null, 'is-small'), 'Unsorted'),
-        projects.map((p) => h('button', { type: 'button', class: 'kit-btn fd-chip', 'aria-pressed': String(card.project === p.path), on: { click: () => save({ project: p.path, session: null, text: area.value }) } }, tile(p.path, 'is-small'), p.slug))),
+      h('div', { class: 'fd-chips' }, placeButton(card.project || null, 'Place for ' + refWord(card), { unsorted: true, onPick: (to) => save({ project: to ? to.project : null, session: null, text: area.value }) })),
       err,
       h('div', { class: 'fd-actions' },
         button('Save', 'save', () => save({ text: area.value }), { key: '⌘S' }),
@@ -943,7 +1038,7 @@
   }
   function proposalPanel(card) {
     const p = state.proposal && state.proposal.id === card.id ? state.proposal : null;
-    if (!p) return h('div', { class: 'fd-actions' }, button('Draft a gcc proposal', 'goal', () => openProposal(card), { act: 'proposal' }));
+    if (!p) return null;
     const head = h('div', { class: 'fd-detail-head' }, h('p', { class: 'fd-label' }, 'gcc proposal from this card'), quick('Close the proposal', 'close', () => setProposal(null)));
     const err = p.error ? h('p', { class: 'fd-err', role: 'alert' }, p.error) : null;
     if (p.phase === 'pick' || p.phase === 'drafting') {
@@ -957,8 +1052,12 @@
     }
     const f = p.draft;
     const key = (name) => 'prop-' + name + ':' + card.id;
-    const choose = (name, label, options, value) => h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, label),
-      h('select', { class: 'fd-prop-input', 'data-draft': key(name) }, options.map((o) => h('option', { value: o, selected: o === value }, o))));
+    // A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
+    const choose = (name, label, options, value) => {
+      const held = h('input', { type: 'hidden', 'data-draft': key(name), value });
+      const chips = options.map((o) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-chip', 'aria-checked': String(o === value), on: { click: () => { held.value = o; for (const c of chips) c.setAttribute('aria-checked', String(c.textContent === o)); } } }, o));
+      return h('div', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, label), h('div', { class: 'fd-chips', role: 'radiogroup', 'aria-label': label }, chips), held);
+    };
     return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
       h('p', { class: 'fd-quiet' }, 'Written by ' + p.model + '. Change anything that is wrong, then file it.'),
       h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Title'), h('input', { class: 'fd-prop-input', 'data-draft': key('title'), value: f.title })),
@@ -982,12 +1081,12 @@
     const head = [h('p', { class: 'fd-detail-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
       it.stage === 'gated'
         ? h('div', { class: 'fd-where is-warn is-gate', 'data-gate': '1' },
-          h('div', { class: 'fd-gate-row' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.')),
+          h('div', { class: 'fd-gate-row' }, icon('alert'), h('span', {}, h('b', {}, card.needsOwner.by + ' needs you: '), card.needsOwner.why)),
           h('div', { class: 'fd-gate-act' }, button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))))
-        : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
-        : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
+        : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('b', {}, s.word), h('span', {}, whereabouts(card)))
+        : h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('b', {}, s.word), whereabouts(card) ? h('span', { class: 'fd-where-more' }, whereabouts(card)) : null)];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-    if (unsent) return [...head, editor(it), moveCopy(card), proposalPanel(card)];
+    if (unsent) return [...head, editor(it), proposalPanel(card)];
     const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
     // Until the full thread arrives, show what the list already knows: the card and its latest answer.
     const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -1009,8 +1108,7 @@
     return [...head, h('div', { class: 'fd-thread' }, lines),
       related.length ? h('div', { class: 'fd-related' }, h('p', { class: 'fd-label' }, 'Linked cards'), related.map(({ c, word }) => h('button', { type: 'button', class: 'kit-btn fd-relcard', on: { click: () => openRef(c.ref) } }, h('span', { class: 'fd-ref is-flat' }, 'FD-' + c.ref), h('span', { class: 'fd-relcard-word' }, word), h('span', { class: 'fd-relcard-text' }, plain(c.text))))) : null,
       !open ? h('div', { class: 'fd-actions' }, button('New card about this', 'pencil', about)) : null,
-      it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
-      moveCopy(card),
+      it.stage === 'unsorted' ? h('div', { class: 'fd-actions' }, (() => { const b = button('Send to', 'send', () => placePicker(b, { title: 'Send ' + refWord(card) + ' to', current: null, onPick: (to) => to && assign(it, to.project) }), { cls: 'fd-send', act: 'send-to' }); return b; })()) : null,
       proposalPanel(card),
       // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
       open ? h('div', { class: 'fd-detail-foot' },
@@ -1019,11 +1117,21 @@
           it.stage === 'answered' ? button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' }) : null,
           it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null)) : null];
   }
+  // The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
+  function detailHead(it) {
+    const close = quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc');
+    if (it.type !== 'card') return h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it)), close);
+    const first = plain(it.card.text).split('\n')[0];
+    return h('div', { class: 'fd-detail-head' },
+      h('div', { class: 'fd-detail-id' }, refChip(it.card, true), h('h2', { class: 'fd-detail-title', title: first }, first)),
+      h('div', { class: 'fd-detail-tools' }, cardTools(it.card), close));
+  }
   function drawDetail(force) {
     const pane = $('fd-detail');
     const it = state.sel ? findItem(state.sel) : null;
     const show = state.showKeys || state.showPlaces || !!it;
     pane.hidden = !show;
+    $('fd-scrim').hidden = !show;
     $('fd-shell').classList.toggle('has-detail', show);
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
     // A half-written reply belongs to its card: moving to another card puts it away, and coming back brings it out.
@@ -1032,8 +1140,10 @@
     const shows = state.showKeys ? 'keys' : state.showPlaces ? 'places' : String(state.sel);
     const moved = pane.dataset.shows !== shows;
     if (moved) putAway();
+    // Moving from one open card to the next slides the new one in; the first open uses the pane's own entrance.
+    if (moved && pane.dataset.shows) moveIn(pane, 14);
     const sig = state.showKeys ? 'keys' : state.showPlaces ? JSON.stringify(['places', state.data && state.data.projects]) : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
-    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : state.showPlaces ? placesSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : state.showPlaces ? placesSheet() : [detailHead(it), ...detailBody(it).flat(3).filter(Boolean)], force);
     if (moved) {
       const area = pane.querySelector('[data-draft="detail"]');
       if (area && replies.get(shows)) { area.value = replies.get(shows); area.dispatchEvent(new Event('input')); }
@@ -1074,14 +1184,18 @@
   }
   // Long text in a dense row is faded at the bottom instead of being cut with dots.
   function markClipped(root) {
-    root.querySelectorAll('.fd-clip').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
+    root.querySelectorAll('.fd-clip, .fd-detail-title').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
   }
   function focusDraft(key) { const a = document.querySelector('[data-draft="' + key + '"]'); if (a) a.focus(); }
 
   function drawViews() {
     $('fd-views').replaceChildren(...VIEWS.map((v) => h('button', { type: 'button', role: 'tab', class: 'kit-btn fd-viewtab', 'aria-selected': String(state.view === v.id), 'data-tip': v.word + ' (' + v.key + ')', 'data-view': v.id, on: { click: () => setView(v.id) } }, icon(v.icon), h('span', {}, v.word))));
   }
-  function setView(id) { state.view = id; store('fd-view', id); drawViews(); drawAll(true); loadJournals(true); }
+  function setView(id) {
+    const dir = Math.sign(VIEWS.findIndex((v) => v.id === id) - VIEWS.findIndex((v) => v.id === state.view));
+    state.view = id; store('fd-view', id); drawViews(); drawAll(true); loadJournals(true);
+    if (dir) moveIn($('fd-view'), dir * 16);
+  }
 
   // A healthy connection is a quiet green dot named on hover; trouble is said in words.
   function health(tone, words) {
@@ -1089,7 +1203,8 @@
     el.className = 'fd-health is-' + tone;
     el.dataset.tip = words;
     el.setAttribute('aria-label', words);
-    $('fd-health-text').textContent = tone === 'ok' ? '' : words;
+    // A broken broker is already the banner at the top, so the bar shows only its red dot.
+    $('fd-health-text').textContent = tone === 'ok' || tone === 'bad' ? '' : words;
   }
   function drawAll(force) {
     const items = buildItems();
@@ -1105,7 +1220,7 @@
       const hidden = items.filter(needsYou).length - shown.filter(needsYou).length;
       const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
       const note = state.filter || state.query.trim() ? h('p', { class: 'fd-filter' },
-        h('span', {}, (where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '') + (state.filter && state.filter !== 'unsorted' ? ' New cards go there too.' : '')),
+        h('span', {}, (where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')),
         button('Show everything', 'all', () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); })) : null;
       return [note, state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown)];
     }, force);
@@ -1116,7 +1231,7 @@
       // A broker that is down is one loud fact at the top, said once.
       if (!state.failed) {
         $('fd-notice').hidden = !down;
-        if (down) $('fd-notice-text').textContent = 'The message broker cannot be reached. Your cards are kept and go out when it is back.';
+        if (down) $('fd-notice-text').textContent = 'Message broker unreachable. Cards are held until it is back.';
       }
       health(down ? 'bad' : 'ok', down ? 'Message broker unreachable' : 'Connected');
     }
@@ -1177,7 +1292,7 @@
         return;
       }
       if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
-      if (!$('fd-place-panel').hidden) { togglePlace(false); return; }
+      if (picker.opts) { closePicker(); return; }
       if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(true); return; }
       if (state.sel) { state.sel = null; drawAll(true); }
       return;
@@ -1215,7 +1330,7 @@
   const SIZE_WORD = { sm: 'small', md: 'medium', lg: 'large' };
   function syncSize() {
     const now = document.documentElement.dataset.size || 'sm';
-    const tip = 'Text size: ' + SIZE_WORD[now];
+    const tip = 'Display: ' + SIZE_WORD[now].toLowerCase() + ' text';
     $('fd-size').dataset.tip = tip;
     $('fd-size').setAttribute('aria-label', tip + '. Press to choose.');
     for (const b of $('fd-size-menu').querySelectorAll('[data-size]')) b.setAttribute('aria-checked', String(b.dataset.size === now));
@@ -1266,7 +1381,173 @@
     $('fd-find').focus();
   });
   $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(true); });
-  $('fd-place').addEventListener('click', () => togglePlace());
+  // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
+  const motionOn = () => document.documentElement.dataset.motion !== 'off' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function moveIn(el, dx) {
+    if (!motionOn() || !el || !el.animate) return;
+    el.animate([{ opacity: 0, transform: 'translateX(' + dx + 'px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+  }
+
+  // Hovering a card on the board, or a clipped row anywhere, shows the whole card with its facts on top.
+  const hover = { el: null, timer: 0, key: null };
+  function hoverCard(it) {
+    const s = STAGES[it.stage];
+    const chips = h('p', { class: 'fd-hover-chips' },
+      stagePip(it),
+      h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
+      it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-where-chip' }, tile(null, 'is-small'), 'Unsorted'),
+      it.type === 'ask' ? h('span', { class: 'fd-with' }, face(it.ask.from), it.ask.from) : it.withWho ? h('span', { class: 'fd-with' }, face(it.withWho), it.withWho) : null,
+      it.type === 'card' ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : null,
+      h('span', { class: 'fd-time' }, ago(it.ts)));
+    const extra = it.type === 'card' && it.stage === 'gated' ? h('p', { class: 'fd-snippet', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why)
+      : it.reply ? h('div', { class: 'fd-snippet is-answer' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered'), h('div', { class: 'fd-hover-body' }, md(it.reply.body)))
+      : it.type === 'card' && whereabouts(it.card) ? h('p', { class: 'fd-hover-where' + (s.tone ? ' is-' + s.tone : '') }, whereabouts(it.card)) : null;
+    return [chips, h('div', { class: 'fd-hover-body fd-said' }, md(it.text)), extra];
+  }
+  function showHover(row) {
+    const it = findItem(row.dataset.sel);
+    if (!it) return;
+    if (!hover.el) { hover.el = h('div', { class: 'fd-hover', role: 'tooltip' }); document.body.append(hover.el); }
+    hover.key = row.dataset.sel;
+    hover.el.replaceChildren(...hoverCard(it).filter(Boolean));
+    hover.el.hidden = false;
+    const r = row.getBoundingClientRect();
+    const w = Math.min(380, innerWidth - 16);
+    hover.el.style.width = w + 'px';
+    const right = r.right + 10 + w <= innerWidth;
+    hover.el.style.left = (right ? r.right + 10 : Math.max(8, r.left - 10 - w)) + 'px';
+    const hgt = hover.el.offsetHeight;
+    hover.el.style.top = Math.max(8, Math.min(r.top, innerHeight - hgt - 8)) + 'px';
+    moveIn(hover.el, right ? -6 : 6);
+  }
+  function hideHover() { clearTimeout(hover.timer); hover.key = null; if (hover.el) hover.el.hidden = true; }
+  $('fd-view').addEventListener('pointerover', (e) => {
+    if (!matchMedia('(hover: hover)').matches || !(e.target instanceof Element)) return;
+    const row = e.target.closest('.fd-lane .fd-row, .fd-row:has(.fd-clip.is-long), .fd-tr');
+    if (!row) return;
+    if (hover.key === row.dataset.sel) return;
+    clearTimeout(hover.timer);
+    hover.timer = setTimeout(() => showHover(row), hover.el && !hover.el.hidden ? 60 : 380);
+  });
+  $('fd-view').addEventListener('pointerout', (e) => {
+    const to = e.relatedTarget;
+    const row = e.target instanceof Element ? e.target.closest('[data-sel]') : null;
+    if (row && to instanceof Node && row.contains(to)) return;
+    hideHover();
+  });
+  $('fd-view').addEventListener('scroll', hideHover, true);
+  addEventListener('keydown', hideHover);
+
+  // The rail and the card pane can be dragged wider or narrower, or moved with the arrow keys; a double click puts one back.
+  (() => {
+    const root = document.documentElement;
+    const PANES = {
+      rail: { prop: '--fd-rail-w', min: 180, max: 420, el: () => $('fd-rail'), side: 'left', label: 'Places width' },
+      detail: { prop: '--fd-detail-w', min: 320, max: 760, el: () => $('fd-detail'), side: 'right', label: 'Card width' },
+    };
+    const saved = (() => { try { return JSON.parse(localStorage.getItem('fd-widths') || '{}'); } catch (e) { return {}; } })();
+    const keep = () => { try { localStorage.setItem('fd-widths', JSON.stringify(saved)); } catch (e) { /* private mode */ } };
+    const set = (id, px) => {
+      const p = PANES[id];
+      if (px === null) { delete saved[id]; root.style.removeProperty(p.prop); }
+      else { saved[id] = Math.round(Math.max(p.min, Math.min(p.max, px))); root.style.setProperty(p.prop, saved[id] + 'px'); }
+      keep();
+      sync();
+    };
+    for (const id of Object.keys(saved)) if (PANES[id]) root.style.setProperty(PANES[id].prop, saved[id] + 'px');
+    const handles = {};
+    function sync() {
+      for (const [id, p] of Object.entries(PANES)) {
+        const el = p.el();
+        const hd = handles[id];
+        const r = el && !el.hidden ? el.getBoundingClientRect() : null;
+        const show = r && r.width > 0 && getComputedStyle(el).position !== 'fixed' && matchMedia('(min-width: 821px)').matches;
+        hd.hidden = !show;
+        if (!show) continue;
+        hd.style.left = (p.side === 'left' ? r.right : r.left) - 4 + 'px';
+        hd.setAttribute('aria-valuenow', String(Math.round(r.width)));
+      }
+    }
+    for (const [id, p] of Object.entries(PANES)) {
+      const hd = h('div', { class: 'fd-resize', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': p.label, 'aria-valuemin': String(p.min), 'aria-valuemax': String(p.max), 'data-tip': 'Drag to resize, double-click to reset', 'data-resize': id });
+      handles[id] = hd;
+      document.body.append(hd);
+      let start = null;
+      hd.addEventListener('pointerdown', (e) => { e.preventDefault(); start = { x: e.clientX, w: p.el().getBoundingClientRect().width }; hd.setPointerCapture(e.pointerId); hd.classList.add('is-dragging'); document.body.classList.add('is-resizing'); });
+      hd.addEventListener('pointermove', (e) => { if (start) set(id, start.w + (p.side === 'left' ? 1 : -1) * (e.clientX - start.x)); });
+      const end = () => { start = null; hd.classList.remove('is-dragging'); document.body.classList.remove('is-resizing'); };
+      hd.addEventListener('pointerup', end);
+      hd.addEventListener('pointercancel', end);
+      hd.addEventListener('dblclick', () => set(id, null));
+      hd.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const grow = (e.key === 'ArrowRight') === (p.side === 'left');
+        set(id, p.el().getBoundingClientRect().width + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
+      });
+    }
+    addEventListener('resize', sync);
+    new ResizeObserver(sync).observe($('fd-shell'));
+    new MutationObserver(sync).observe($('fd-detail'), { attributes: true, attributeFilter: ['hidden'] });
+    sync();
+  })();
+
+  // A wheel over any strip of tabs moves along it: the views, the places, and the board's lanes.
+  (() => {
+    let last = 0;
+    const step = (e, fn) => {
+      const d = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(d) < 4) return;
+      e.preventDefault();
+      if (Date.now() - last < 220) return;
+      last = Date.now();
+      fn(d > 0 ? 1 : -1);
+    };
+    $('fd-views').addEventListener('wheel', (e) => step(e, (dir) => {
+      const i = VIEWS.findIndex((v) => v.id === state.view);
+      setView(VIEWS[(i + dir + VIEWS.length) % VIEWS.length].id);
+    }), { passive: false });
+    $('fd-rail').addEventListener('wheel', (e) => {
+      const rail = $('fd-rail');
+      // A rail long enough to scroll keeps its scroll; the wheel steps places only on a rail that fits.
+      if (rail.scrollHeight > rail.clientHeight + 2 && rail.scrollWidth <= rail.clientWidth + 2) return;
+      if (rail.scrollWidth > rail.clientWidth + 2) { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); rail.scrollLeft += e.deltaY; } return; }
+      step(e, stepPlace);
+    }, { passive: false });
+    $('fd-view').addEventListener('wheel', (e) => {
+      if (!(e.target instanceof Element) || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const board = e.target.closest('.fd-board');
+      const strip = e.target.closest('.fd-lanejumps') || (board && e.target.closest('.fd-lane > h2'));
+      const target = strip ? document.querySelector('.fd-board') : null;
+      if (!target || target.scrollWidth <= target.clientWidth) return;
+      e.preventDefault();
+      target.scrollLeft += e.deltaY;
+    }, { passive: false });
+  })();
+
+  const closePane = () => { state.sel = null; state.showKeys = false; state.showPlaces = false; drawAll(true); };
+  $('fd-scrim').addEventListener('click', closePane);
+  // On a phone the card sheet follows a pull on its head, and closes when pulled far enough.
+  (() => {
+    const pane = $('fd-detail');
+    let from = null;
+    pane.addEventListener('pointerdown', (e) => {
+      if (!matchMedia('(max-width: 820px)').matches || !(e.target instanceof Element) || !e.target.closest('.fd-detail-head') || e.target.closest('button, input, textarea')) return;
+      from = e.clientY;
+      pane.setPointerCapture(e.pointerId);
+    });
+    pane.addEventListener('pointermove', (e) => { if (from !== null) pane.style.transform = 'translateY(' + Math.max(0, e.clientY - from) + 'px)'; });
+    const end = (e) => {
+      if (from === null) return;
+      const pulled = e.clientY - from;
+      from = null;
+      pane.style.transform = '';
+      if (pulled > 80) closePane();
+    };
+    pane.addEventListener('pointerup', end);
+    pane.addEventListener('pointercancel', end);
+  })();
+  $('fd-place').addEventListener('click', () => placePicker($('fd-place'), { title: 'Place for this card', unsorted: true, current: state.place ? state.place.project : null, onPick: (pl) => { setPlace(pl); $('fd-text').focus(); } }));
   $('fd-send').addEventListener('click', () => submit(false));
   $('fd-draft').addEventListener('click', () => submit(true));
   $('fd-text').addEventListener('input', readMarks);
