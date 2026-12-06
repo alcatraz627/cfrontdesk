@@ -233,7 +233,9 @@ def _section(text):
 def wrap(text, width, indent=""):
     out = []
     for para in text.splitlines() or [""]:
-        out += textwrap.wrap(para, width, initial_indent=indent, subsequent_indent=indent, replace_whitespace=False) or [indent.rstrip()]
+        # An escape sequence in a card must show as nothing, not move the cursor or recolour the screen.
+        para = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", para)
+        out +=textwrap.wrap(para, width, initial_indent=indent, subsequent_indent=indent, replace_whitespace=False) or [indent.rstrip()]
     return out
 
 
@@ -351,36 +353,75 @@ def cmd_projects(args):
         print("%-24s %2d open  %s  %s" % (p["slug"], p["open"], paint(DIM, p["path"]), paint(DIM, "(%s)" % live)))
 
 
+class Words:
+    """What the owner wrote. When it came from the editor it sits in a file that stays until the words are saved."""
+
+    def __init__(self, text, path=None):
+        self.text, self.path = text, path
+
+    def discard(self):
+        """The words are safely stored (or not wanted), so the editor's file can go."""
+        if not self.path:
+            return
+        try:
+            os.unlink(self.path)
+            os.rmdir(os.path.dirname(self.path))
+        except OSError:
+            pass
+        self.path = None
+
+    def keep(self, err):
+        """The save failed: say so, and where the words are, so typing them again is not needed."""
+        if not self.path:
+            return err
+        return DeskError("%s Your words are kept in %s" % (str(err).rstrip(), self.path))
+
+
+def saving(words, action):
+    """Run the step that stores `words`. The editor's file goes only once that step worked."""
+    try:
+        result = action()
+    except DeskError as e:
+        raise words.keep(e)
+    words.discard()
+    return result
+
+
 def editor_text(seed, name):
-    """Open $VISUAL or $EDITOR on some text and return what was saved. Empty or unchanged means the owner backed out."""
+    """Open $VISUAL or $EDITOR on some text. Empty or unchanged means the owner backed out, and nothing is kept."""
     editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
     folder = tempfile.mkdtemp(prefix="desk-")
     path = os.path.join(folder, name + ".md")
-    try:
-        with open(path, "w") as f:
-            f.write(seed)
-        if subprocess.call(editor + [path]) != 0:
-            raise DeskError("the editor stopped with an error, so nothing was changed")
-        with open(path) as f:
-            return f.read().strip()
-    finally:
-        try:
-            os.unlink(path)
-            os.rmdir(folder)
-        except OSError:
-            pass
+    with open(path, "w") as f:
+        f.write(seed)
+    words = Words("", path)
+    if subprocess.call(editor + [path]) != 0:
+        words.discard()
+        raise DeskError("the editor stopped with an error, so nothing was changed")
+    with open(path) as f:
+        words.text = f.read().strip()
+    if not words.text or words.text == seed.strip():
+        words.discard()
+    return words
 
 
 def text_from(args, seed, name):
     """The words for a card: those typed after the command, stdin when it is piped or `-`, else the editor."""
     typed = " ".join(args.text).strip()
     if typed == "-" or (not typed and not sys.stdin.isatty()):
-        return sys.stdin.read().strip()
+        return Words(sys.stdin.read().strip())
     if typed:
-        return typed
+        return Words(typed)
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise DeskError("no words given. Type them after the command, or pipe them in.")
     return editor_text(seed, name)
+
+
+def unchanged(card, what, outcome):
+    """Stop if someone else changed the card since `card` was read, so a yes or an edit never lands on words the owner did not see."""
+    now = fetch_card("FD-%d" % card["ref"])["card"]
+    if (now["text"], now["updated"], now["state"]) != (card["text"], card["updated"], card["state"]):
+        raise DeskError("FD-%d was changed by someone else while you were %s, so nothing was %s. Look at it again: desk show FD-%d" % (card["ref"], what, outcome, card["ref"]))
 
 
 def verb_of(word):
@@ -390,15 +431,19 @@ def verb_of(word):
 
 
 def cmd_add(args):
-    text = text_from(args, "", "new-card")
-    if not text:
+    words = text_from(args, "", "new-card")
+    if not words.text:
         raise DeskError("nothing written, so no card was made")
-    body = {"verb": verb_of(args.verb), "text": text, "by": BY, "draft": bool(args.draft)}
-    if args.project:
-        body["project"] = place_of(args.project)
-    if args.session:
-        body["session"] = args.session
-    made = post("/api/cards", body)
+
+    def save():
+        body = {"verb": verb_of(args.verb), "text": words.text, "by": BY, "draft": bool(args.draft)}
+        if args.project:
+            body["project"] = place_of(args.project)
+        if args.session:
+            body["session"] = args.session
+        return post("/api/cards", body)
+
+    made = saving(words, save)
     if made is None:
         return
     card = made["card"]
@@ -415,41 +460,75 @@ def cmd_edit(args):
     if args.project:
         body["project"] = place_of(args.project)
     typed = " ".join(args.text).strip()
-    if typed or len(body) > 1:
-        text = typed
+    if typed == "-":
+        words = Words(sys.stdin.read().strip())
+        if not words.text:
+            raise DeskError("nothing written, so FD-%d was left as it was" % card["ref"])
+    elif typed or len(body) > 1:
+        words = Words(typed)
     else:
-        text = text_from(args, card["text"], "FD-%d" % card["ref"])
-    if text and text != card["text"]:
-        body["text"] = text
+        words = text_from(args, card["text"], "FD-%d" % card["ref"])
+    if words.text and words.text != card["text"]:
+        body["text"] = words.text
     if len(body) == 1:
+        words.discard()
         print("FD-%d left as it was." % card["ref"])
         return
-    done = post(id_path(card, "/edit"), body)
+
+    def save():
+        unchanged(card, "editing it", "saved")
+        return post(id_path(card, "/edit"), body)
+
+    done = saving(words, save)
     if done:
         print(row_text(done["card"]))
 
 
-def confirm(question, yes):
-    """Ask on the terminal. With no terminal to ask on, only -y goes ahead."""
+def tty_ask(prompt):
+    """Put a prompt in front of the owner and return the line they answer with, or None when there is nobody to ask.
+
+    The terminal is DESK_TTY, or /dev/tty. Only a terminal or a FIFO counts: a plain file of answers
+    could approve every close and send it is asked about. A FIFO has no screen, so the prompt goes to stderr.
+    """
+    try:
+        mode = os.stat(TTY).st_mode
+    except OSError:
+        return None
+    if not (stat.S_ISCHR(mode) or stat.S_ISFIFO(mode)):
+        return None
+    try:
+        out = open(TTY, "a") if stat.S_ISCHR(mode) else sys.stderr
+        try:
+            out.write(prompt)
+            out.flush()
+        finally:
+            if out is not sys.stderr:
+                out.close()
+        with open(TTY, "r") as inp:
+            return inp.readline()
+    except OSError:
+        return None
+
+
+def confirm(question, yes, shown=()):
+    """Ask on the terminal, with `shown` (the words in question) above it. With no terminal to ask on, only -y goes ahead."""
     if yes or STATE["dry"]:
         return True
-    try:
-        out, inp = open(TTY, "a"), open(TTY, "r")
-    except OSError:
+    above = "".join("  %s\n" % line for line in shown)
+    answer = tty_ask("\n%s%s [y/N] " % (above, question))
+    if answer is None:
         raise DeskError("this needs a yes: ask at a terminal, or pass -y")
-    with out, inp:
-        out.write("%s [y/N] " % question)
-        out.flush()
-        return inp.readline().strip().lower() in ("y", "yes")
+    return answer.strip().lower() in ("y", "yes")
 
 
 def cmd_send(args):
     card = fetch_card(args.card)["card"]
     if card["state"] != "draft":
         raise DeskError("FD-%d is already %s; only a draft can be sent." % (card["ref"], WORDS[stage(card)].lower()))
-    if not confirm("Send FD-%d (%s)?" % (card["ref"], clip(one_line(card["text"]), 50)), args.yes):
+    if not confirm("Send FD-%d as it reads above?" % card["ref"], args.yes, wrap(card["text"], 76)):
         print("Not sent.")
         return
+    unchanged(card, "deciding", "sent")
     done = post(id_path(card, "/send"), {})
     if done:
         print("%s\n%s" % (row_text(done["card"]), paint(DIM, whereabouts(done["card"]))))
@@ -463,6 +542,7 @@ def cmd_close(args):
     if not confirm("Mark FD-%d done (%s)?" % (card["ref"], clip(one_line(card["text"]), 50)), args.yes):
         print("Left open.")
         return
+    unchanged(card, "deciding", "closed")
     done = post(id_path(card, "/close"), {})
     if done:
         print(row_text(done["card"]))
@@ -477,10 +557,10 @@ def need_agent(card):
 def cmd_reply(args):
     card = fetch_card(args.card)["card"]
     need_agent(card)
-    text = text_from(args, "", "reply-FD-%d" % card["ref"])
-    if not text:
+    words = text_from(args, "", "reply-FD-%d" % card["ref"])
+    if not words.text:
         raise DeskError("nothing written, so nothing was sent")
-    done = post(id_path(card, "/followup"), {"text": text, "by": BY})
+    done = saving(words, lambda: post(id_path(card, "/followup"), {"text": words.text, "by": BY}))
     if done:
         print("%s\n%s" % (row_text(done["card"]), paint(DIM, whereabouts(done["card"]))))
 
@@ -635,21 +715,17 @@ def on_card(act):
 
 def pause(words):
     """Say something and wait for a key, because the screen redraws the moment this returns."""
-    try:
-        out, inp = open(TTY, "a"), open(TTY, "r")
-    except OSError:
+    if tty_ask("\n%s\n%s" % (words, paint(DIM, "press enter to go back"))) is None:
         print(words, file=sys.stderr)
-        return
-    with out, inp:
-        out.write("\n%s\n%s" % (words, paint(DIM, "press enter to go back")))
-        out.flush()
-        inp.readline()
+
+
+# The most lines of a draft the send box shows. A longer one is read in full before it is sent.
+BOX_LINES = 12
 
 
 def ui_flow(step, key):
     """A question in a box over the screen. Answers with what the screen does next: refresh or redraw."""
-    sys.path.insert(0, TUI)
-    from tuikit import choice, dialog, notice
+    kit = load_tuikit()
     if key.startswith(HEADING):
         return "redraw"
     try:
@@ -658,16 +734,21 @@ def ui_flow(step, key):
         snippet = textwrap.wrap(one_line(card["text"]), 50)[:3]
         if step == "close":
             if card["state"] in ("closed", "expired"):
-                notice("Already done", ["%s is finished." % label])
-            elif dialog("Mark %s done?" % label, snippet, choice(("y", "mark done", AMBER), ("n", "leave it", CYAN))) in ("y", "Y"):
+                kit.notice("Already done", ["%s is finished." % label])
+            elif kit.dialog("Mark %s done?" % label, snippet, kit.choice(("y", "mark done", AMBER), ("n", "leave it", CYAN))) in ("y", "Y"):
+                unchanged(card, "deciding", "closed")
                 call("POST", id_path(card, "/close"), {})
         elif step == "send":
+            lines = wrap(card["text"], 56)
             if card["state"] != "draft":
-                notice("Not a draft", ["%s is %s." % (label, WORDS[stage(card)].lower()), "Only an unsent draft can be sent."])
-            elif dialog("Send %s?" % label, snippet, choice(("y", "send", GREEN), ("n", "keep it", CYAN))) in ("y", "Y"):
+                kit.notice("Not a draft", ["%s is %s." % (label, WORDS[stage(card)].lower()), "Only an unsent draft can be sent."])
+            elif len(lines) > BOX_LINES:
+                kit.notice("Too long to show here", ["%s runs to %d lines." % (label, len(lines)), "Read it with enter, or run: desk send %s" % label])
+            elif kit.dialog("Send %s?" % label, lines, kit.choice(("y", "send", GREEN), ("n", "keep it", CYAN))) in ("y", "Y"):
+                unchanged(card, "deciding", "sent")
                 call("POST", id_path(card, "/send"), {})
     except DeskError as e:
-        notice("That did not work", textwrap.wrap(str(e), 56))
+        kit.notice("That did not work", textwrap.wrap(str(e), 56))
     return "refresh"
 
 
@@ -677,23 +758,31 @@ def ui_edit(key):
         if card["state"] != "draft":
             pause("FD-%d is %s, not an unsent draft. Use ctrl-r to add words to it." % (card["ref"], WORDS[stage(card)].lower()))
             return
-        text = editor_text(card["text"], "FD-%d" % card["ref"])
-        if text and text != card["text"]:
-            call("POST", id_path(card, "/edit"), {"text": text, "by": BY})
+        words = editor_text(card["text"], "FD-%d" % card["ref"])
+        if words.text and words.text != card["text"]:
+            def save():
+                unchanged(card, "editing it", "saved")
+                call("POST", id_path(card, "/edit"), {"text": words.text, "by": BY})
+
+            saving(words, save)
     except DeskError as e:
         pause(str(e))
 
 
 def ui_new():
     try:
-        text = editor_text("", "new-card")
-        if not text:
+        words = editor_text("", "new-card")
+        if not words.text:
             return
-        body = {"verb": "note", "text": text, "by": BY, "draft": True}
-        project = scope().project
-        if project:
-            body["project"] = place_of(project)
-        call("POST", "/api/cards", body)
+
+        def save():
+            body = {"verb": "note", "text": words.text, "by": BY, "draft": True}
+            project = scope().project
+            if project:
+                body["project"] = place_of(project)
+            call("POST", "/api/cards", body)
+
+        saving(words, save)
     except DeskError as e:
         pause(str(e))
 
@@ -702,21 +791,22 @@ def ui_reply(key):
     try:
         card = fetch_card(key)["card"]
         need_agent(card)
-        text = editor_text("", "reply-FD-%d" % card["ref"])
-        if text:
-            call("POST", id_path(card, "/followup"), {"text": text, "by": BY})
+        words = editor_text("", "reply-FD-%d" % card["ref"])
+        if words.text:
+            saving(words, lambda: call("POST", id_path(card, "/followup"), {"text": words.text, "by": BY}))
     except DeskError as e:
         pause(str(e))
 
 
 # dispatch
 
-def parser():
-    p = argparse.ArgumentParser(prog="desk", add_help=False)
-    sub = p.add_subparsers(dest="cmd")
+def parsers():
+    """One argument parser per command. Each reads options before or after its words (`edit FD-12 --verb task better`)."""
+    p = {}
 
     def verb(name, fn, *flags, text=False, card=False):
-        s = sub.add_parser(name, add_help=False)
+        s = argparse.ArgumentParser(prog="desk " + name, add_help=False)
+        p[name] = s
         if card:
             s.add_argument("card")
         if text:
@@ -733,8 +823,7 @@ def parser():
 
     verb("list", cmd_list, "--project", "--state", "--all", "--json")
     verb("show", cmd_show, "--json", card=True)
-    s = verb("add", cmd_add, "--project", "--session", "--verb", "--draft", "--json", "--dry-run", text=True)
-    s.set_defaults(verb="note")
+    verb("add", cmd_add, "--project", "--session", "--verb", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="note")
     verb("edit", cmd_edit, "--verb", "--project", "--dry-run", text=True, card=True)
     verb("send", cmd_send, "-y", "--dry-run", card=True)
     verb("close", cmd_close, "-y", "--dry-run", card=True)
@@ -773,10 +862,11 @@ def main(argv):
         if word == "examples":
             cmd_examples(None)
             return 0
-        args = parser().parse_args(argv)
-        if not getattr(args, "fn", None):
+        cmd = parsers().get(word)
+        if cmd is None:
             print("no command %s. Try: desk help" % word, file=sys.stderr)
             return 2
+        args = cmd.parse_intermixed_args(rest)
         if args.want_help:
             cmd_help(argparse.Namespace(verb=args.verb_name))
             return 0
