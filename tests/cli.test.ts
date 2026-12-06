@@ -7,17 +7,21 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRig, type Rig } from "./rig.ts";
 
 const DESK = join(import.meta.dir, "..", "bin", "desk");
 let rig: Rig;
+const feeders: Array<{ kill(): void }> = [];
 beforeEach(() => {
   rig = makeRig();
 });
-afterEach(() => rig.stop());
+afterEach(() => {
+  rig.stop();
+  for (const f of feeders.splice(0)) f.kill();
+});
 
 interface Ran {
   code: number;
@@ -26,9 +30,9 @@ interface Ran {
 }
 
 /** Run desk against the rig with no terminal to ask on, unless the test hands it an answers file. */
-async function desk(args: string[], opts: { stdin?: string; tty?: string; url?: string; bin?: string } = {}): Promise<Ran> {
+async function desk(args: string[], opts: { stdin?: string; tty?: string; url?: string; bin?: string; env?: Record<string, string> } = {}): Promise<Ran> {
   const proc = Bun.spawn([opts.bin ?? DESK, ...args], {
-    env: { ...process.env, FRONTDESK_URL: opts.url ?? rig.app.url, DESK_TTY: opts.tty ?? "/nonexistent", NO_COLOR: "1" },
+    env: { ...process.env, FRONTDESK_URL: opts.url ?? rig.app.url, DESK_TTY: opts.tty ?? "/nonexistent", NO_COLOR: "1", ...opts.env },
     stdin: opts.stdin === undefined ? "ignore" : new TextEncoder().encode(opts.stdin),
     stdout: "pipe",
     stderr: "pipe",
@@ -38,10 +42,20 @@ async function desk(args: string[], opts: { stdin?: string; tty?: string; url?: 
 }
 
 const cards = async (): Promise<any[]> => JSON.parse((await desk(["list", "--all", "--json"])).out);
-const answers = (words: string): string => {
-  const file = join(mkdtempSync(join(tmpdir(), "desk-tty-")), "answers");
-  writeFileSync(file, words);
-  return file;
+/** A shell command that rewrites a card the way another client would, through the desk's own API. */
+const rewrite = (id: string, text: string): string =>
+  `curl -s -X POST -H 'x-frontdesk: 1' -H 'content-type: application/json' -d '${JSON.stringify({ text, by: "someone" })}' '${rig.app.url}/api/cards/${id}/edit' >/dev/null`;
+
+/**
+ * A terminal to answer questions on: a FIFO that gets `word` once desk is reading it. `during` runs after
+ * desk has asked and before the answer arrives, which is how another client changes a card while the owner
+ * is still deciding.
+ */
+const answers = (word: string, during = "true"): string => {
+  const fifo = join(mkdtempSync(join(tmpdir(), "desk-tty-")), "answers");
+  Bun.spawnSync(["mkfifo", fifo]);
+  feeders.push(Bun.spawn(["sh", "-c", `exec 3>'${fifo}'; ${during}; printf '%s\n' '${word}' >&3`]));
+  return fifo;
 };
 
 describe("writing and reading cards", () => {
@@ -105,16 +119,67 @@ describe("changing cards", () => {
     expect((await cards())[0].text).toBe("better words");
   });
 
+  test("a lone dash reads the new words from stdin, and options may come before or after the words", async () => {
+    await desk(["add", "--draft", "first words"]);
+    const ref = `FD-${(await cards())[0].ref}`;
+    expect((await desk(["edit", ref, "-"], { stdin: "words from a pipe\n" })).code).toBe(0);
+    expect((await cards())[0].text).toBe("words from a pipe");
+    const empty = await desk(["edit", ref, "-"], { stdin: "\n" });
+    expect([empty.code, empty.err, (await cards())[0].text]).toEqual([1, expect.stringContaining("nothing written"), "words from a pipe"]);
+    expect((await desk(["edit", ref, "--verb", "task", "better", "words"])).code).toBe(0);
+    expect((await desk(["edit", ref, "last", "words", "--verb", "ask"])).code).toBe(0);
+    expect((await cards())[0]).toMatchObject({ verb: "ask", text: "last words" });
+  });
+
+  test("words written in the editor are kept, and named, when the save is refused", async () => {
+    await desk(["add", "--draft", "the draft"]);
+    const card = (await cards())[0];
+    const editor = join(mkdtempSync(join(tmpdir(), "desk-editor-")), "editor.sh");
+    // Someone else rewrites the draft while the editor is open, then the owner's words are saved.
+    writeFileSync(editor, `#!/bin/sh\n${rewrite(card.id, "words from someone else")}\nprintf 'the owner words' > "$1"\n`, { mode: 0o755 });
+    const r = await desk(["--__edit", `FD-${card.ref}`], { env: { EDITOR: editor } });
+    expect(r.err).toContain("changed by someone else");
+    const kept = r.err.match(/kept in (\S+)/)?.[1] ?? "";
+    expect([existsSync(kept), existsSync(kept) && readFileSync(kept, "utf8")]).toEqual([true, "the owner words"]);
+    expect((await cards())[0].text).toBe("words from someone else");
+  });
+
   test("closing and sending need a yes, and a short number reaches the long id", async () => {
     await desk(["add", "--draft", "to close"]);
     const ref = `FD-${(await cards())[0].ref}`;
     const nobody = await desk(["close", ref]);
     expect([nobody.code, nobody.err]).toEqual([1, expect.stringContaining("needs a yes")]);
     expect((await cards())[0].state).toBe("draft");
-    expect((await desk(["close", ref], { tty: answers("n\n") })).out).toContain("Left open");
+    expect((await desk(["close", ref], { tty: answers("n") })).out).toContain("Left open");
     expect((await cards())[0].state).toBe("draft");
-    expect((await desk(["close", ref], { tty: answers("y\n") })).code).toBe(0);
+    expect((await desk(["close", ref], { tty: answers("y") })).code).toBe(0);
     expect((await cards())[0].state).toBe("closed");
+  });
+
+  test("a send shows the words it will send, needs a yes, and goes only if they are unchanged", async () => {
+    await desk(["add", "--draft", "the words you will read"]);
+    const mine = (await cards())[0];
+    const ref = `FD-${mine.ref}`;
+    const nobody = await desk(["send", ref]);
+    expect([nobody.code, nobody.err]).toEqual([1, expect.stringContaining("needs a yes")]);
+    const no = await desk(["send", ref], { tty: answers("n") });
+    expect([no.out, no.err]).toEqual([expect.stringContaining("Not sent"), expect.stringContaining("the words you will read")]);
+    expect((await cards())[0].state).toBe("draft");
+    // Another client rewrites the draft while the question is open: the yes must not send words nobody saw.
+    const raced = await desk(["send", ref], { tty: answers("y", rewrite(mine.id, "words from someone else")) });
+    expect([raced.code, raced.err]).toEqual([1, expect.stringContaining("changed by someone else")]);
+    expect((await cards())[0]).toMatchObject({ state: "draft", text: "words from someone else" });
+    expect((await desk(["send", ref], { tty: answers("y") })).code).toBe(0);
+    expect((await cards())[0].state).not.toBe("draft");
+  });
+
+  test("answers from a plain file are not an answer, so a file of yeses cannot close cards", async () => {
+    await desk(["add", "--draft", "stay open"]);
+    const ref = `FD-${(await cards())[0].ref}`;
+    const file = join(mkdtempSync(join(tmpdir(), "desk-tty-")), "yes");
+    writeFileSync(file, "y\ny\ny\n");
+    const r = await desk(["close", ref], { tty: file });
+    expect([r.code, r.err, (await cards())[0].state]).toEqual([1, expect.stringContaining("needs a yes"), "draft"]);
   });
 
   test("--dry-run says what it would send and sends nothing", async () => {
@@ -189,6 +254,15 @@ describe("the screen's steps", () => {
     expect(keys[0]).toBe("group:needs you");
     expect(keys.indexOf("group:drafts")).toBeGreaterThan(keys.findIndex((k) => k.startsWith("FD-")));
     expect((await desk(["--__header"])).out).toContain("1 need you");
+  });
+
+  test("a card cannot split its row or move the cursor, whatever its words or folder hold", async () => {
+    await rig.post("/api/cards", { id: "x1", verb: "note", text: "a\x1b[31mred\nsecond\tline", project: "/work/we\tird\nname" });
+    const rows = (await desk(["--__rows"])).out.split("\n").filter((l) => l.startsWith("FD-"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].split("\t")).toHaveLength(2);
+    expect(rows[0]).toContain("a [31mred second line");
+    expect(rows[0]).toContain("[we ird name]");
   });
 
   test("the pane for a heading is a note, and a card's pane keeps the same top lines", async () => {
