@@ -29,6 +29,7 @@
   <symbol id="kit-i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="kit-i-size" viewBox="0 0 24 24"><path d="M3 18 8 6l5 12M5 14h6M15 18l3-7 3 7M16 16h4"/></symbol>
   <symbol id="kit-i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="kit-i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
   <symbol id="kit-i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
   <symbol id="kit-i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/></symbol>
   <symbol id="kit-i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></symbol>
@@ -51,11 +52,18 @@
   <div class="kit-bar-inner fd-bar">
     <h1 class="kit-title"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-desk"/></svg>Frontdesk</h1>
     <nav class="fd-views" id="fd-views" role="tablist" aria-label="View"></nav>
-    <label class="fd-search" id="fd-search-wrap"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg><input id="fd-search" type="search" placeholder="Find a card" aria-label="Find a card"><kbd>/</kbd></label>
-    <p class="fd-health" id="fd-health" role="status"><span class="fd-dot"></span><span id="fd-health-text">Connecting</span></p>
-    <button type="button" class="kit-btn fd-find-btn" id="fd-find" aria-label="Find a card" aria-expanded="false" aria-controls="fd-search-wrap"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg><span>Find</span></button>
-    <button type="button" class="kit-btn kit-icon-only" id="fd-keys" aria-label="Keyboard shortcuts" data-tip="Keyboard shortcuts (?)" aria-expanded="false"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-keys"/></svg><span class="fd-name">Keys</span></button>
-    <button type="button" class="kit-btn kit-icon-only" id="fd-size" aria-label="Text size" data-tip="Text size"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-size"/></svg><span class="fd-name">Size</span></button>
+    <div class="fd-search" id="fd-search-wrap"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg><input id="fd-search" type="search" placeholder="Find a card" aria-label="Find a card"><kbd>/</kbd><button type="button" class="kit-btn kit-icon-only fd-search-close" id="fd-search-close" aria-label="Close search" data-tip="Close search"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-close"/></svg></button></div>
+    <p class="fd-health" id="fd-health" role="status" aria-label="Connecting" data-tip="Connecting"><span class="fd-dot"></span><span id="fd-health-text">Connecting</span></p>
+    <button type="button" class="kit-btn kit-icon-only fd-find-btn" id="fd-find" aria-label="Find a card" data-tip="Find a card" aria-expanded="false" aria-controls="fd-search-wrap"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-search"/></svg></button>
+    <button type="button" class="kit-btn kit-icon-only" id="fd-keys" aria-label="Keyboard shortcuts" data-tip="Keyboard shortcuts (?)" aria-expanded="false"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-keys"/></svg></button>
+    <div class="fd-size-wrap">
+      <button type="button" class="kit-btn kit-icon-only" id="fd-size" aria-label="Text size" data-tip="Text size" aria-haspopup="menu" aria-expanded="false" aria-controls="fd-size-menu"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-size"/></svg></button>
+      <div class="fd-size-menu" id="fd-size-menu" role="menu" aria-label="Text size" hidden>
+        <button type="button" role="menuitemradio" data-size="sm" aria-checked="false"><span class="fd-size-a is-sm" aria-hidden="true">A</span>Small</button>
+        <button type="button" role="menuitemradio" data-size="md" aria-checked="false"><span class="fd-size-a is-md" aria-hidden="true">A</span>Medium</button>
+        <button type="button" role="menuitemradio" data-size="lg" aria-checked="false"><span class="fd-size-a is-lg" aria-hidden="true">A</span>Large</button>
+      </div>
+    </div>
     <button type="button" class="kit-theme" data-kit-theme aria-label="Switch theme"><svg class="kit-i kit-i-sun" aria-hidden="true"><use href="#kit-i-sun"/></svg><svg class="kit-i kit-i-moon" aria-hidden="true"><use href="#kit-i-moon"/></svg></button>
   </div>
 </header>

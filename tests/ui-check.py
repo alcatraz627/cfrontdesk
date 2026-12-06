@@ -249,7 +249,6 @@ def owner_notes(url, browser):
     page.locator("#fd-detail .fd-ref").first.click()
     page.wait_for_timeout(150)
     row("the number at the top of an open card copies on a click", "Copied FD-" in page.locator("#fd-sent").inner_text(), page.locator("#fd-sent").inner_text())
-    page.keyboard.press("Escape")
     page.keyboard.press("e")
     page.wait_for_timeout(200)
     nxt = page.evaluate("document.querySelector('.fd-row.is-sel')?.dataset.sel")
@@ -315,7 +314,10 @@ def owner_notes(url, browser):
             box = page.locator("#fd-search")
             row(f"on a phone, opened search is a wide field with the cursor in it and a way to close ({scheme})", box.is_visible() and page.evaluate("document.activeElement.id") == "fd-search" and box.bounding_box()["width"] >= 240 and page.locator("button[aria-label='Close search']").is_visible())
             shot(page, f"notes-phone-search-open-{scheme}-390", full=False)
-            page.locator("button[aria-label='Close search']").tap()
+            if page.locator("button[aria-label='Close search']").is_visible():
+                page.locator("button[aria-label='Close search']").tap()
+            else:
+                page.keyboard.press("Escape")
         size.tap()
         page.wait_for_timeout(150)
         opts = page.locator("[role=menu] [role=menuitemradio]")
