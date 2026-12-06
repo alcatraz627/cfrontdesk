@@ -15,7 +15,7 @@ afterEach(() => rig.stop());
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 async function upload(bytes: Uint8Array | string, name: string, type: string, headers: Record<string, string> = { "x-frontdesk": "1" }) {
-  const r = await fetch(`${rig.app.url}/api/files`, { method: "POST", headers: { ...headers, "content-type": type, "x-filename": encodeURIComponent(name) }, body: bytes });
+  const r = await fetch(`${rig.app.url}/api/files`, { method: "POST", headers: { ...headers, "content-type": type, "x-filename": encodeURIComponent(name) }, body: bytes as BodyInit });
   return { status: r.status, json: (await r.json()) as any };
 }
 
