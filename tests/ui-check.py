@@ -395,6 +395,8 @@ def owner_notes(url, browser):
     ctx, page, mode, errors = open_page(browser, url)
     page.locator(".fd-row[data-sel='card:r1']").click()
     head = page.locator("#fd-detail .fd-detail-head")
+    top_gap = page.evaluate("(() => { const t = document.querySelector('#fd-detail .fd-detail-title'); const r = document.createRange(); r.selectNodeContents(t); return r.getClientRects()[0].top - t.getBoundingClientRect().top; })()")
+    row("the open card's title starts with its first words, not cut at the top", -1 <= top_gap <= 4, top_gap)
     row("an open card's head carries its number and its words as the title", head.locator(".fd-detail-title").count() == 1 and head.locator(".fd-detail-title").inner_text().startswith("Which port") and head.locator(".fd-refbtn .kit-i").count() == 1, head.inner_text())
     before = page.evaluate("getComputedStyle(document.querySelector('#fd-detail .fd-ref')).borderColor")
     head.locator(".fd-refbtn").hover()

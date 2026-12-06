@@ -555,7 +555,7 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 .fd-detail-head { align-items: flex-start; }
 .fd-detail-id { flex-wrap: nowrap; align-items: flex-start; flex: 1; }
 .fd-detail-id .fd-refbtn { flex: none; margin-top: 2px; }
-.fd-detail-title { margin: 0; min-width: 0; max-height: 2.7em; overflow: hidden; font-size: calc(15px * var(--t)); font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+.fd-detail-title { display: block; margin: 0; min-width: 0; max-height: 2.7em; overflow: hidden; font-size: calc(15px * var(--t)); font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
 .fd-detail-title.is-long { -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
 .fd-detail-tools { display: flex; align-items: center; gap: 2px; flex: none; }
 
