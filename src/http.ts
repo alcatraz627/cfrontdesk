@@ -8,7 +8,7 @@
 
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, normalize } from "node:path";
-import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb } from "./cards.ts";
+import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb, type Writer } from "./cards.ts";
 import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
@@ -185,8 +185,8 @@ function projects(cards: Card[], peers: Peer[]): ProjectView[] {
  * Take one card in, whoever brought it: the dashboard, the phone, or the puller that
  * collects what the Pi held. A signed card is checked here; a card seen before is handed back.
  */
-export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, raw: unknown): Promise<{ card: Card; created: boolean }> {
-  const incoming = parseCard(raw);
+export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, raw: unknown, writer?: Writer): Promise<{ card: Card; created: boolean }> {
+  const incoming = { ...parseCard(raw), writer };
   if (incoming.sig) {
     const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
     const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
@@ -202,6 +202,20 @@ export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, ra
   const { card, created } = d.store.add(incoming);
   if (created) await d.loop.tick();
   return { card: d.store.get(card.id), created };
+}
+
+/**
+ * Who is writing, read from how the request arrived. The dashboard page sends an Origin
+ * header naming this service; the csync agent that carries the phone's requests adds
+ * X-Forwarded-For; anything else is a program calling the API, which may name itself
+ * with `by` in the body.
+ */
+export function writerOf(req: Request, hosts: Set<string>, raw: unknown): Writer {
+  if (req.headers.get("x-forwarded-for")) return { via: "phone", by: null };
+  const origin = req.headers.get("origin");
+  if (origin && (!hosts.size || hosts.has(origin.replace(/^https?:\/\//, "")))) return { via: "dashboard", by: null };
+  const by = (raw as Record<string, unknown> | null)?.by;
+  return { via: "api", by: typeof by === "string" && by.trim() && by.length <= 64 && by.isWellFormed() ? by.trim() : null };
 }
 
 async function body(req: Request): Promise<unknown> {
@@ -270,7 +284,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/cards" && write) {
-      return json(await takeCard(d, await body(req)));
+      const b = await body(req);
+      return json(await takeCard(d, b, writerOf(req, d.hosts, b)));
     }
 
     if (path === "/api/files" && write) {
@@ -392,7 +407,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (seg[1] === "cards" && seg[2] && seg[3] === "edit" && write) {
       // A signature covers the card as it was written, so a signed card is sent as it is or withdrawn.
       if (d.store.get(seg[2]).sig) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
-      const card = d.store.edit(seg[2], parseEdit(await body(req)));
+      const b = await body(req);
+      const card = d.store.edit(seg[2], parseEdit(b), writerOf(req, d.hosts, b));
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });
     }

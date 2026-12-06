@@ -201,10 +201,17 @@
         return 'waiting';
     }
   }
+  // A draft whose words came from a program rather than the owner's page or phone, named as it named itself.
+  function foreignWriter(card) {
+    const w = card.writtenBy;
+    return card.state === 'draft' && w && w.via === 'api' ? (w.by || 'a program') : null;
+  }
   // Where a card is right now, as one full sentence for the detail pane.
   function whereabouts(card) {
     switch (stageOf(card)) {
-      case 'draft': return 'A draft. It goes nowhere until you send it.';
+      case 'draft':
+        if (foreignWriter(card)) return 'Written by ' + foreignWriter(card) + ', not by you. Read it before you send it as yours.';
+        return card.writtenBy && card.writtenBy.via === 'phone' ? 'A draft you wrote on your phone. It goes nowhere until you send it.' : 'A draft. It goes nowhere until you send it.';
       case 'unsorted': return 'Not sorted into a place yet.';
       case 'waiting': return 'Waiting for someone to open ' + baseName(card.project) + '. It goes out as soon as an agent starts there.';
       case 'pulled': return 'The session' + (card.session ? ' ' + card.session : '') + ' went away before answering. It goes out again when someone is back.';
@@ -522,6 +529,8 @@
 
   function stagePip(it) {
     const s = STAGES[it.stage];
+    const other = it.type === 'card' ? foreignWriter(it.card) : null;
+    if (other) return h('span', { class: 'fd-pip is-warn', 'data-foreign': '1' }, icon('alert'), 'Draft by ' + other);
     return h('span', { class: 'fd-pip' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), s.word);
   }
   function rowActions(it) {
@@ -782,6 +791,7 @@
       it.stage === 'gated'
         ? h('p', { class: 'fd-where is-warn', 'data-gate': '1' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.'),
           button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {}))))
+        : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
         : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
     if (unsent) return [...head, editor(it)];

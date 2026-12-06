@@ -140,6 +140,20 @@ describe("drafts", () => {
     expect(m.body).toContain("first try, fixed");
   });
 
+  test("a draft records who wrote it: the page, the phone, or a program by the name it gave", async () => {
+    const page = await rig.post("/api/cards", { id: "w1", verb: "note", text: "mine", draft: true }, { "x-frontdesk": "1", origin: new URL(rig.app.url).origin });
+    expect(page.json.card.writtenBy).toMatchObject({ via: "dashboard", by: null });
+    const phone = await rig.post("/api/cards", { id: "w2", verb: "note", text: "from the phone", draft: true }, { "x-frontdesk": "1", "x-forwarded-for": "100.64.0.9" });
+    expect(phone.json.card.writtenBy.via).toBe("phone");
+    const agent = await rig.post("/api/cards", { id: "w3", verb: "task", text: "queued for you", draft: true, by: "ledger-2a" });
+    expect(agent.json.card.writtenBy).toMatchObject({ via: "api", by: "ledger-2a" });
+    // A program rewriting the owner's draft becomes its writer, so the page warns before Send.
+    const changed = await rig.post("/api/cards/w1/edit", { text: "mine, changed by someone else" });
+    expect(changed.json.card.writtenBy).toMatchObject({ via: "api", by: null });
+    // A sent card carries no writer: only drafts are waiting on the owner's read.
+    expect((await rig.post("/api/cards", { id: "w4", verb: "note", text: "straight out" })).json.card.writtenBy).toBeNull();
+  });
+
   test("a card that has gone out cannot be rewritten or sent again", async () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "d2", verb: "ask", text: "sent?", session: "worker" });

@@ -49,7 +49,8 @@ FLIGHT = [
     card("f6", "ask", "Did the nightly run finish?", "held", reason="broker-down", routedTo=None),
 ]
 UNSORTED = card("u1", "note", "Idea: a weekly digest of what every project shipped.", "held", reason="no-target", project=None, routedTo=None, attempts=0)
-DRAFT = card("dr1", "task", "Draft: tidy the docs folder", "draft", routedTo=None, attempts=0, updated=NOW - 30)
+DRAFT = card("dr1", "task", "Draft: tidy the docs folder", "draft", routedTo=None, attempts=0, updated=NOW - 30,
+             writtenBy=dict(via="api", by="ledger-2a", ts=NOW - 30))
 CLOSED = card("d1", "note", "The hub moved to port 3999.", "closed", updated=NOW - 90000)
 THREADS = {"r1": [entry("r1", "m1", "sent", "user", REPLY["text"], 320), entry("r1", "m9", "reply", "worker-7c", ANSWER, 280)]}
 FULL = dict(
@@ -269,7 +270,12 @@ def main(url, browser):
     page.wait_for_timeout(150)
     row("withdrawing takes two presses", armed and len(posts_to(mode, "cards/f2/close")) == 1, mode["posts"][-2:])
 
+    pip = page.locator(".fd-row[data-sel='card:dr1'] [data-foreign]")
+    row("a draft a program wrote names its writer in the row", pip.count() == 1 and "ledger-2a" in pip.inner_text(), pip.all_inner_texts())
     page.locator(".fd-row[data-sel='card:dr1']").click()
+    warn = page.locator("#fd-detail p.fd-where[data-foreign]")
+    row("the opened draft says it is not yours before you send it", warn.count() == 1 and "not by you" in warn.inner_text(), warn.all_inner_texts())
+    shot(page, "draft-foreign-dark-1440", full=False)
     ed = page.locator("#fd-detail textarea.fd-edit")
     row("a draft opens as something you can rewrite", ed.count() == 1 and ed.input_value() == DRAFT["text"])
     ed.fill("Tidy the docs folder and fix the links")

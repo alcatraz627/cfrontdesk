@@ -67,6 +67,19 @@ export interface Card {
   ref: number;
   /** Set when an agent has said this card cannot move until the owner acts. */
   needsOwner: { why: string; by: string; since: number } | null;
+  /** Who last wrote a draft's words, so a draft the owner did not write is never sent as theirs unread. */
+  writtenBy: (Writer & { ts: number }) | null;
+}
+
+/**
+ * Where a draft's words came from. Read from the request, not proven: the dashboard
+ * page, the phone through the csync agent, or anything else that called the API, which
+ * may name itself in `by`. A local process can fake the headers, so this warns honest
+ * mistakes; it is not a signature.
+ */
+export interface Writer {
+  via: "dashboard" | "phone" | "api";
+  by: string | null;
 }
 
 /** A file kept by frontdesk, named by the SHA-256 of its bytes. */
@@ -119,6 +132,8 @@ export interface NewCard {
   sig?: Signature | null;
   /** Keep it as a draft instead of sending it. */
   draft?: boolean;
+  /** Who wrote it; kept only for a draft. */
+  writer?: Writer;
 }
 
 /** One thing that happened to a card, for the "recent" view. */
@@ -160,6 +175,9 @@ interface CardRow {
   needs_why: string | null;
   needs_by: string | null;
   needs_since: number | null;
+  written_via: string | null;
+  written_by: string | null;
+  written_ts: number | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -181,6 +199,7 @@ function toCard(r: CardRow): Card {
     attempts: r.attempts,
     ref: r.ref,
     needsOwner: r.needs_since ? { why: r.needs_why ?? "", by: r.needs_by ?? "", since: r.needs_since } : null,
+    writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
   };
 }
 
@@ -228,6 +247,7 @@ export class CardStore {
     if (!cols.some((c) => c.name === "ref")) this.db.exec("ALTER TABLE cards ADD COLUMN ref INTEGER");
     // An agent can mark a card as waiting on the owner: why, who said so, and since when.
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
+    if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
     const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
     for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");
@@ -332,10 +352,11 @@ export class CardStore {
       if (clash) throw new CardError("nonce_reused", `nonce already used by card ${clash.id}`);
     }
     const t = this.now();
+    const w = c.draft && c.writer ? c.writer : null;
     this.db
       .query(
-        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
+        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, written_via, written_by, written_ts, ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
       )
       .run(
         c.id,
@@ -349,6 +370,9 @@ export class CardStore {
         c.expires ?? null,
         c.nonce ?? null,
         c.sig ? JSON.stringify(c.sig) : null,
+        w?.via ?? null,
+        w?.by ?? null,
+        w ? t : null,
       );
     return { card: this.get(c.id), created: true };
   }
@@ -427,10 +451,14 @@ export class CardStore {
    * for the first time. Once a card has been sent, its words are what the agent
    * read, and changing them here would make the thread untrue.
    */
-  edit(id: string, to: { text?: string; verb?: Verb; project?: string | null; session?: string | null }): Card {
+  edit(id: string, to: { text?: string; verb?: Verb; project?: string | null; session?: string | null }, writer?: Writer): Card {
     const card = this.get(id);
     const unsent = card.state === "draft" || ((card.state === "captured" || card.state === "held") && card.attempts === 0);
     if (!unsent) throw new CardError("bad_move", `card ${id} has already gone out and cannot be edited`);
+    // Whoever changes a draft's words last is who wrote what will be sent.
+    if (card.state === "draft" && writer && to.text !== undefined && to.text !== card.text) {
+      this.db.query("UPDATE cards SET written_via = ?, written_by = ?, written_ts = ? WHERE id = ?").run(writer.via, writer.by, this.now(), id);
+    }
     this.db
       .query("UPDATE cards SET text = ?, verb = ?, project = ?, session = ?, updated = ? WHERE id = ?")
       .run(
