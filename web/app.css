@@ -450,3 +450,6 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 .fd-row:is(.is-warn, .is-bad) .fd-time, .fd-row:is(.is-warn, .is-bad) .is-quiet { color: var(--text); }
 /* The pane is a flex column with a fixed height, so nothing in it may shrink: the footer would collapse to nothing. */
 .fd-detail > * { flex-shrink: 0; }
+/* A card in trouble is tinted, not painted: a light wash of its tone plus a ring. */
+.fd-row.is-warn, .fd-lane .fd-row.is-warn { background: color-mix(in oklch, var(--warn-soft) 40%, var(--surface)); }
+.fd-row.is-bad, .fd-lane .fd-row.is-bad { background: color-mix(in oklch, var(--err-soft) 40%, var(--surface)); }
