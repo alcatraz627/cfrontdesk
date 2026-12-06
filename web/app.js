@@ -30,8 +30,8 @@
     seen: { word: 'Seen', icon: 'eye', col: 'agent' },
     working: { word: 'Working', icon: 'work', col: 'agent' },
     gated: { word: 'Waiting on you', icon: 'alert', col: 'you', tone: 'warn' },
-    answered: { word: 'Answered', icon: 'reply', col: 'you' },
-    asked: { word: 'Asks you', icon: 'ask', col: 'you' },
+    answered: { word: 'Answered', icon: 'reply', col: 'you', tone: 'you' },
+    asked: { word: 'Asks you', icon: 'ask', col: 'you', tone: 'you' },
     done: { word: 'Done', icon: 'check', col: 'done' },
   };
   const COLUMNS = [
@@ -593,29 +593,32 @@
   }
   function row(it, compact) {
     const sel = state.sel === it.key;
+    const tone = STAGES[it.stage].tone;
     return h('article', {
-      class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
+      class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
       on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } } },
     },
       it.unread ? h('span', { class: 'fd-unseen', role: 'img', 'aria-label': 'Not read yet' }) : null,
       h('p', { class: 'fd-meta' },
-        it.type === 'ask' ? h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from) : h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
-        // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
-        it.type === 'card' ? (matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card)) : null,
         stagePip(it),
         it.project ? h('span', { class: 'fd-where-chip' }, tile(it.project, 'is-small'), baseName(it.project)) : null,
-        it.type === 'card' && it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null,
+        it.type === 'ask' ? h('span', { class: 'fd-with' }, face(it.ask.from), it.ask.from) : null,
         h('span', { class: 'fd-time' }, ago(it.ts))),
       h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
-      it.reply && !compact ? h('p', { class: 'fd-snippet fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
+      it.reply && !compact ? h('p', { class: 'fd-snippet is-answer fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
       it.type === 'card' && it.stage === 'gated' && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why) : null,
       hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
+      it.type === 'card' ? h('p', { class: 'fd-book' },
+        h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
+        // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
+        matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card),
+        it.withWho && !compact ? h('span', { class: 'fd-with' }, it.card.routedTo.startsWith('proj:') ? null : face(it.withWho), it.withWho) : null) : null,
       compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
   }
   const empty = (text) => h('p', { class: 'fd-empty' }, text);
   const loading = () => h('p', { class: 'fd-empty fd-loading' }, h('span', { class: 'kit-spin', role: 'img', 'aria-label': 'Loading' }), 'Loading');
-  function group(title, items, emptyText, extra) {
-    return h('section', { class: 'fd-group' }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : empty(emptyText));
+  function group(title, items, emptyText, extra, id) {
+    return h('section', { class: 'fd-group', 'data-group': id || null }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : empty(emptyText));
   }
 
   // the four views
@@ -629,10 +632,10 @@
     state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
     const toggle = h('button', { type: 'button', class: 'kit-btn fd-group-toggle', 'aria-expanded': String(state.showDone), on: { click: () => { state.showDone = !state.showDone; drawAll(true); } } }, state.showDone ? 'Hide' : 'Show', icon('chevron', 'fd-chev'));
     return [
-      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.'),
-      drafts.length ? group('Drafts', drafts, '') : null,
-      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.'),
-      h('section', { class: 'fd-group' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
+      group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you. Answers and questions from your agents show up here.', null, 'you'),
+      drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
+      group('Out with agents', out, 'Nothing is out with an agent. Cards you send appear here until they are answered.', null, 'out'),
+      h('section', { class: 'fd-group', 'data-group': 'done' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
     ];
   }
 
@@ -746,12 +749,12 @@
       const entry = (id, glyph, name, line, counts, cls) => h('button', { type: 'button', class: 'kit-btn fd-placecard' + (cls ? ' ' + cls : ''), 'aria-pressed': String(state.filter === id), 'data-place': id === null ? 'all' : id,
         on: { click: () => pickPlace(id) } },
         glyph, h('span', { class: 'fd-placecard-text' }, h('span', { class: 'fd-placecard-name' }, name), line ? h('span', { class: 'fd-placecard-line' + (line.quiet ? ' is-quiet' : '') }, line.faces || null, line.text) : null),
-        h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, icon(c.icon), String(c.n)))));
+        h('span', { class: 'fd-badges' }, counts.filter((c) => c.n).map((c) => h('span', { class: 'fd-badge' + (c.tone ? ' is-' + c.tone : ''), 'data-tip': c.n + ' ' + c.label, 'aria-label': c.n + ' ' + c.label }, c.tone === 'you' ? h('span', { class: 'fd-badge-dot', 'aria-hidden': 'true' }) : null, c.short(c.n)))));
       const badges = (f) => [
-        { n: count((it) => f(it) && (it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked')), icon: 'reply', label: 'need you', tone: 'you' },
-        { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
-        { n: count((it) => f(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'waiting to go out' },
-        { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
+        { n: count((it) => f(it) && (it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked')), label: 'need you', short: (n) => n === 1 ? '1 needs you' : n + ' need you', tone: 'you' },
+        { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), label: 'out with agents', short: (n) => n + ' out' },
+        { n: count((it) => f(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), label: 'waiting to go out', short: (n) => n + ' waiting' },
+        { n: count((it) => f(it) && it.stage === 'draft'), label: 'drafts', short: (n) => n === 1 ? '1 draft' : n + ' drafts' },
       ];
       const out = [h('h2', {}, 'Places'), entry(null, h('span', { class: 'fd-tile fd-tile-none', 'aria-hidden': 'true' }, icon('all')), 'Everything', null, badges(() => true))];
       if (!d) return [...out, loading()];
@@ -882,16 +885,18 @@
   }
   function detailBody(it) {
     if (it.type === 'ask') {
-      return [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, face(it.ask.from), it.ask.from + ' asks you'), h('span', { class: 'fd-time' }, ago(it.ts))),
-        h('p', { class: 'fd-back-body' }, it.ask.body),
+      return [h('div', { class: 'fd-back' },
+        h('p', { class: 'fd-back-who' }, face(it.ask.from), h('span', { class: 'fd-back-name' }, it.ask.from), 'asks you', h('span', { class: 'fd-time' }, ago(it.ts))),
+        h('p', { class: 'fd-back-body' }, it.ask.body)),
         replyBox('detail', 'Write your answer', 'Answer', (text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text }))];
     }
     const card = it.card;
     const s = STAGES[it.stage];
-    const head = [h('p', { class: 'fd-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), refChip(card), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
+    const head = [h('p', { class: 'fd-detail-meta' }, h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tile(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
       it.stage === 'gated'
-        ? h('p', { class: 'fd-where is-warn', 'data-gate': '1' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.'),
-          button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {}))))
+        ? h('div', { class: 'fd-where is-warn is-gate', 'data-gate': '1' },
+          h('div', { class: 'fd-gate-row' }, icon('alert'), h('span', {}, card.needsOwner.by + ' cannot go on without you: ' + card.needsOwner.why + ' Answering below clears this.')),
+          h('div', { class: 'fd-gate-act' }, button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))))
         : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, icon('alert'), h('span', {}, whereabouts(card)))
         : whereabouts(card) ? h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, icon(s.icon), h('span', {}, whereabouts(card))) : null];
     const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
@@ -903,9 +908,11 @@
     // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
     const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
     const lines = said.map((e) => e.kind === 'sent'
-      ? h('div', { class: 'fd-said' }, md(e.body))
+      ? h('div', { class: 'fd-turn-you' },
+        h('p', { class: 'fd-turn-who' }, 'You', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null),
+        h('div', { class: 'fd-said' }, md(e.body)))
       : h('div', { class: 'fd-back' },
-        h('p', { class: 'fd-back-who' }, face(e.from), e.from + (e.kind === 'progress' ? ' said' : ' answered'), e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
+        h('p', { class: 'fd-back-who' }, face(e.from), h('span', { class: 'fd-back-name' }, e.from), e.kind === 'progress' ? 'said' : 'answered', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
           it.stage !== 'done' && card.routedTo ? h('button', { type: 'button', class: 'fd-quote', 'data-tip': 'Quote this in your follow-up', on: { click: () => quote(e) } }, icon('reply'), 'Quote') : null),
         h('div', { class: 'fd-back-body' }, md(e.body)), fileList(extra.files[e.msgId])));
     const projects = (state.data && state.data.projects) || [];
@@ -918,7 +925,7 @@
       it.stage === 'unsorted' ? [h('p', { class: 'fd-label' }, 'Send it to'), h('div', { class: 'fd-chips' }, projects.length ? projects.map((p) => button(p.slug, 'folder', () => assign(it, p.path), { cls: 'fd-chip' })) : h('span', { class: 'fd-quiet' }, 'No places yet.'))] : null,
       open && card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
       open ? h('div', { class: 'fd-actions' },
-        it.stage === 'answered' ? button('Done', 'check', () => done(it), { key: 'e' }) : null,
+        it.stage === 'answered' ? button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e' }) : null,
         it.stage !== 'answered' ? button(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null) : null,
       proposalPanel(card)];
   }
@@ -931,7 +938,7 @@
     $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
     if (!show) { drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
     const sig = state.showKeys ? 'keys' : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
-    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, stagePip(it), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
+    zone('fd-detail', sig, () => state.showKeys ? keysSheet() : [h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it), it.type === 'card' ? refChip(it.card) : null), quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc')), ...detailBody(it).flat(3).filter(Boolean)], force);
   }
 
   // drawing
@@ -1055,7 +1062,11 @@
     const t = e.target;
     const typing = t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
     if (e.key === 'Escape') {
-      if (typing) { t.blur(); return; }
+      if (typing) {
+        if (t.id === 'fd-search' && !t.value) { $('fd-search-wrap').classList.remove('is-open'); $('fd-find').setAttribute('aria-expanded', 'false'); }
+        t.blur();
+        return;
+      }
       if (!$('fd-place-panel').hidden) { togglePlace(false); return; }
       if (state.showKeys) { state.showKeys = false; drawAll(true); return; }
       if (state.sel) { state.sel = null; drawAll(true); }
@@ -1065,7 +1076,7 @@
     const it = state.sel ? findItem(state.sel) : null;
     const k = e.key;
     if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
-    else if (k === '/') { e.preventDefault(); $('fd-search').focus(); }
+    else if (k === '/') { e.preventDefault(); $('fd-search-wrap').classList.add('is-open'); $('fd-find').setAttribute('aria-expanded', 'true'); $('fd-search').focus(); }
     else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
     else if ('12345'.includes(k)) setView(VIEWS['12345'.indexOf(k)].id);
     else if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
@@ -1094,6 +1105,12 @@
     try { localStorage.setItem('fd-size', next); } catch (e) { /* private mode */ }
     syncSize();
     markClipped(document);
+  });
+  $('fd-find').addEventListener('click', () => {
+    const wrap = $('fd-search-wrap');
+    const open = wrap.classList.toggle('is-open');
+    $('fd-find').setAttribute('aria-expanded', String(open));
+    if (open) $('fd-search').focus();
   });
   $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; drawAll(true); });
   $('fd-place').addEventListener('click', () => togglePlace());
