@@ -7,6 +7,7 @@
  */
 
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb, type Writer } from "./cards.ts";
 import { INLINE, type Files } from "./files.ts";
@@ -143,7 +144,24 @@ interface ProjectView {
   live: { alias: string; status: string }[];
   open: number;
   held: number;
+  /** True when the owner named this place, so it stays listed with no cards and no agent. */
+  named: boolean;
 }
+
+/**
+ * A folder path from a request: absolute, or starting with ~/ for the home folder.
+ * Undefined when it is neither, so the caller can refuse it.
+ */
+function folder(v: unknown): string | undefined {
+  if (typeof v !== "string" || !v.isWellFormed()) return undefined;
+  const p = v.trim().startsWith("~/") ? join(homedir(), v.trim().slice(2)) : v.trim();
+  if (!isAbsolute(p)) return undefined;
+  const clean = normalize(p).replace(/\/+$/, "");
+  return clean || "/";
+}
+
+/** A place name as it can appear in a link: letters, digits, dot, dash and underscore. */
+const placeName = (s: string): string => s.trim().replace(/\s+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40);
 
 /**
  * One entry per session. A session can answer to several names; the one a person
@@ -159,8 +177,10 @@ export function oneNameEach(peers: Peer[]): Peer[] {
   return [...best.values()];
 }
 
-function projects(cards: Card[], peers: Peer[]): ProjectView[] {
+function projects(cards: Card[], peers: Peer[], named: { path: string; name: string | null }[] = []): ProjectView[] {
   const paths = new Set<string>();
+  const names = new Map(named.map((p) => [p.path, p.name]));
+  for (const p of named) paths.add(p.path);
   for (const c of cards) if (c.project) paths.add(c.project);
   // A session's folder is a project of its own unless it sits inside one we already know.
   for (const p of peers.filter((x) => x.live)) {
@@ -168,7 +188,7 @@ function projects(cards: Card[], peers: Peer[]): ProjectView[] {
   }
   const taken = new Set<string>();
   return [...paths].sort().map((path) => {
-    const base = basename(path) || "root";
+    const base = names.get(path) || basename(path) || "root";
     // A second folder with the same name gets a number, and the numbered name must be free too.
     let slug = base;
     for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
@@ -180,6 +200,7 @@ function projects(cards: Card[], peers: Peer[]): ProjectView[] {
       live: peers.filter((p) => p.live && within(p.cwd, path)).map((p) => ({ alias: p.alias, status: p.status })),
       open: mine.length,
       held: mine.filter((c) => c.state === "held").length,
+      named: names.has(path),
     };
   });
 }
@@ -457,6 +478,43 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ recent: d.store.recent() });
     }
 
+    // Places the owner names, so one can exist before any agent works there.
+    if (path === "/api/places" && write) {
+      const b = (await body(req)) as { path?: unknown; name?: unknown } | null;
+      const where = folder(b?.path);
+      if (!where) throw new HttpError(400, "bad_place", "path must be a folder path that starts with / or ~/");
+      const name = typeof b?.name === "string" && placeName(b.name) ? placeName(b.name) : null;
+      d.store.namePlace(where, name);
+      return json({ place: { path: where, name } });
+    }
+
+    if (path === "/api/places/merge" && write) {
+      const b = (await body(req)) as { from?: unknown; into?: unknown } | null;
+      const from = folder(b?.from);
+      const into = folder(b?.into);
+      if (!from || !into) throw new HttpError(400, "bad_place", "from and into must be folder paths");
+      if (from === into) throw new HttpError(400, "bad_place", "a place cannot be merged into itself");
+      const moved = d.store.mergePlaces(from, into);
+      await d.loop.tick();
+      return json({ moved, into });
+    }
+
+    // Move files a card under another place; a card not yet sent goes there, one already
+    // with an agent stays with that agent. Copy writes a new card there, naming the first.
+    if (seg[1] === "cards" && seg[2] && (seg[3] === "move" || seg[3] === "copy") && write) {
+      const b = (await body(req)) as { project?: unknown } | null;
+      const where = b?.project === null ? null : folder(b?.project);
+      if (where === undefined || (seg[3] === "copy" && where === null)) throw new HttpError(400, "bad_place", "project must be a folder path");
+      const card = d.store.get(seg[2]);
+      if (seg[3] === "move") {
+        const moved = d.store.refile(card.id, where);
+        await d.loop.tick();
+        return json({ card: d.store.get(moved.id) });
+      }
+      const copy = await takeCard(d, { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where }, writerOf(req, d.hosts, b));
+      return json(copy);
+    }
+
     if (seg[1] === "cards" && seg[2] && seg[3] === "assign" && write) {
       const b = (await body(req)) as { project?: unknown; session?: unknown } | null;
       const project = b?.project;
@@ -505,13 +563,13 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (path === "/api/projects" && req.method === "GET") {
       const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
-      return json({ projects: projects(d.store.list(), peers), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
+      return json({ projects: projects(d.store.list(), peers, d.store.places()), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
     }
 
     if (seg[1] === "projects" && seg[2] && seg[3] === "journal" && req.method === "GET") {
       const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
       const cards = d.store.list();
-      const found = projects(cards, peers).find((p) => p.slug === seg[2]);
+      const found = projects(cards, peers, d.store.places()).find((p) => p.slug === seg[2]);
       if (!found) throw new HttpError(404, "not_found", `no project called ${seg[2]}`);
       return json({ journal: buildJournal(found.path, cards, d.journal, Math.floor(Date.now() / 1000)) });
     }

@@ -241,6 +241,9 @@ export class CardStore {
       CREATE TABLE IF NOT EXISTS entry_files (
         msg_id TEXT NOT NULL, sha TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (msg_id, sha)
       );
+      CREATE TABLE IF NOT EXISTS places (
+        path TEXT PRIMARY KEY, name TEXT, created INTEGER NOT NULL
+      );
     `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
@@ -442,6 +445,47 @@ export class CardStore {
       .query("UPDATE cards SET project = ?, session = ?, updated = ? WHERE id = ?")
       .run(to.project === undefined ? card.project : to.project, to.session === undefined ? card.session : to.session, this.now(), id);
     return this.get(id);
+  }
+
+  /** The places the owner has named, whether or not any agent works there yet. */
+  places(): { path: string; name: string | null }[] {
+    return this.db.query("SELECT path, name FROM places ORDER BY path").all() as { path: string; name: string | null }[];
+  }
+
+  /** Remember a place, or rename one. A null name keeps the folder's own name. */
+  namePlace(path: string, name: string | null): void {
+    this.db.query("INSERT INTO places (path, name, created) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET name = excluded.name").run(path, name, this.now());
+  }
+
+  /**
+   * File a card under another place.
+   *
+   * A card that has not gone out yet is re-aimed, so it goes to the new place. A card
+   * already with an agent only changes where it is filed: the agent keeps it, and the
+   * thread stays true.
+   */
+  refile(id: string, project: string | null): Card {
+    const card = this.get(id);
+    if (card.state === "captured" || card.state === "held" || card.state === "draft") return card.state === "draft" ? this.relabel(id, project) : this.retarget(id, { project, session: null });
+    return this.relabel(id, project);
+  }
+
+  private relabel(id: string, project: string | null): Card {
+    this.db.query("UPDATE cards SET project = ?, updated = ? WHERE id = ?").run(project, this.now(), id);
+    return this.get(id);
+  }
+
+  /**
+   * Fold one place into another: every card filed under `from` moves to `into`, and `from`
+   * is forgotten. Returns how many cards moved. Cards not yet sent go to the new place.
+   */
+  mergePlaces(from: string, into: string): number {
+    const moved = this.db.query("UPDATE cards SET project = ?, updated = ? WHERE project = ?").run(into, this.now(), from).changes;
+    this.db.query("UPDATE hints SET project = ? WHERE project = ?").run(into, from);
+    const named = this.db.query("SELECT name FROM places WHERE path = ?").get(from) as { name: string | null } | null;
+    if (named && !this.db.query("SELECT 1 FROM places WHERE path = ?").get(into)) this.namePlace(into, null);
+    this.db.query("DELETE FROM places WHERE path = ?").run(from);
+    return moved;
   }
 
   /**

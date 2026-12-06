@@ -575,7 +575,50 @@ describe("projects", () => {
     await rig.session("worker", `${A}/pkg`);
     await rig.post("/api/cards", { id: "a", verb: "task", text: "x", project: A });
     const r = (await rig.get("/api/projects")).json;
-    expect(r.projects).toEqual([{ slug: "alpha", path: A, live: [{ alias: "worker", status: expect.any(String) }], open: 1, held: 0 }]);
+    expect(r.projects).toEqual([{ slug: "alpha", path: A, live: [{ alias: "worker", status: expect.any(String) }], open: 1, held: 0, named: false }]);
     expect(r.sessions.map((s: any) => s.alias)).toEqual(["worker"]);
+  });
+});
+
+describe("places the owner names, and cards moved, copied and merged between them", () => {
+  const B = "/work/beta";
+  test("a named place is listed before any agent or card is there, under its name", async () => {
+    expect((await rig.post("/api/places", { path: B, name: "Beta site" })).status).toBe(200);
+    expect((await rig.post("/api/places", { path: "relative/x" })).status).toBe(400);
+    const p = (await rig.get("/api/projects")).json.projects;
+    expect(p).toEqual([{ slug: "Beta-site", path: B, live: [], open: 0, held: 0, named: true }]);
+  });
+
+  test("moving a card not yet sent re-aims it; moving one with an agent only re-files it", async () => {
+    const waiting = (await rig.post("/api/cards", { id: "w1", verb: "note", text: "for beta later", project: A })).json.card;
+    expect(waiting.state).toBe("held");
+    const moved = (await rig.post("/api/cards/w1/move", { project: B })).json.card;
+    expect([moved.project, moved.state]).toEqual([B, "held"]);
+    await rig.session("worker", A);
+    const sent = (await rig.post("/api/cards", { id: "s1", verb: "ask", text: "port?", project: A })).json.card;
+    expect(sent.routedTo).toBeTruthy();
+    const refiled = (await rig.post(`/api/cards/FD-${sent.ref}/move`, { project: B })).json.card;
+    expect([refiled.project, refiled.routedTo, refiled.state]).toEqual([B, sent.routedTo, sent.state]);
+  });
+
+  test("copying writes a new card in the other place that names the first", async () => {
+    const first = (await rig.post("/api/cards", { id: "c1", verb: "task", text: "add a health route", project: A })).json.card;
+    const r = await rig.post("/api/cards/c1/copy", { project: B });
+    expect(r.json.created).toBe(true);
+    expect(r.json.card.id).not.toBe("c1");
+    expect([r.json.card.project, r.json.card.verb, r.json.card.text]).toEqual([B, "task", `add a health route\n\nCopied from FD-${first.ref}.`]);
+    expect((await rig.get("/api/cards/c1")).json.card.project).toBe(A);
+    expect((await rig.post("/api/cards/c1/copy", { project: null })).status).toBe(400);
+  });
+
+  test("merging folds every card of one place into another and forgets the first", async () => {
+    await rig.post("/api/places", { path: A, name: "old alpha" });
+    await rig.post("/api/cards", { id: "m1", verb: "note", text: "one", project: A });
+    await rig.post("/api/cards", { id: "m2", verb: "note", text: "two", project: A });
+    const r = (await rig.post("/api/places/merge", { from: A, into: B })).json;
+    expect(r.moved).toBe(2);
+    expect([(await rig.get("/api/cards/m1")).json.card.project, (await rig.get("/api/cards/m2")).json.card.project]).toEqual([B, B]);
+    expect((await rig.get("/api/projects")).json.projects.map((p: any) => p.path)).toEqual([B]);
+    expect((await rig.post("/api/places/merge", { from: B, into: B })).status).toBe(400);
   });
 });
