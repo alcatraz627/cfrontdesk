@@ -12,6 +12,7 @@ case "$0" in
   */*) SELF="${DESK_SELF:-$0}" ;;
   *)   SELF="${DESK_SELF:-$(command -v desk || printf '%s' "$0")}" ;;
 esac
+case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 
 # The folder a file really lives in, following any links to it. The tool is installed as a link.
 real_dir() {
@@ -35,23 +36,29 @@ screen_ready() {
 }
 
 screen() {
-  local q after
+  local after st
   screen_ready "$SELF" --__rows || exit 1
-  q=$(printf '%q' "$SELF")
+  screen_ready hp ui-keys || exit 1
+  # The binds name this program by a variable, never by its path: fzf reads parentheses, commas
+  # and plus signs inside a bind, so a path holding any of them would cut the bind short.
+  # The shell fzf starts for each bind expands the variable, whatever the path holds.
+  DESK_SELF="$SELF"; export DESK_SELF
   # fzf drops any action chained after a reload, so the header and pane are refreshed first.
-  after="transform-header($q --__header)+refresh-preview+reload($q --__rows)"
+  after='transform-header("$DESK_SELF" --__header)+refresh-preview+reload("$DESK_SELF" --__rows)'
   hp ui-rows | fzf --ansi --reverse --height=100% --info=inline-right --no-scrollbar --prompt='find > ' \
     --delimiter=$'\t' --with-nth=2 --sync --track --id-nth=1 \
     --header "$(hp ui-header)" --footer "$(hp ui-keys)" \
-    --preview "$q --__detail {1}" --preview-window "right,58%,border-left" \
+    --preview '"$DESK_SELF" --__detail {1}' --preview-window "right,58%,border-left" \
     --bind "start:pos(2)" \
-    --bind "enter:execute($q --__page {1})" \
-    --bind "ctrl-r:execute($q --__reply {1})+$after" \
-    --bind "ctrl-e:execute($q --__edit {1})+$after" \
-    --bind "ctrl-n:execute($q --__new)+$after" \
-    --bind "ctrl-s:transform($q --__flow send {1})" \
-    --bind "ctrl-x:transform($q --__flow close {1})" >/dev/null
-  return 0
+    --bind 'enter:execute("$DESK_SELF" --__page {1})' \
+    --bind 'ctrl-r:execute("$DESK_SELF" --__reply {1})+'"$after" \
+    --bind 'ctrl-e:execute("$DESK_SELF" --__edit {1})+'"$after" \
+    --bind 'ctrl-n:execute("$DESK_SELF" --__new)+'"$after" \
+    --bind 'ctrl-s:transform("$DESK_SELF" --__flow send {1})' \
+    --bind 'ctrl-x:transform("$DESK_SELF" --__flow close {1})' >/dev/null
+  # What fzf ended with is what desk ends with (130 when the owner pressed Esc).
+  st=${PIPESTATUS[1]}
+  return "$st"
 }
 
 # Everything after `desk` that is not a command is a screen option: --all and --project.
@@ -92,10 +99,9 @@ case "${1:-}" in
   --__flow)
     # A question asked in a box over the screen. The helper answers with one word,
     # which becomes what the screen does next.
-    q=$(printf '%q' "$SELF")
     word=$(hp ui-flow "${2:-}" "${3:-}")
     case "$word" in
-      refresh) printf 'clear-screen+transform-header(%s --__header)+refresh-preview+reload(%s --__rows)' "$q" "$q" ;;
+      refresh) printf '%s' 'clear-screen+transform-header("$DESK_SELF" --__header)+refresh-preview+reload("$DESK_SELF" --__rows)' ;;
       *)       printf 'clear-screen' ;;
     esac
     ;;
