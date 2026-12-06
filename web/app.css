@@ -477,3 +477,33 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 /* While a notice is showing, the hint steps aside so the notice and Send keep one line. */
 .fd-capture-foot:has(.fd-sent:not(:empty)) .fd-hint { display: none; }
 .fd-placerow.is-new .fd-prop-input { flex: 1 1 100%; }
+
+/* Motion: short, quiet, and only where it explains a change. Nothing moves when the OS
+   asks for reduced motion, or when the owner turns motion off in the text size menu. */
+:root { --m-fast: 110ms; --m-mid: 200ms; --m-ease-out: cubic-bezier(0.16, 1, 0.3, 1); --m-ease-io: cubic-bezier(0.4, 0, 0.2, 1); }
+@keyframes m-pop { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes m-in-side { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes m-in-up { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+@keyframes m-ping { 0% { transform: scale(1); opacity: 0.45; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) :is(.kit-btn, .fd-row, .fd-placecard, .fd-lanejump, .fd-suggest-opt, .fd-size-menu button, .fd-copy, .fd-refbtn .fd-ref) {
+    transition: background-color var(--m-fast) var(--m-ease-io), box-shadow var(--m-fast) var(--m-ease-io), color var(--m-fast) var(--m-ease-io), transform var(--m-fast) var(--m-ease-out);
+  }
+  :root:not([data-motion="off"]) :is(.kit-btn, .fd-lanejump, .fd-copy):active:not(:disabled) { transform: scale(0.97); }
+  :root:not([data-motion="off"]) #fd-send .kit-i { transition: transform var(--m-mid) var(--m-ease-out); }
+  :root:not([data-motion="off"]) #fd-send:not(:disabled):hover .kit-i { transform: translate(2px, -2px); }
+  :root:not([data-motion="off"]) :is(.fd-size-menu, .fd-suggest, .fd-place-panel):not([hidden]) { animation: m-pop var(--m-mid) var(--m-ease-out); }
+  :root:not([data-motion="off"]) #fd-detail:not([hidden]) { animation: m-in-side var(--m-mid) var(--m-ease-out); }
+  :root:not([data-motion="off"]) .fd-health.is-ok .fd-dot { position: relative; }
+  :root:not([data-motion="off"]) .fd-health.is-ok .fd-dot::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--ok-line); animation: m-ping 2.4s var(--m-ease-out) infinite; }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 820px) {
+  :root:not([data-motion="off"]) #fd-detail:not([hidden]) { animation-name: m-in-up; }
+}
+.fd-size-menu .fd-menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+/* The card pane slides in from just off its edge; the shell clips that sliver so the page never widens. */
+#fd-shell { overflow-x: clip; }
+/* The Motion switch says On or Off in words; it is not a choice among sizes, so it takes no ring. */
+.fd-size-menu button[role="menuitemcheckbox"] { font-weight: 400; background: none; box-shadow: none; }
+.fd-size-menu button[role="menuitemcheckbox"]:hover, .fd-size-menu button[role="menuitemcheckbox"]:focus-visible { background: var(--surface-2); }
+.fd-menu-state { margin-left: auto; font-size: var(--fd-micro); font-weight: 600; color: var(--text-2); }

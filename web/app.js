@@ -1185,7 +1185,7 @@
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
     // Inside the text size menu the arrows move between sizes and no page shortcut fires.
     if (t instanceof Element && t.closest('#fd-size-menu')) {
-      const items = [...$('fd-size-menu').querySelectorAll('[role="menuitemradio"]')];
+      const items = [...$('fd-size-menu').querySelectorAll('[role^="menuitem"]')];
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (step) { e.preventDefault(); items[(items.indexOf(t) + step + items.length) % items.length].focus(); }
       return;
@@ -1238,6 +1238,20 @@
     $('fd-size').focus();
     markClipped(document);
   });
+  // Motion can be switched off for this browser; the OS reduced-motion setting turns it off on its own.
+  function syncMotion() {
+    const on = document.documentElement.dataset.motion !== 'off';
+    $('fd-motion').setAttribute('aria-checked', String(on));
+    $('fd-motion-state').textContent = on ? 'On' : 'Off';
+  }
+  $('fd-motion').addEventListener('click', () => {
+    const off = document.documentElement.dataset.motion !== 'off';
+    if (off) document.documentElement.dataset.motion = 'off'; else delete document.documentElement.dataset.motion;
+    try { localStorage.setItem('fd-motion', off ? 'off' : 'on'); } catch (err) { /* private mode */ }
+    syncMotion();
+  });
+  try { if (localStorage.getItem('fd-motion') === 'off') document.documentElement.dataset.motion = 'off'; } catch (err) { /* private mode */ }
+  syncMotion();
   document.addEventListener('pointerdown', (e) => { if (!$('fd-size-menu').hidden && e.target instanceof Element && !e.target.closest('.fd-size-wrap')) sizeMenu(false); });
   // On a phone, search is an icon that opens a full-width field with a way to close it.
   function searchOpen(open) {
