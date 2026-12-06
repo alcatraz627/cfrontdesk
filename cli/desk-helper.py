@@ -32,6 +32,8 @@ import urllib.request
 VERSION = "0.1.0"
 BASE = os.environ.get("FRONTDESK_URL", "http://127.0.0.1:5127").rstrip("/")
 BY = "desk"
+# Where questions are asked. A test points this at a file to answer them without a terminal.
+TTY = os.environ.get("DESK_TTY", "/dev/tty")
 TUI = os.path.join(os.path.expanduser("~"), ".claude", "scripts", "tui")
 
 GREEN, AMBER, CYAN, RED = "\033[32m", "\033[33m", "\033[36m", "\033[31m"
@@ -422,7 +424,7 @@ def confirm(question, yes):
     if yes or STATE["dry"]:
         return True
     try:
-        out, inp = open("/dev/tty", "w"), open("/dev/tty", "r")
+        out, inp = open(TTY, "a"), open(TTY, "r")
     except OSError:
         raise DeskError("this needs a yes: ask at a terminal, or pass -y")
     with out, inp:
@@ -481,7 +483,10 @@ def cmd_assign(args):
         body["session"] = args.session
     if not body:
         raise DeskError("say where: --project P and/or --session S")
-    done = post(id_path(fetch_card(args.card)["card"], "/assign"), body)
+    card = fetch_card(args.card)["card"]
+    if card["state"] not in ("captured", "held"):
+        raise DeskError("FD-%d is %s, so it cannot be moved. Only a card still waiting to go out can." % (card["ref"], WORDS[stage(card)].lower()))
+    done = post(id_path(card, "/assign"), body)
     if done:
         print("%s\n%s" % (row_text(done["card"]), paint(DIM, whereabouts(done["card"]))))
 
@@ -622,7 +627,7 @@ def on_card(act):
 def pause(words):
     """Say something and wait for a key, because the screen redraws the moment this returns."""
     try:
-        out, inp = open("/dev/tty", "w"), open("/dev/tty", "r")
+        out, inp = open(TTY, "a"), open(TTY, "r")
     except OSError:
         print(words, file=sys.stderr)
         return
