@@ -536,12 +536,16 @@ describe("guards", () => {
     expect((await rig.get("/api/cards/nope")).status).toBe(404);
   });
 
-  test("a closed card takes no further moves", async () => {
+  test("a closed card takes no further moves, but closing it again is a harmless repeat", async () => {
     await rig.post("/api/cards", { id: "z", verb: "note", text: "x" });
     expect((await rig.post("/api/cards/z/close", {})).json.card.state).toBe("closed");
+    // A phone that lost the first reply resends the close; that must not read as a failure.
     const again = await rig.post("/api/cards/z/close", {});
-    expect(again.status).toBe(409);
-    expect(again.json.error.code).toBe("bad_move");
+    expect(again.status).toBe(200);
+    expect(again.json.card.state).toBe("closed");
+    const send = await rig.post("/api/cards/z/send", {});
+    expect(send.status).toBe(409);
+    expect(send.json.error.code).toBe("bad_move");
   });
 
   test("a card past its expiry with nowhere to go is retired", async () => {

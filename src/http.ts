@@ -367,6 +367,13 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ cards: exact ? [exact, ...rest] : rest });
     }
 
+    // Stopping a session halts someone's work, so only the owner may do it: the request must
+    // carry the owner's signature, as the broker view does. A local program cannot.
+    if (seg[1] === "stops" && write) {
+      const signed = verifyRequest(req.headers.get("x-fd-auth"), "POST", path + url.search, d.ownerKeys, Math.floor(Date.now() / 1000));
+      if (!signed.ok) throw new HttpError(401, "unsigned", signed.why);
+    }
+
     if (path === "/api/stops" && write) {
       const b = (await body(req)) as Record<string, unknown>;
       const text = typeof b?.text === "string" && b.text.trim() ? b.text.trim().slice(0, 500) : "Stop what you are doing and wait for me.";

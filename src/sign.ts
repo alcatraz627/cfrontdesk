@@ -7,8 +7,8 @@
  */
 
 import { createHash, createPublicKey, createVerify } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export interface SignedFields {
   id: string;
@@ -36,6 +36,23 @@ export function canonical(c: SignedFields): string {
 
 const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/**
+ * Why an installed owner key cannot be trusted, or null when it can.
+ *
+ * A key that another user on this Mac could replace proves nothing, so the key file and
+ * the folder holding it must be writable by their owner only.
+ */
+export function keyUnsafe(file: string): string | null {
+  for (const p of [file, dirname(file)]) {
+    try {
+      if (statSync(p).mode & 0o022) return "the owner key or its folder can be changed by other users, so it is not trusted";
+    } catch {
+      return "the installed key could not be checked";
+    }
+  }
+  return null;
+}
+
 /** The bytes a signed request covers: what is being asked for, and when. */
 export const requestBytes = (method: string, pathAndQuery: string, ts: number): string => `fd-request-v1\n${method}\n${pathAndQuery}\n${ts}`;
 
@@ -54,6 +71,8 @@ export function verifyRequest(header: string | null, method: string, pathAndQuer
   if (Math.abs(now - ts) > 120) return { ok: false, why: "the signed request is too old or too new" };
   const file = join(keysDir, `${keyId}.pem`);
   if (!existsSync(file)) return { ok: false, why: `no owner key called ${keyId} is installed` };
+  const unsafe = keyUnsafe(file);
+  if (unsafe) return { ok: false, why: unsafe };
   try {
     const key = createPublicKey(readFileSync(file));
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return { ok: false, why: "the installed key is not a P-256 key" };
@@ -71,6 +90,8 @@ export function verifySignature(c: SignedFields, sig: Sig, keysDir: string): { o
   const file = join(keysDir, `${sig.key_id}.pem`);
   // A key that is not installed yet may be installed later, so callers can tell this apart from a forgery.
   if (!existsSync(file)) return { ok: false, why: `no owner key called ${sig.key_id} is installed`, unknownKey: true };
+  const unsafe = keyUnsafe(file);
+  if (unsafe) return { ok: false, why: unsafe };
   try {
     const key = createPublicKey(readFileSync(file));
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return { ok: false, why: "the installed key is not a P-256 key" };

@@ -211,7 +211,8 @@ export class Loop {
   /** The owner is done with a card. Its open asks are withdrawn so the agent is not reminded about it. */
   async close(cardId: string): Promise<Card> {
     const card = this.store.get(cardId);
-    if (card.state === "closed") throw new CardError("bad_move", `card ${cardId} is already closed`);
+    // Closing twice is not a mistake: a phone that lost the first reply resends it, and the card is already where it asked.
+    if (card.state === "closed") return card;
     if (card.state !== "answered" && card.state !== "draft") await this.recall(cardId);
     if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     return this.store.move(cardId, "closed");

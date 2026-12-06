@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { generateKeyPairSync, createSign, type KeyObject } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { takeCard } from "../src/http.ts";
+import { requestBytes } from "../src/sign.ts";
 import { Puller } from "../src/pull.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
@@ -123,12 +125,36 @@ describe("stopping a session", () => {
     const p = Bun.spawnSync(["python3", hook], { stdin: new Blob([JSON.stringify({ session_id: sessionId, tool_name: "Bash" })]), env: { ...process.env, FRONTDESK_HOME: join(rig.home, "frontdesk") }, stdout: "pipe", stderr: "pipe" });
     return { code: p.exitCode, err: p.stderr.toString() };
   };
+  // A stop must be signed by the owner's key, as the phone signs it.
+  let priv: KeyObject;
+  beforeEach(() => {
+    const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    priv = pair.privateKey;
+    const keys = join(rig.home, "frontdesk", "owner-keys");
+    mkdirSync(keys, { recursive: true });
+    writeFileSync(join(keys, "day.pem"), pair.publicKey.export({ type: "spki", format: "pem" }));
+  });
+  const auth = (path: string, key = priv) => {
+    const ts = Math.floor(Date.now() / 1000);
+    return `day.${ts}.${createSign("SHA256").update(requestBytes("POST", path, ts), "utf8").sign(key).toString("base64url")}`;
+  };
+  const signedPost = (path: string, body: unknown) => rig.post(path, body, { "x-frontdesk": "1", "x-fd-auth": auth(path) });
+
+  test("a stop without the owner's signature is refused, and nothing is left behind", async () => {
+    await rig.session("worker", A);
+    const bare = await rig.post("/api/stops", { session: "worker" });
+    expect(bare.status).toBe(401);
+    const forged = await rig.post("/api/stops", { session: "worker" }, { "x-frontdesk": "1", "x-fd-auth": auth("/api/stops", generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey) });
+    expect(forged.status).toBe(401);
+    expect(runHook("sid-worker").code).toBe(0);
+    expect((await rig.post("/api/stops/worker/clear", {})).status).toBe(401);
+  });
 
   test("a stop blocks that session's next tool call with the owner's words, and no other session's", async () => {
     await rig.session("worker", A);
     await rig.session("other", "/work/beta");
     expect(runHook("sid-worker")).toEqual({ code: 0, err: "" });
-    const r = await rig.post("/api/stops", { session: "worker", text: "hold on, wrong branch" });
+    const r = await signedPost("/api/stops", { session: "worker", text: "hold on, wrong branch" });
     expect(r.json.stopped).toBe("worker");
     const blocked = runHook("sid-worker");
     expect(blocked.code).toBe(2);
@@ -138,15 +164,15 @@ describe("stopping a session", () => {
 
   test("clearing the stop lets the session work again", async () => {
     await rig.session("worker", A);
-    await rig.post("/api/stops", { session: "worker" });
+    await signedPost("/api/stops", { session: "worker" });
     expect(runHook("sid-worker").code).toBe(2);
-    expect((await rig.post("/api/stops/worker/clear", {})).json.cleared).toBe(true);
+    expect((await signedPost("/api/stops/worker/clear", {})).json.cleared).toBe(true);
     expect(runHook("sid-worker").code).toBe(0);
   });
 
   test("a stop that has run out, a strange session id, or broken input is silent", async () => {
     await rig.session("worker", A);
-    await rig.post("/api/stops", { session: "worker" });
+    await signedPost("/api/stops", { session: "worker" });
     const file = join(rig.home, "frontdesk", "stops", "sid-worker.json");
     expect(existsSync(file)).toBe(true);
     await Bun.write(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), until: 1 }));
@@ -156,6 +182,6 @@ describe("stopping a session", () => {
   });
 
   test("stopping a session that is not there is a 404", async () => {
-    expect((await rig.post("/api/stops", { session: "ghost" })).status).toBe(404);
+    expect((await signedPost("/api/stops", { session: "ghost" })).status).toBe(404);
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
@@ -135,5 +135,21 @@ describe("signed cards", () => {
     expect(sha256(v.card.text)).toBe(v.text_sha256);
     expect(verifySignature(v.card, v.sig, keys)).toEqual({ ok: true });
     expect(verifySignature({ ...v.card, text: `${v.card.text}!` }, v.sig, keys).ok).toBe(false);
+  });
+
+  test("a key that other users could replace is not trusted, in the file or its folder", () => {
+    const v = JSON.parse(readFileSync(join(import.meta.dir, "..", "docs", "signing-vector.json"), "utf8"));
+    const keys = mkdtempSync(join(tmpdir(), "fd-perms-"));
+    const file = join(keys, "vector.pem");
+    writeFileSync(file, v.public_key_pem);
+    chmodSync(file, 0o644);
+    expect(verifySignature(v.card, v.sig, keys)).toEqual({ ok: true });
+    chmodSync(file, 0o666);
+    expect(verifySignature(v.card, v.sig, keys)).toEqual({ ok: false, why: "the owner key or its folder can be changed by other users, so it is not trusted" });
+    chmodSync(file, 0o644);
+    chmodSync(keys, 0o777);
+    expect(verifySignature(v.card, v.sig, keys).ok).toBe(false);
+    chmodSync(keys, 0o700);
+    expect(verifySignature(v.card, v.sig, keys)).toEqual({ ok: true });
   });
 });

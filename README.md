@@ -126,8 +126,8 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `POST /api/files` | Store a file. The body is the raw bytes, with `content-type` and `x-filename` headers. Returns `{ file, markdown }`, where `markdown` is the text to put in a card. Up to 20 MB |
 | `GET /api/files/:sha` | The file. A picture comes inline, anything else as a download |
 | `GET /api/ipc/peers`, `asks`, `projects`, `history`, `message/:id`, `inbox/:alias` | A read-only look at the broker. Needs the header `x-fd-auth: <key>.<unix seconds>.<signature>`, signed over `fd-request-v1\nGET\n<path and query>\n<unix seconds>` |
-| `POST /api/stops` | Leave a stop for a live session. Body: `{ session, text }`. It lasts an hour. Does nothing unless the stop hook is registered |
-| `POST /api/stops/:session/clear` | Remove that stop |
+| `POST /api/stops` | Leave a stop for a live session. Body: `{ session, text }`. It lasts an hour. Needs the owner's signature in `x-fd-auth` (method POST, as for `/api/ipc`). Does nothing unless the stop hook is registered |
+| `POST /api/stops/:session/clear` | Remove that stop. Signed the same way |
 | `GET /api/health` | `{ ok, broker, brokerError, held, version }`, where `broker` is `up` or `down` |
 
 Errors come back as `{ "error": { "code", "message" } }`. | Status | When |
