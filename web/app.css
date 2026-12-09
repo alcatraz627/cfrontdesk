@@ -654,6 +654,8 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-chip-btn { gap: 5px; min-height: calc(32px * var(--c)); padding: 0 6px 0 9px; font-weight: 600; color: var(--text); background: var(--surface-2); border: 0; border-radius: 999px; white-space: nowrap; }
 .fd-chip-btn:hover { background: color-mix(in srgb, var(--brand) 14%, var(--surface-2)); }
 .fd-chip-btn > .kit-i:first-child { color: var(--text-2); }
+/* A long agent alias or place name stops at a set width and fades, so the chips after it stay on screen. */
+.fd-chip-name { min-width: 0; max-width: 16ch; }
 .fd-capture .fd-place { margin-left: 0; border: 0; background: var(--surface-2); }
 .fd-usechip { gap: 6px; min-height: calc(30px * var(--c)); padding: 0 10px; font-weight: 600; color: var(--text); background: transparent; border: 1.5px dashed var(--brand); border-radius: 999px; white-space: nowrap; }
 .fd-capture .fd-send { border-radius: 999px; box-shadow: var(--shadow-md); }

@@ -716,8 +716,8 @@ function Capture() {
     html`<div class="fd-capture-top">
       <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} aria-label=${k.word} data-tip=${k.word + (k.mark ? ' (' + k.mark + ')' : '') + ': ' + k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span class="fd-kind-word">${k.word}</span></button>`)}</div>
       <button type="button" class="kit-btn fd-chip-btn" id="fd-lane" aria-haspopup="menu" aria-expanded="false" aria-label=${'Lane: ' + laneNow()} data-tip="Lane: the model this card asks for" onClick=${chooseLane}>${icon('cpu')}<span>${laneNow()}</span>${icon('chevron', 'fd-chev')}</button>
-      <button type="button" class="kit-btn fd-chip-btn" id="fd-agent" aria-haspopup="menu" aria-expanded="false" aria-label=${'Agent: ' + (session || 'any agent')} data-tip="Agent: who takes this card" onClick=${chooseAgent}>${session ? face(session) : icon('user')}<span>${session || 'Any agent'}</span>${icon('chevron', 'fd-chev')}</button>
-      <button type="button" class="kit-btn fd-place fd-chip-btn" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name">${state.place ? baseName(state.place.project) : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}</button>
+      <button type="button" class="kit-btn fd-chip-btn" id="fd-agent" aria-haspopup="menu" aria-expanded="false" aria-label=${'Agent: ' + (session || 'any agent')} data-tip="Agent: who takes this card" onClick=${chooseAgent}>${session ? face(session) : icon('user')}<span class="fd-chip-name fd-fade-x">${session || 'Any agent'}</span>${icon('chevron', 'fd-chev')}</button>
+      <button type="button" class="kit-btn fd-place fd-chip-btn" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name" class="fd-chip-name fd-fade-x">${state.place ? baseName(state.place.project) : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}</button>
       ${looking ? html`<button type="button" class="kit-btn fd-usechip" id="fd-use" data-tip=${'Send the next card to ' + lookingName} onClick=${() => { setPlace({ project: looking, session: null }); $('fd-text').focus(); }}>${tile(looking, 'is-small')}<span>${'Use ' + lookingName}</span></button>` : null}
     </div>`,
     // The empty box says what kind of card it will be and where it will go.
@@ -731,7 +731,7 @@ function Capture() {
     </div>`,
   ];
 }
-const drawCapture = () => { render(html`<${Capture}/>`, document.querySelector('.fd-capture')); syncCapture(); };
+const drawCapture = () => { render(html`<${Capture}/>`, document.querySelector('.fd-capture')); syncCapture(); markClipped(document.querySelector('.fd-capture')); };
 // Writing opens the box to its own line; the box carries its place's colour.
 function syncCapture() {
   const box = document.querySelector('.fd-capture');

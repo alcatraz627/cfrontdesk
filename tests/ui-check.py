@@ -1407,6 +1407,22 @@ def redesign_notes(url, browser):
         shot(page, f"settings-open-{scheme}-390", full=False)
         ctx.close()
 
+    # A very long agent alias fades inside its chip, so the Place control after it stays on screen.
+    long_alias = "worker-" + "x" * 99
+    long_agent = copy.deepcopy(FULL)
+    long_agent["projects"]["projects"][0]["live"] = [dict(alias=long_alias, status="live")]
+    long_agent["projects"]["sessions"] = [dict(alias=long_alias, cwd=A, status="live")]
+    ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, data=long_agent)
+    page.wait_for_timeout(300)
+    page.locator("#fd-agent").click()
+    page.locator(f".fd-menu [data-pick='{long_alias}']").click()
+    page.wait_for_timeout(200)
+    place_box = page.locator("#fd-place").bounding_box()
+    chip_text = page.locator("#fd-agent .fd-chip-name")
+    row("a 106-character agent alias leaves the Place control on screen and fades in its chip", len(long_alias) == 106 and place_box["x"] + place_box["width"] <= 1024 and "is-long" in (chip_text.get_attribute("class") or ""), (place_box, chip_text.get_attribute("class")))
+    shot(page, "capture-long-alias-dark-1024", full=False)
+    ctx.close()
+
     # At Large text the open card's action row keeps every button inside the pane, in every theme and colour mode.
     for width in (390, 1024):
         for look in ("bento", "deck", "strips"):
