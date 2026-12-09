@@ -113,5 +113,8 @@ describe("files from an agent", () => {
     const reply = got.thread.find((e: any) => e.kind === "reply");
     expect(got.files[reply.msgId].map((f: any) => f.name)).toEqual(["tokenization.md"]);
     expect(looksSecret("/Users/me/.aws/project/config.json")).toBe(true);
+    expect(looksSecret("/Users/me/proj/credentials/config.json")).toBe(true);
+    expect(looksSecret("/Users/me/proj/app-secrets/db.json")).toBe(true);
+    expect(looksSecret("/Users/me/proj/design-tokens/colors.json")).toBe(false);
   });
 });
