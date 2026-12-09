@@ -22,7 +22,7 @@ function fakeInbox(opts: { landThenFail?: boolean; throwOn?: string } = {}) {
         return { ok: false, out: "inbox is locked" };
       }
       // Like the real inbox, adding a key it already holds reopens that message.
-      msgs.set(key, { done: false, subject: args[1] ?? "" });
+      msgs.set(key, { done: false, subject: args[args.indexOf("--") + 1] ?? "" });
       return opts.landThenFail ? { ok: false, out: "saved, then the banner failed" } : { ok: true, out: "added" };
     }
     if (verb === "done") {
@@ -31,11 +31,18 @@ function fakeInbox(opts: { landThenFail?: boolean; throwOn?: string } = {}) {
       m.done = true;
       return { ok: true, out: "done" };
     }
+    if (verb === "edit") {
+      const m = msgs.get(args[1] ?? "");
+      if (!m) return { ok: false, out: "no message" };
+      m.subject = (args[2] ?? "").replace(/^--subject=/, "");
+      return { ok: true, out: "changed" };
+    }
     if (verb === "list") return { ok: true, out: JSON.stringify([...msgs].map(([key, m]) => ({ key, subject: m.subject, done_at: m.done ? "2026-12-09T10:00:00Z" : null }))) };
     return { ok: false, out: "unknown" };
   };
   const keyOf = (c: string[]) => c[c.indexOf("--key") + 1];
-  return { run, calls, msgs, ctl, adds: () => calls.filter((c) => c[0] === "add"), dones: () => calls.filter((c) => c[0] === "done"), keyOf };
+  const subjectOf = (c: string[]) => c[c.indexOf("--") + 1];
+  return { run, calls, msgs, ctl, adds: () => calls.filter((c) => c[0] === "add"), dones: () => calls.filter((c) => c[0] === "done"), keyOf, subjectOf };
 }
 
 function rig(opts: { landThenFail?: boolean; throwOn?: string; ready?: () => boolean } = {}) {
@@ -63,7 +70,7 @@ test("a marked card reaches the inbox only after two hours, once", async () => {
   await r.bridge.syncOnce();
   expect(r.inbox.adds()).toHaveLength(1);
   const add = r.inbox.adds()[0]!;
-  expect(add[1]).toBe(`FD-${c.ref} needs you: pick the deploy window`);
+  expect(r.inbox.subjectOf(add)).toBe(`FD-${c.ref} needs you: pick the deploy window`);
   expect(r.inbox.keyOf(add)).toStartWith(`fd-${c.ref}-`);
   expect(add).toContain(`--body=zdesk show FD-${c.ref}`);
 });
@@ -174,7 +181,7 @@ test("an open question qualifies after two hours, an inform never does, and an a
   r.store.addInbound({ msgId: "m2", from: "csync", kind: "inform", body: "Deployed.", ts: r.clock.now() });
   r.clock.advance(3 * H);
   await r.bridge.syncOnce();
-  expect(r.inbox.adds().map((a) => a[1])).toEqual(["csync asks: Ship tonight or tomorrow?"]);
+  expect(r.inbox.adds().map(r.inbox.subjectOf)).toEqual(["csync asks: Ship tonight or tomorrow?"]);
   r.store.markInboundAnswered("m1");
   await r.bridge.syncOnce();
   expect(r.inbox.dones().map((d) => d[1])).toEqual(["fd-q-m1"]);
@@ -212,11 +219,11 @@ test("card text is passed as plain one-line text: no leading dash, no terminal e
   r.gate(d.id, "red \u001b[31malert\u0000 now");
   r.clock.advance(3 * H);
   await r.bridge.syncOnce();
-  const byRef = (ref: number) => r.inbox.adds().find((a) => a[1]!.startsWith(`FD-${ref} `));
+  const byRef = (ref: number) => r.inbox.adds().find((a) => r.inbox.subjectOf(a)!.startsWith(`FD-${ref} `));
   const [first, second] = [byRef(c.ref), byRef(d.ref)];
-  expect(first![1]).toBe(`FD-${c.ref} needs you: --yes delete everything`);
+  expect(r.inbox.subjectOf(first!)).toBe(`FD-${c.ref} needs you: --yes delete everything`);
   expect(first!.some((a) => a.startsWith("--body="))).toBe(true);
-  expect(second![1]).toBe(`FD-${d.ref} needs you: red [31malert now`);
+  expect(r.inbox.subjectOf(second!)).toBe(`FD-${d.ref} needs you: red [31malert now`);
 });
 
 test("an unsorted card stays out of the inbox even when marked", async () => {
@@ -227,4 +234,42 @@ test("an unsorted card stays out of the inbox even when marked", async () => {
   r.clock.advance(3 * H);
   await r.bridge.syncOnce();
   expect(r.inbox.adds()).toHaveLength(0);
+});
+
+test("moving a gated card to unsorted and back keeps its reminder as it was", async () => {
+  const r = rig();
+  const c = r.card();
+  r.gate(c.id);
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  r.store.refile(c.id, null);
+  await r.bridge.syncOnce();
+  expect(r.inbox.dones()).toHaveLength(0);
+  r.store.refile(c.id, "/work/alpha");
+  await r.bridge.syncOnce();
+  expect([...r.inbox.msgs.values()].every((m) => !m.done)).toBe(true);
+  expect(r.inbox.adds()).toHaveLength(1);
+});
+
+test("an open reminder follows the agent's reworded reason; a done one is left alone", async () => {
+  const r = rig();
+  const c = r.card();
+  r.gate(c.id, "Approve release A");
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  r.gate(c.id, "Approve release B instead");
+  await r.bridge.syncOnce();
+  expect([...r.inbox.msgs.values()][0]!.subject).toBe(`FD-${c.ref} needs you: Approve release B instead`);
+  for (const m of r.inbox.msgs.values()) m.done = true;
+  r.gate(c.id, "Approve release C");
+  await r.bridge.syncOnce();
+  expect([...r.inbox.msgs.values()][0]!.subject).toBe(`FD-${c.ref} needs you: Approve release B instead`);
+});
+
+test("stopping the bridge ends inbox calls still running", () => {
+  let stopped = 0;
+  const run = Object.assign(async () => ({ ok: true, out: "[]" }), { stopAll: () => void (stopped += 1) });
+  const b = new Bridge(new CardStore(":memory:"), run, { afterS: 2 * H, deskUrl: "http://desk" });
+  b.stop();
+  expect(stopped).toBe(1);
 });
