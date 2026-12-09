@@ -92,6 +92,7 @@ export class Bridge {
   private timer: ReturnType<typeof setInterval> | null = null;
   private first: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private stopped = false;
 
   constructor(
     private store: CardStore,
@@ -103,6 +104,7 @@ export class Bridge {
   /** The first pass waits a minute, so questions answered while the desk was down are settled first. */
   start(everyMs: number, firstMs = Math.min(everyMs, 60000)): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => void this.syncOnce(), everyMs);
     this.first = setTimeout(() => void this.syncOnce(), firstMs);
   }
@@ -113,6 +115,7 @@ export class Bridge {
     if (this.first) clearTimeout(this.first);
     this.timer = null;
     this.first = null;
+    this.stopped = true;
     this.run.stopAll?.();
   }
 
@@ -122,8 +125,10 @@ export class Bridge {
     for (const c of this.store.list({ open: true })) {
       if (!c.needsOwner) continue;
       const why = c.needsOwner.why || c.text;
-      // A card with no place is the owner's own note: never raised, but a reminder already out for it stays as it is.
-      out.push({ key: `${PREFIX}${c.ref}-${c.needsOwner.since.toString(36)}`, since: c.needsOwner.since, subject: short(`FD-${c.ref} needs you: ${why}`, SUBJECT_MAX), body: `zdesk show FD-${c.ref}`, raise: !!(c.project || c.session) });
+      // An unsorted card (held with nowhere to go) is the owner's own note: never raised, but a reminder already
+      // out for it stays as it is. A card still with an agent is raised whatever its place label says.
+      const unsorted = c.state === "held" && c.reason === "no-target";
+      out.push({ key: `${PREFIX}${c.ref}-${c.needsOwner.since.toString(36)}`, since: c.needsOwner.since, subject: short(`FD-${c.ref} needs you: ${why}`, SUBJECT_MAX), body: `zdesk show FD-${c.ref}`, raise: !unsorted });
     }
     // Until the mailbox has been read, a question answered while the desk was down still looks open.
     if (!questionsKnown) return out;
@@ -137,7 +142,7 @@ export class Bridge {
   /** One pass: raise each due wait the inbox does not hold, mark done each open reminder whose wait ended. Never throws. */
   async syncOnce(): Promise<{ raised: number; cleared: number }> {
     const tally = { raised: 0, cleared: 0 };
-    if (this.running) return tally;
+    if (this.running || this.stopped) return tally;
     this.running = true;
     const problems: string[] = [];
     const fail = (what: string, e: unknown) => problems.push(`${what}: ${e instanceof Error ? e.message : String(e)}`);
@@ -155,6 +160,7 @@ export class Bridge {
 
       for (const m of ours) {
         const key = m.key as string;
+        if (this.stopped) break;
         if (m.done_at || live.has(key) || (!questionsKnown && key.startsWith(`${PREFIX}q-`))) continue;
         try {
           const done = await this.run(["done", key]);
@@ -166,6 +172,7 @@ export class Bridge {
       }
 
       for (const w of waiting) {
+        if (this.stopped) break;
         const m = held.get(w.key);
         // An open reminder whose reason the agent reworded is updated in place; a done one is left done.
         if (m && !m.done_at && m.subject !== w.subject) {

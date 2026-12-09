@@ -273,3 +273,30 @@ test("stopping the bridge ends inbox calls still running", () => {
   b.stop();
   expect(stopped).toBe(1);
 });
+
+test("a gated card still with an agent is raised even with its place label cleared", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.move(c.id, "routed", { routedTo: "worker" });
+  r.store.refile(c.id, null);
+  r.gate(c.id);
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(1);
+});
+
+test("a pass stops issuing commands once the bridge is stopped", async () => {
+  const r = rig();
+  for (let i = 0; i < 3; i++) r.gate(r.card().id);
+  r.clock.advance(3 * H);
+  const inner = r.inbox.run;
+  let bridge: Bridge;
+  const run = async (args: string[]) => {
+    const out = await inner(args);
+    if (args[0] === "add") bridge.stop();
+    return out;
+  };
+  bridge = new Bridge(r.store, run, { afterS: 2 * H, deskUrl: "http://desk" }, r.clock.now);
+  await bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(1);
+});
