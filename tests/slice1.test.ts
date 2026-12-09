@@ -530,6 +530,15 @@ describe("guards the review asked for", () => {
     expect(cross.status).toBe(403);
     expect((await cross.json()).error.code).toBe("bad_origin");
   });
+
+  test("the page's script and the library it imports are served as JavaScript", async () => {
+    for (const [path, word] of [["/app.js", "import"], ["/vendor/preact-htm.js", "export"]]) {
+      const r = await fetch(rig.app.url + path);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toStartWith("text/javascript");
+      expect(await r.text()).toContain(word);
+    }
+  });
 });
 
 describe("guards", () => {
