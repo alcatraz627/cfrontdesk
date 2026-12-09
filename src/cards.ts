@@ -258,7 +258,10 @@ export class CardStore {
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
     const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
-    if (!hintCols.some((c) => c.name === "model")) this.db.exec("ALTER TABLE hints ADD COLUMN model TEXT; ALTER TABLE hints ADD COLUMN effort TEXT; ALTER TABLE hints ADD COLUMN cost_usd REAL");
+    // Each column is added on its own, so a restart partway through still ends with all three.
+    for (const [name, type] of [["model", "TEXT"], ["effort", "TEXT"], ["cost_usd", "REAL"]]) {
+      if (!hintCols.some((c) => c.name === name)) this.db.exec(`ALTER TABLE hints ADD COLUMN ${name} ${type}`);
+    }
     const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
     for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");

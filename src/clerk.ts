@@ -33,6 +33,9 @@ export interface ClerkAnswer {
 }
 
 const SYSTEM = "You sort short notes into software projects. Reply with one line of JSON only.";
+/** The most one call may spend, and the least worth starting a call with. A call costs about $0.0002. */
+const MAX_CALL_USD = 0.02;
+const MIN_CALL_USD = 0.001;
 
 function prompt(card: Card, places: string[]): string {
   return [
@@ -88,7 +91,14 @@ export class Clerk {
   state(): ClerkState {
     if (!this.cfg.enabled) return "off";
     if (this.busy) return "looking";
+    // Over the day's cap is a pause whether or not a card is waiting.
+    if (this.left() < MIN_CALL_USD) return "paused";
     return this.stood ?? "idle";
+  }
+
+  /** What is left of today's budget, in US dollars. */
+  private left(): number {
+    return this.cfg.dailyUsd - this.spentToday();
   }
 
   /** What the clerk has spent since local midnight, in US dollars. */
@@ -104,8 +114,11 @@ export class Clerk {
    */
   async consider(places: string[]): Promise<void> {
     if (!this.cfg.enabled || this.busy || places.length < 2) return;
-    // A pause is looked at again on every pass; a failure stays until the next call.
-    if (this.stood === "paused") this.stood = null;
+    // A pause is looked at again on every pass, and its note goes with it; a failure stays until the next call.
+    if (this.stood === "paused") {
+      this.stood = null;
+      this.lastNote = null;
+    }
     const seen = this.store.hints();
     // Read now, not when the pass was queued: the owner may have sorted the card in the meantime.
     const card = this.store.list({ state: "held" }).find((c) => c.reason === "no-target" && !c.project && !c.session && !seen.has(c.id));
@@ -115,7 +128,9 @@ export class Clerk {
       this.lastNote = "Paused: the usage gate says model use should wait.";
       return;
     }
-    if (this.spentToday() >= this.cfg.dailyUsd) {
+    // Each call may spend only what is left today, so the day's total never passes the cap.
+    const left = this.left();
+    if (left < MIN_CALL_USD) {
       this.stood = "paused";
       this.lastNote = `Paused: today's spend reached $${this.cfg.dailyUsd.toFixed(2)}.`;
       return;
@@ -125,7 +140,7 @@ export class Clerk {
       // The row is written first, so a crash mid-call cannot make the clerk ask twice.
       this.store.addHint(card.id, this.now(), null, "The clerk is looking at this.");
       this.calls += 1;
-      const run = await runModel({ bin: this.cfg.bin, model: this.cfg.model, effort: this.cfg.effort, system: SYSTEM, prompt: prompt(card, places), cwd: this.cfg.cwd, timeoutMs: 60000, budgetUsd: 0.02 });
+      const run = await runModel({ bin: this.cfg.bin, model: this.cfg.model, effort: this.cfg.effort, system: SYSTEM, prompt: prompt(card, places), cwd: this.cfg.cwd, timeoutMs: 60000, budgetUsd: Math.min(MAX_CALL_USD, left) });
       const answer = run.ok ? parseAnswer(run.text, places) : { project: null, why: "The clerk could not be reached." };
       this.store.setHint(card.id, answer.project, answer.why, run);
       this.stood = run.ok ? null : "failed";

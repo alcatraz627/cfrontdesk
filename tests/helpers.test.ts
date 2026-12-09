@@ -1,13 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CardStore } from "../src/cards.ts";
 import { parseAnswer } from "../src/clerk.ts";
+import { loadConfig } from "../src/config.ts";
+import { readRun } from "../src/model.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 const A = "/work/alpha";
 const B = "/work/beta";
 let rig: Rig;
-afterEach(() => rig.stop());
+afterEach(() => {
+  // A test that needs no running desk leaves this unset.
+  (rig as Rig | undefined)?.stop();
+  rig = undefined as unknown as Rig;
+});
 
 /** Write a small shell script that stands in for a real command. */
 function script(path: string, body: string): string {
@@ -79,11 +88,11 @@ describe("the clerk", () => {
   test("a suggestion carries the model, effort and cost, the call runs stripped, and the day's cap pauses the clerk", async () => {
     rig = makeRig((home) => {
       // The CLI's own reply shape: a list of events ending in one result.
-      const reply = [{ type: "system" }, { type: "result", result: JSON.stringify({ project: B, why: "beta" }), total_cost_usd: 0.0002, duration_ms: 900, is_error: false, modelUsage: { "claude-haiku-5-5": {} } }];
+      const reply = [{ type: "system" }, { type: "result", result: JSON.stringify({ project: B, why: "beta" }), total_cost_usd: 0.0005, duration_ms: 900, is_error: false, modelUsage: { "claude-haiku-5-5": {} } }];
       writeFileSync(join(home, "reply.json"), JSON.stringify(reply));
       return {
         FRONTDESK_CLERK: "1",
-        FRONTDESK_CLERK_DAILY_USD: "0.0001",
+        FRONTDESK_CLERK_DAILY_USD: "0.0012",
         FRONTDESK_CLERK_BIN: script(join(home, "model"), `printf '%s\\n' "$@" > "${join(home, "args.txt")}"\necho ran >> "${join(home, "calls.log")}"\ncat "${join(home, "reply.json")}"`),
         FRONTDESK_USAGE_GATE: "",
       };
@@ -92,15 +101,39 @@ describe("the clerk", () => {
     await rig.post("/api/cards", { id: "c1", verb: "task", text: "the beta importer" });
     await rig.app.loop.tick();
     await rig.app.loop.clerking;
-    expect((await rig.get("/api/waiting")).json.hints.c1).toMatchObject({ project: B, model: "claude-haiku-5-5", effort: "low", costUsd: 0.0002 });
+    expect((await rig.get("/api/waiting")).json.hints.c1).toMatchObject({ project: B, model: "claude-haiku-5-5", effort: "low", costUsd: 0.0005 });
     const args = lines(join(rig.home, "args.txt"));
     expect(args.slice(0, 3)).toEqual(["-p", "--model", "haiku"]);
-    expect(args).toEqual(expect.arrayContaining(["--tools", "--setting-sources", "--strict-mcp-config", "--no-session-persistence", "--max-budget-usd"]));
+    expect(args).toEqual(expect.arrayContaining(["--tools", "--setting-sources", "--strict-mcp-config", "--no-session-persistence"]));
+    // The call may spend only what is left of the day, here the whole $0.0012 cap.
+    expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.0012");
     await rig.post("/api/cards", { id: "c2", verb: "task", text: "another" });
     await rig.app.loop.tick();
     await rig.app.loop.clerking;
     expect(lines(join(rig.home, "calls.log")).length).toBe(1);
-    expect((await rig.get("/api/health")).json.clerk).toMatchObject({ state: "paused", spentTodayUsd: 0.0002 });
+    expect((await rig.get("/api/health")).json.clerk).toMatchObject({ state: "paused", spentTodayUsd: 0.0005 });
+    // Over the cap stays a pause even with no card left to look at.
+    await rig.post("/api/cards/c2/close", {});
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    expect((await rig.get("/api/health")).json.clerk.state).toBe("paused");
+  });
+
+  test("a failed call keeps its cost, a cap that is not a number falls back, and a half-done upgrade finishes", () => {
+    const failed = readRun(JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.021, modelUsage: { "claude-haiku-5-5": {} } }), { model: "haiku", effort: "low" }, 10, false);
+    expect(failed).toMatchObject({ ok: false, costUsd: 0.021, model: "claude-haiku-5-5" });
+    expect(loadConfig({ FRONTDESK_CLERK_DAILY_USD: "$0.25" }).clerk.dailyUsd).toBe(0.25);
+    expect(loadConfig({ FRONTDESK_CLERK_DAILY_USD: "0.5" }).clerk.dailyUsd).toBe(0.5);
+    const path = join(mkdtempSync(join(tmpdir(), "fd-hints-")), "db.sqlite");
+    new CardStore(path).close();
+    const db = new Database(path);
+    db.exec("CREATE TABLE hints_old AS SELECT card_id, ts, project, why FROM hints; DROP TABLE hints; ALTER TABLE hints_old RENAME TO hints; ALTER TABLE hints ADD COLUMN model TEXT");
+    db.close();
+    const store = new CardStore(path);
+    store.addHint("x", 1, null, "why");
+    store.setHint("x", null, "why", { model: "m", effort: "low", costUsd: 0.001 });
+    expect(store.hints().get("x")).toMatchObject({ model: "m", effort: "low", costUsd: 0.001 });
+    store.close();
   });
 
   test("a reply naming a place that is not on the list is no suggestion", () => {
