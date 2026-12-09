@@ -101,7 +101,7 @@ describe("verbs", () => {
     const [m] = await inbox("worker");
     expect(m.kind).toBe("request");
     expect(m.body).toStartWith("Owner card sd (side)");
-    expect(m.body).toContain("Side task: hand it to a helper sub-agent");
+    expect(m.contextPtr.card.verb).toBe("side");
   });
 });
 
@@ -113,9 +113,8 @@ describe("lanes", () => {
     const mail = await inbox("worker");
     const l2 = mail.find((m: any) => m.contextPtr.card.id === "l2");
     expect(l2.contextPtr.card.lane).toBe("fable");
-    // The agent reads the lane and the receipt rule in the message itself until claude-ipc shows the card's fields.
-    expect(l2.body).toContain("Lane: fable");
-    expect(l2.body).toContain("claude-ipc reply --partial");
+    // claude-ipc shows the lane from the card's fields, so the message text stays the card's own words.
+    expect(l2.body).not.toContain("Lane:");
     expect((await rig.get("/api/health")).json.lanes).toEqual({ list: ["opus", "fable", "sonnet"], fallback: "opus" });
   });
 
@@ -328,6 +327,18 @@ describe("follow-ups while the card moves", () => {
     release();
     await Promise.all([one, two]);
     expect(convs).toEqual([null, "conv-A"]);
+  });
+
+  test("a card resent before the desk marked its sends still counts only its latest send", async () => {
+    const store = new CardStore(":memory:");
+    const { bus } = gatedBus(false, Promise.resolve(), (id) => (id === "old" ? ["consumed"] : []));
+    const loop = new Loop(store, bus);
+    store.add({ id: "c14", verb: "task", text: "back up the photos", project: A, created: 1 });
+    store.move("c14", "routed", { routedTo: "w" });
+    store.addEntry({ cardId: "c14", msgId: "old", kind: "sent", from: "user", body: "back up the photos", ts: 1 });
+    store.addEntry({ cardId: "c14", msgId: "new", kind: "sent", from: "user", body: "back up the photos", ts: 2 });
+    await loop.tick();
+    expect(store.get("c14").state).toBe("held");
   });
 
   test("closing a card again withdraws its questions again", async () => {

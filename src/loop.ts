@@ -50,15 +50,8 @@ export function target(card: Card, peers: Peer[]): { to: string } | { hold: Hold
 
 export function cardBody(card: Card): string {
   const where = card.project ? ` for ${basename(card.project)}` : "";
-  const body = `Owner card ${card.id} (${card.verb})${where}\n\n${card.text}`;
-  // A signed card's body must be exactly what the phone signed, so its notes wait for claude-ipc to show them.
-  if (card.sig) return body;
-  const notes = [
-    'From frontdesk: answer a receipt such as "on it" with claude-ipc reply --partial, and send the result as the final reply.',
-    ...(card.lane ? [`Lane: ${card.lane}, the kind of model the owner wants on this card.`] : []),
-    ...(card.verb === "side" ? ["Side task: hand it to a helper sub-agent and keep your own work going; the helper replies on this card."] : []),
-  ];
-  return `${body}\n\n${notes.join("\n")}`;
+  // The lane, the receipt rule and the side-task note are shown by claude-ipc from the card's fields, for signed and unsigned cards alike.
+  return `Owner card ${card.id} (${card.verb})${where}\n\n${card.text}`;
 }
 
 function stamp(card: Card): Record<string, unknown> {
@@ -352,7 +345,8 @@ export class Loop {
       // Every message since the card was last sent counts: an agent that saw the task but not a later follow-up has
       // still seen the card. Copies sent before a pull-back are left out, since the broker reports a withdrawn message as consumed.
       const sent = this.store.thread(card.id).filter((e) => e.kind === "sent");
-      const from = card.routedMsg ? sent.findIndex((e) => e.msgId === card.routedMsg) : 0;
+      // Cards sent before the desk recorded its own send fall back to the latest message carrying the card's words.
+      const from = card.routedMsg ? sent.findIndex((e) => e.msgId === card.routedMsg) : sent.map((e) => e.body).lastIndexOf(card.text);
       const sentIds = sent.slice(Math.max(0, from)).map((e) => e.msgId);
       if (!sentIds.length) return;
       const each = await Promise.all(sentIds.map((id) => this.bus.deliveries(id).catch(() => [] as string[])));
