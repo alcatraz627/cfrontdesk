@@ -259,23 +259,27 @@ async function act(fn) {
 }
 // What the owner has read is kept on the desk, so the phone, the terminal and this page agree.
 // A mark is kept in this browser until the desk has it, and sent again on each load until then.
+// Other tabs share the same list, so it is re-read before every write instead of overwritten.
+function keepMarks(add, held) {
+  for (const m of stored('fd-seen', [])) mine.add(m);
+  for (const m of add) mine.add(m);
+  for (const m of [...mine]) if (held.has(m)) mine.delete(m);
+  store('fd-seen', [...mine]);
+}
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   seen.add(it.mark);
-  mine.add(it.mark);
-  store('fd-seen', [...mine].slice(-500));
+  keepMarks([it.mark], new Set());
   api('/api/reads', { marks: [it.mark] }).catch(() => { /* sent with the next load */ });
 };
-let syncing = false;
+// A send that never settles must not stop later loads from trying again.
+let syncingSince = 0;
 function syncReads(onDesk) {
   for (const m of onDesk) seen.add(m);
-  const held = new Set(onDesk);
-  // Marks the desk already holds no longer need keeping here.
-  for (const m of [...mine]) if (held.has(m)) mine.delete(m);
-  store('fd-seen', [...mine].slice(-500));
-  if (syncing || !mine.size) return;
-  syncing = true;
-  api('/api/reads', { marks: [...mine].slice(0, 500) }).catch(() => { /* tried again next load */ }).finally(() => { syncing = false; });
+  keepMarks([], new Set(onDesk));
+  if (!mine.size || Date.now() - syncingSince < 20000) return;
+  syncingSince = Date.now();
+  api('/api/reads', { marks: [...mine].slice(0, 500) }).catch(() => { /* tried again next load */ }).finally(() => { syncingSince = 0; });
 }
 function select(key, opts) {
   state.sel = key;

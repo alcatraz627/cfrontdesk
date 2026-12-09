@@ -635,8 +635,12 @@ def read_notes(url, browser):
     ctx.close()
     # The desk refuses the first send; the mark must still reach it on the next load.
     ctx, page, mode, errors = open_page(browser, url, fail_post=True)
+    # Another tab keeps its own unsent mark in the same browser storage.
+    page.evaluate("localStorage.setItem('fd-seen', JSON.stringify(['card:other:m9']))")
     page.locator(".fd-row[data-sel='card:r1']").click()
     page.wait_for_timeout(200)
+    both = page.evaluate("JSON.parse(localStorage.getItem('fd-seen') || '[]')")
+    row("reading here keeps another tab's unsent mark", "card:other:m9" in both and mark in both, both)
     mode["fail_post"] = False
     mode["posts"].clear()
     page.reload()
