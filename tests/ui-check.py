@@ -1939,8 +1939,8 @@ def edge_notes(url, browser):
         page.wait_for_timeout(300)
         widen(page)
         stray = page.evaluate(HUGE_CONTROLS)
-        over = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
-        row(f"at Large text and {width}, widening both panes leaves every capture control inside the box ({scheme})", not stray and over <= 0 and page.locator("#fd-detail").is_visible(), (stray, over))
+        over = page.evaluate(OVERFLOW)
+        row(f"at Large text and {width}, widening both panes leaves every capture control inside the box, and the pane's own inside the pane ({scheme})", not stray and over["page"] <= 0 and not over["detail"] and page.locator("#fd-detail").is_visible(), (stray, over))
         if width == 1181:
             shot(page, f"panes-wide-large-{scheme}-1181", full=False)
         ctx.close()

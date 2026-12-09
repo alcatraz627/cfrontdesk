@@ -2399,27 +2399,33 @@ const PANES = {
 const widths = (() => { try { return JSON.parse(localStorage.getItem('fd-widths') || '{}'); } catch (e) { return {}; } })();
 for (const id of Object.keys(widths)) if (!PANES[id]) delete widths[id];
 const isColumn = (el) => !!el && !el.hidden && el.getClientRects().length > 0 && getComputedStyle(el).position !== 'fixed' && matchMedia('(min-width: 821px)').matches;
-// The list column always keeps room for the capture box at the current text size: the widest of its controls
-// that cannot wrap (the kinds, each chip, the Send row), plus the box's and the column's own padding.
+const textScale = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--c')) || 1;
+// A pane's narrowest width grows with the text, so its own buttons still fit at Large.
+const least = (p) => Math.round(p.min * textScale());
+// The width a pane takes in the row, margins included: the stored width is this, not the pane's box.
+const outer = (el) => { const cs = getComputedStyle(el); return el.getBoundingClientRect().width + parseFloat(cs.marginLeft) + parseFloat(cs.marginRight); };
+// The list column always keeps room for the capture box at the current text size (the widest of its controls
+// that cannot wrap: the kinds, each chip, the Send row, plus the box's and the column's own padding), and never
+// less than 400px at Small text, scaled with the text, so two tiles still sit side by side and read whole.
 function middleNeed() {
   const cap = document.querySelector('.fd-capture');
   if (!cap || !cap.getClientRects().length) return 0;
   const parts = [...cap.querySelectorAll('.fd-kinds, .fd-capture-top > button, .fd-capture-foot')].filter((e) => e.offsetParent);
   const sides = (el) => { const cs = getComputedStyle(el); return parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth); };
-  return Math.ceil(Math.max(160, ...parts.map((e) => e.scrollWidth)) + sides(cap) + sides($('fd-main')));
+  return Math.ceil(Math.max(400 * textScale(), Math.max(160, ...parts.map((e) => e.scrollWidth)) + sides(cap) + sides($('fd-main'))));
 }
 const middleSpare = () => $('fd-main').getBoundingClientRect().width - middleNeed();
 // Puts the chosen widths on the page, then narrows the card pane and then the rail as far as the list column needs,
 // for this window and text size. What was chosen stays stored, so a wider window gives it back.
 function applyWidths() {
   const root = document.documentElement.style;
-  for (const [id, p] of Object.entries(PANES)) { if (widths[id] === undefined) root.removeProperty(p.prop); else root.setProperty(p.prop, widths[id] + 'px'); }
+  for (const [id, p] of Object.entries(PANES)) { if (widths[id] === undefined) root.removeProperty(p.prop); else root.setProperty(p.prop, Math.max(least(p), widths[id]) + 'px'); }
   for (const id of ['detail', 'rail']) {
     const p = PANES[id];
     const short = -middleSpare();
     if (short <= 0) return;
     if (!isColumn(p.el())) continue;
-    root.setProperty(p.prop, Math.max(p.min, Math.floor(p.el().getBoundingClientRect().width - short)) + 'px');
+    root.setProperty(p.prop, Math.max(least(p), Math.floor(outer(p.el()) - short)) + 'px');
   }
 }
 function setWidth(id, px) {
@@ -2427,8 +2433,8 @@ function setWidth(id, px) {
   if (px === null) delete widths[id];
   else {
     // A drag stops where the list column would get too narrow for the capture box.
-    const room = isColumn(p.el()) ? p.el().getBoundingClientRect().width + middleSpare() : p.max;
-    widths[id] = Math.round(Math.max(p.min, Math.min(p.max, room, px)));
+    const room = isColumn(p.el()) ? outer(p.el()) + middleSpare() : p.max;
+    widths[id] = Math.round(Math.max(least(p), Math.min(p.max, room, px)));
   }
   try { localStorage.setItem('fd-widths', JSON.stringify(widths)); } catch (e) { /* private mode */ }
   applyWidths();
@@ -2453,12 +2459,12 @@ let drag = null;
 function Handles() {
   return Object.entries(PANES).map(([id, p]) => {
     const end = (e) => { drag = null; e.currentTarget.classList.remove('is-dragging'); document.body.classList.remove('is-resizing'); };
-    const down = (e) => { e.preventDefault(); drag = { id, x: e.clientX, w: p.el().getBoundingClientRect().width }; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('is-dragging'); document.body.classList.add('is-resizing'); };
+    const down = (e) => { e.preventDefault(); drag = { id, x: e.clientX, w: outer(p.el()) }; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('is-dragging'); document.body.classList.add('is-resizing'); };
     const keys = (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       const grow = (e.key === 'ArrowRight') === (p.side === 'left');
-      setWidth(id, p.el().getBoundingClientRect().width + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
+      setWidth(id, outer(p.el()) + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
     };
     return html`<div ref=${(el) => { if (el) handles[id] = el; }} key=${id} class="fd-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label=${p.label} aria-valuemin=${String(p.min)} aria-valuemax=${String(p.max)} data-tip="Drag to resize, double-click to reset" data-resize=${id}
       onPointerDown=${down} onPointerMove=${(e) => { if (drag && drag.id === id) setWidth(id, drag.w + (p.side === 'left' ? 1 : -1) * (e.clientX - drag.x)); }} onPointerUp=${end} onPointerCancel=${end} onDblClick=${() => setWidth(id, null)} onKeyDown=${keys}></div>`;
