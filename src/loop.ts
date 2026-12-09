@@ -233,7 +233,8 @@ export class Loop {
     const card = this.store.get(cardId);
     // Closing twice is not a mistake: a phone that lost the first reply resends it, and the card is already where it asked.
     if (card.state === "closed") return card;
-    if (card.state !== "answered" && card.state !== "draft") await this.recall(cardId);
+    // Every question on the card is withdrawn, answered or not: a follow-up the agent never answered would otherwise stay owed.
+    if (card.state !== "draft") await this.recall(cardId);
     if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     return this.store.move(cardId, "closed");
   }
@@ -251,13 +252,22 @@ export class Loop {
     const thread = this.store.thread(cardId);
     const peers = await this.bus.peers();
     const lastAgent = [...thread].reverse().find((e) => e.kind === "reply" || e.kind === "progress")?.from;
+    const replyBefore = [...thread].reverse().find((e) => e.kind === "reply")?.msgId;
     const to = lastAgent && peers.some((p) => p.alias === lastAgent && p.live) ? lastAgent : card.routedTo;
     const sent = await this.bus.send({ to, kind: "query", body: `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`, conversationId: card.conversationId, card: stamp({ ...card, sig: null }) });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
+    // The card may have moved while the question was going out. Its state now is what counts, not the one read before.
+    const now = this.store.get(cardId);
+    if (now.state === "closed") {
+      await this.bus.cancel(sent.msgId).catch(() => {});
+      return now;
+    }
     // The owner has acted, so the card no longer waits on them.
-    if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
-    if (card.state === "routed") return this.store.get(cardId);
-    return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId });
+    if (now.needsOwner) this.store.setNeedsOwner(cardId, null);
+    // An answer that landed during the send stays the answer; the new question waits for its own reply.
+    const replyNow = [...this.store.thread(cardId)].reverse().find((e) => e.kind === "reply")?.msgId;
+    if (now.state === "routed" || (now.state === "answered" && replyNow !== replyBefore)) return this.store.get(cardId);
+    return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? now.conversationId });
   }
 
   private async readMail(peers: Peer[]): Promise<void> {
@@ -319,8 +329,10 @@ export class Loop {
       }
       // Only a card no session has seen is pulled back. Once an agent has it, a quiet
       // session is still working, and sending the card again would hand it the task twice.
+      // A card an agent has already replied on waits for that agent: pulling it back would send the original task again.
       const direct = card.routedTo && !card.routedTo.startsWith("proj:") ? card.routedTo : null;
-      if (card.state === "routed" && direct && !peers.some((p) => p.alias === direct && p.live)) {
+      const replied = this.store.thread(card.id).some((e) => e.kind === "reply" || e.kind === "progress");
+      if (card.state === "routed" && direct && !replied && !peers.some((p) => p.alias === direct && p.live)) {
         await this.recall(card.id);
         this.store.move(card.id, "held", { reason: "session-gone" });
       }

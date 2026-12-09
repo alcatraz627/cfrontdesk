@@ -177,6 +177,82 @@ describe("lanes", () => {
   });
 });
 
+describe("follow-ups while the card moves", () => {
+  // A stand-in broker whose sends wait on a gate, so a reply or a close can land while one is out.
+  function gatedBus(live = true) {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const cancels: string[] = [];
+    let n = 0;
+    const bus = {
+      ready: async () => {},
+      peers: async () => [{ alias: "w", sessionId: "s", cwd: A, live, status: live ? "live" : "offline" }],
+      ownerMail: async () => [],
+      deliveries: async () => [],
+      reply: async () => {},
+      cancel: async (id: string) => { cancels.push(id); },
+      send: async () => { await gate; n += 1; return { msgId: `f${n}`, conversationId: null }; },
+    };
+    return { bus, cancels, release };
+  }
+  function withAgent(store: CardStore, id: string): void {
+    store.add({ id, verb: "task", text: "back up the photos", project: A, created: 1 });
+    store.move(id, "routed", { routedTo: "w" });
+    store.addEntry({ cardId: id, msgId: `m-${id}`, kind: "sent", from: "user", body: "back up the photos", ts: 1 });
+  }
+
+  test("an answer that lands while a follow-up goes out stays the answer", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, release } = gatedBus();
+    const loop = new Loop(store, bus);
+    withAgent(store, "c1");
+    store.move("c1", "claimed");
+    const asking = loop.followUp("c1", "and the videos?");
+    await Bun.sleep(10);
+    store.addEntry({ cardId: "c1", msgId: "r1", kind: "reply", from: "w", body: "Done.", ts: 2 });
+    store.move("c1", "answered");
+    release();
+    expect((await asking).state).toBe("answered");
+  });
+
+  test("a card closed while a follow-up goes out takes the follow-up back", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, cancels, release } = gatedBus();
+    const loop = new Loop(store, bus);
+    withAgent(store, "c2");
+    const asking = loop.followUp("c2", "and the videos?");
+    await Bun.sleep(10);
+    await loop.close("c2");
+    release();
+    expect((await asking).state).toBe("closed");
+    expect(cancels).toContain("f1");
+  });
+
+  test("closing an answered card withdraws a follow-up the agent never answered", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, cancels } = gatedBus();
+    const loop = new Loop(store, bus);
+    withAgent(store, "c3");
+    store.addEntry({ cardId: "c3", msgId: "q2", kind: "sent", from: "user", body: "and the videos?", ts: 2 });
+    store.addEntry({ cardId: "c3", msgId: "r1", kind: "reply", from: "w", body: "Done.", ts: 3 });
+    store.move("c3", "answered");
+    await loop.close("c3");
+    expect(cancels).toContain("q2");
+  });
+
+  test("a card its agent has replied on waits for that agent instead of being sent again", async () => {
+    const store = new CardStore(":memory:");
+    const { bus } = gatedBus(false);
+    const loop = new Loop(store, bus);
+    withAgent(store, "c4");
+    store.addEntry({ cardId: "c4", msgId: "p1", kind: "progress", from: "w", body: "On it.", ts: 2 });
+    withAgent(store, "c5");
+    await loop.tick();
+    expect(store.get("c4").state).toBe("routed");
+    expect(store.get("c5").state).toBe("held");
+  });
+});
+
 describe("a receipt that is not an answer", () => {
   test("goes back to the agent as progress, and the next reply answers the card", async () => {
     await rig.session("worker", A);
