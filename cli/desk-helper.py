@@ -453,7 +453,8 @@ def pick_place():
     except DeskError:
         return None
     # Tabs and line breaks are shown escaped, so every row stays one row and two paths never look the same.
-    shown = lambda text: str(text).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+    # Any control or separator character (tab, line break, U+2028) is shown as an escape, never passed through.
+    shown = lambda text: re.sub(r"[\x00-\x1f\x7f-\x9f  ]", lambda m: "\\u%04x" % ord(m.group()), str(text).replace("\\", "\\\\"))
     # Each row starts with its number, so nothing in a name or path can change what is picked.
     choices = [(p["path"], "%s\t%s\t%s" % (shown(p["slug"]), shown(", ".join(x["alias"] for x in p["live"]) or "no live session"), paint(DIM, shown(p["path"])))) for p in known]
     choices += [(None, "Leave unsorted\t\t"), ("draft", "Keep as a draft\t\t")]
@@ -466,10 +467,10 @@ def pick_place():
                                 input="\n".join(rows), stdout=subprocess.PIPE, text=True, env=env)
     except OSError:
         return None
-    lines = [l for l in picked.stdout.splitlines() if l.strip()]
-    if picked.returncode != 0 or not lines:
+    # Plain fzf prints the one chosen row; its number is everything before the first tab.
+    if picked.returncode != 0 or not picked.stdout.strip():
         return None
-    number = lines[-1].split("\t", 1)[0]
+    number = picked.stdout.split("\t", 1)[0].strip()
     if not number.isdigit() or int(number) >= len(choices):
         return None
     return choices[int(number)][0]

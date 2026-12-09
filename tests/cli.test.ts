@@ -538,6 +538,18 @@ describe("choosing where a new card goes", () => {
     expect(made.state).not.toBe("draft");
   });
 
+  test("a line separator in a place's path cannot send the card to another place", async () => {
+    await desk(["add", "-p", "/work/team\u20281", "seed one"]);
+    await desk(["add", "-p", "/work/zulu", "seed two"]);
+    await withTerminal(["sh", "-c", '"$1" add for the team; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+      await frame("Leave unsorted");
+      key("team");
+      key("Enter");
+      await frame("finished 0");
+    });
+    expect((await cards()).find((c) => c.text === "for the team").project).toBe("/work/team\u20281");
+  });
+
   test("Esc on the list leaves the card unsorted, as before", async () => {
     await desk(["add", "-p", "/work/alpha", "seed a place"]);
     await withTerminal(["sh", "-c", '"$1" add just a note; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
