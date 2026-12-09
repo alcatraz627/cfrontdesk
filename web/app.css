@@ -975,10 +975,11 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-pane-acts .fd-morewrap { margin-left: auto; }
 /* Times on tiles keep full contrast on the tile's own colour in light. */
 :root[data-theme="light"] :is(.fd-tilecard, .fd-line, .fd-heldplace) .fd-time { color: var(--text-2); }
-.fd-pane-acts { gap: 4px; flex-wrap: nowrap; }
+/* The action row stays on one line while it fits, and wraps at Large text rather than pushing More past the edge. */
+.fd-pane-acts { gap: 3px; flex-wrap: wrap; }
 .fd-pane-acts .kit-btn { gap: 5px; padding: 0 9px; white-space: nowrap; }
 .fd-pane-acts .kit-btn kbd { min-width: 1.3em; }
-.fd-pane-acts .fd-morebtn { padding: 0 6px; background: none; }
+.fd-pane-acts .fd-morebtn { padding: 0 5px; background: none; }
 #fd-detail .fd-detail-title { display: flex; min-width: 0; }
 #fd-detail .fd-detail-title > span { min-width: 0; }
 
@@ -992,7 +993,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 /* The open card keeps its first answer line high: a tighter head, actions and answer frame. */
 #fd-detail { gap: 10px; }
 #fd-detail .fd-detail-head { row-gap: 8px; }
-.fd-pane-acts .kit-btn { padding: 0 7px; }
+.fd-pane-acts .kit-btn { padding: 0 5px; }
 #fd-detail .fd-newest.fd-back { padding: 12px 14px; }
 #fd-detail .fd-newest .fd-back-who { margin-bottom: 6px; }
 .fd-earlier-head .fd-turn-who { min-width: 0; overflow: hidden; flex-wrap: nowrap; white-space: nowrap; }

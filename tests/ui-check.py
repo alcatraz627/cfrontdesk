@@ -207,8 +207,12 @@ def shot(page, name, full=True):
 
 
 ALL_TEXT = "document.body.innerText + ' ' + [...document.querySelectorAll('[aria-label],[data-tip],[title],[placeholder]')].map(e => [e.getAttribute('aria-label'), e.dataset.tip, e.title, e.getAttribute('placeholder')].join(' ')).join(' ')"
+# Besides clipped text, an open card's controls must sit inside the pane and the window: a button pushed past the edge clips nothing, so only its position shows it.
 OVERFLOW = """() => ({page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    controls: [...document.querySelectorAll('button, summary, h2, th, kbd')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim().slice(0, 40))})"""
+    controls: [...document.querySelectorAll('button, summary, h2, th, kbd')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim().slice(0, 40)),
+    detail: (() => { const d = document.querySelector('#fd-detail'); if (!d || !d.getClientRects().length) return []; const p = d.getBoundingClientRect();
+      return [...d.querySelectorAll('button, summary, a, input, textarea')].filter(e => e.offsetParent).filter(e => { const r = e.getBoundingClientRect();
+        return r.width > 0 && (r.right > Math.min(p.right, innerWidth) + 1 || r.left < Math.max(p.left, 0) - 1); }).map(e => (e.textContent.trim() || e.getAttribute('aria-label') || e.className).slice(0, 40)); })()})"""
 # Contrast of every visible piece of text against the background actually behind it, on
 # the colours the browser resolved. Disabled controls are left out, as WCAG leaves them out.
 CONTRAST = """() => {
@@ -1402,6 +1406,20 @@ def redesign_notes(url, browser):
         row(f"on a phone, a tap on the bar's gear opens settings without overflowing ({scheme})", seen_gear and page.locator(".fd-settings[role=dialog]").is_visible() and over["page"] <= 0 and not over["controls"], (seen_gear, over))
         shot(page, f"settings-open-{scheme}-390", full=False)
         ctx.close()
+
+    # At Large text the open card's action row keeps every button inside the pane, in every theme and colour mode.
+    for width in (390, 1024):
+        for look in ("bento", "deck", "strips"):
+            for scheme in ("dark", "light"):
+                ctx, page, mode, errors = open_page(browser, url, width=width, height=844 if width == 390 else 900, size="lg", scheme=scheme, look=look, phone=width == 390)
+                page.locator(".fd-row[data-sel='card:r1']").click()
+                page.wait_for_timeout(450)  # let the pane finish sliding in
+                over = page.evaluate(OVERFLOW)
+                acts = page.evaluate("[...document.querySelectorAll('#fd-detail .fd-pane-acts button')].filter(e => e.offsetParent).map(e => e.textContent.trim() || e.getAttribute('aria-label'))")
+                row(f"at Large text the open card keeps every action inside the pane ({look}, {scheme}, {width})", len(acts) >= 2 and not over["detail"] and over["page"] <= 0, (acts, over))
+                if look == "bento":
+                    shot(page, f"pane-large-{look}-{scheme}-{width}", full=False)
+                ctx.close()
 
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
