@@ -476,7 +476,7 @@ function copyRef(card) {
   (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
 }
 // The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
-const refChip = (card, big) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card), big ? iconEl('copy') : null));
+const refChipEl = (card, big) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card), big ? iconEl('copy') : null));
 function openRef(n) {
   const d = state.data;
   const card = d && [...d.cards, ...d.closed].find((c) => c.ref === n);
@@ -727,21 +727,23 @@ async function submit(asDraft) {
 
 // rows, shared by the list and the board
 
+// The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
+const refChip = (card, big) => html`<button type="button" class="fd-refbtn" data-tip=${'Copy ' + refWord(card)} aria-label=${'Copy the number ' + refWord(card)} onClick=${(e) => { e.stopPropagation(); copyRef(card); }}><span class="fd-ref">${refWord(card)}${big ? icon('copy') : null}</span></button>`;
 function stagePip(it) {
   const s = STAGES[it.stage];
   const other = it.type === 'card' ? foreignWriter(it.card) : null;
-  if (other) return h('span', { class: 'fd-pip is-warn', 'data-foreign': '1' }, iconEl('alert'), 'Draft by ' + other);
-  return h('span', { class: 'fd-pip' + (s.tone ? ' is-' + s.tone : '') }, iconEl(s.icon), s.word);
+  if (other) return html`<span class="fd-pip is-warn" data-foreign="1">${icon('alert')}${'Draft by ' + other}</span>`;
+  return html`<span class=${'fd-pip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>`;
 }
 function rowActions(it) {
-  if (it.type === 'ask') return [quickEl('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
+  if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
   const out = [];
-  if (it.stage === 'draft') out.push(quickEl('Send', 'send', () => sendDraft(it), 's'));
-  if (it.stage === 'gated') out.push(quickEl('Answer', 'reply', () => select(it.key, { focus: true }), 'r'));
-  if (it.stage === 'answered') out.push(quickEl('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
-  if (it.stage === 'answered') out.push(quickEl('Mark done', 'check', () => done(it), 'e'));
+  if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
+  if (it.stage === 'gated') out.push(quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r'));
+  if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
+  if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
   const hint = hintFor(it);
-  if (hint) out.push(quickEl('Send to ' + baseName(hint.project), 'send', () => assign(it, hint.project)));
+  if (hint) out.push(quick('Send to ' + baseName(hint.project), 'send', () => assign(it, hint.project)));
   return out;
 }
 // The clerk's guess at a place for an unsorted card. It is only ever offered, never applied.
@@ -749,37 +751,51 @@ function hintFor(it) {
   const hints = state.data && state.data.waiting.hints;
   return it.type === 'card' && it.stage === 'unsorted' && hints ? hints[it.card.id] || null : null;
 }
-function row(it, compact) {
+// One card or agent question as a row: where it is, what was said, the latest answer, and its quick actions.
+function Row({ it }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (state.known.has(it.key)) return;
+    state.known.add(it.key);
+    // Only a row that arrives while the owner is looking settles in; the first full draw does not move.
+    if (!state.settled) return;
+    const el = ref.current;
+    el.classList.add('is-new');
+    el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
+  }, []);
   const sel = state.sel === it.key;
   const tone = STAGES[it.stage].tone;
-  return h('article', {
-    class: 'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '') + (compact ? ' is-compact' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null,
-    on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } } },
-  },
-    it.unread ? h('span', { class: 'fd-unseen', role: 'img', 'aria-label': 'Not read yet' }) : null,
-    h('p', { class: 'fd-meta' },
-      stagePip(it),
-      it.project ? h('span', { class: 'fd-where-chip' }, tileEl(it.project, 'is-small'), baseName(it.project)) : null,
-      it.type === 'ask' ? h('span', { class: 'fd-with' }, faceEl(it.ask.from), it.ask.from) : null,
-      h('span', { class: 'fd-time' }, ago(it.ts))),
-    h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
-    it.reply && !compact ? h('p', { class: 'fd-snippet is-answer fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
-    it.type === 'card' && it.stage === 'gated' && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why) : null,
-    hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why, hintFor(it).model ? h('span', { class: 'fd-hint-by', 'data-hint-by': '1' }, ' (' + modelLine(hintFor(it)) + ')') : null) : null,
-    it.type === 'card' ? h('p', { class: 'fd-book' },
-      h('span', { class: 'fd-kindmark' }, iconEl(it.kind.icon), it.kind.word),
-      // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
-      matchMedia('(pointer: coarse)').matches ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : refChip(it.card),
-      it.withWho && !compact ? h('span', { class: 'fd-with' }, faceEl(it.withWho), it.withWho) : null) : null,
-    compact ? null : h('div', { class: 'fd-quicks' }, rowActions(it)));
+  const hint = hintFor(it);
+  const open = (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } };
+  return html`<article ref=${ref} class=${'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '')} data-sel=${it.key} data-key=${it.key} tabindex="0" aria-current=${sel ? 'true' : null} onClick=${() => select(it.key)} onKeyDown=${open}>
+    ${it.unread ? html`<span class="fd-unseen" role="img" aria-label="Not read yet"></span>` : null}
+    <p class="fd-meta">
+      ${stagePip(it)}
+      ${it.project ? html`<span class="fd-where-chip">${tile(it.project, 'is-small')}${baseName(it.project)}</span>` : null}
+      ${it.type === 'ask' ? html`<span class="fd-with">${face(it.ask.from)}${it.ask.from}</span>` : null}
+      <span class="fd-time">${ago(it.ts)}</span>
+    </p>
+    <p class=${it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip'}>${plain(it.text)}</p>
+    ${it.reply ? html`<p class="fd-snippet is-answer fd-clip"><span class="fd-snippet-who">${it.reply.from + ' answered '}</span>${plain(it.reply.body)}</p>` : null}
+    ${it.type === 'card' && it.stage === 'gated' ? html`<p class="fd-snippet fd-clip" data-gate="1"><span class="fd-snippet-who">${it.card.needsOwner.by + ' needs you: '}</span>${it.card.needsOwner.why}</p>` : null}
+    ${hint ? html`<p class="fd-snippet fd-clip" data-hint="1"><span class="fd-snippet-who">${'The clerk suggests ' + baseName(hint.project) + ': '}</span>${hint.why}${hint.model ? html`<span class="fd-hint-by" data-hint-by="1">${' (' + modelLine(hint) + ')'}</span>` : null}</p>` : null}
+    ${it.type === 'card' ? html`<p class="fd-book">
+      <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
+      ${matchMedia('(pointer: coarse)').matches ? html`<span class="fd-ref is-flat">${refWord(it.card)}</span>` : refChip(it.card)}
+      ${it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : null}
+    </p>` : null}
+    <div class="fd-quicks">${rowActions(it)}</div>
+  </article>`;
 }
-const emptyEl = (text) => h('p', { class: 'fd-empty' }, text);
-const loadingEl = () => h('p', { class: 'fd-empty fd-loading' }, h('span', { class: 'kit-spin', role: 'img', 'aria-label': 'Loading' }), 'Loading');
+const rows = (items) => items.map((it) => html`<${Row} key=${it.key} it=${it}/>`);
 function group(title, items, emptyText, extra, id) {
-  return h('section', { class: 'fd-group', 'data-group': id || null }, h('h2', {}, title, h('span', { class: 'fd-count' }, String(items.length)), extra || null), items.length ? items.map((it) => row(it)) : emptyEl(emptyText));
+  return html`<section class="fd-group" data-group=${id || null} key=${'group:' + (id || title)}>
+    <h2>${title}<span class="fd-count">${String(items.length)}</span>${extra || null}</h2>
+    ${items.length ? rows(items) : empty(emptyText)}
+  </section>`;
 }
 
-// the four views
+// the five views
 
 function listView(items) {
   const rank = (it) => it.stage === 'gated' ? 2 : it.stage === 'asked' ? 1 : 0;
@@ -788,12 +804,15 @@ function listView(items) {
   const out = items.filter((it) => !needsYou(it) && it.stage !== 'draft' && it.stage !== 'done').sort(byTime);
   const finished = items.filter((it) => it.stage === 'done').sort(byTime);
   state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
-  const toggle = h('button', { type: 'button', class: 'kit-btn fd-group-toggle', 'aria-expanded': String(state.showDone), on: { click: () => { state.showDone = !state.showDone; drawAll(true); } } }, state.showDone ? 'Hide' : 'Show', iconEl('chevron', 'fd-chev'));
+  const toggle = html`<button type="button" class="kit-btn fd-group-toggle" aria-expanded=${String(state.showDone)} onClick=${() => { state.showDone = !state.showDone; drawAll(true); }}>${state.showDone ? 'Hide' : 'Show'}${icon('chevron', 'fd-chev')}</button>`;
   return [
     group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you.', null, 'you'),
     drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
     group('Out with agents', out, 'Nothing is out with an agent.', null, 'out'),
-    h('section', { class: 'fd-group', 'data-group': 'done' }, h('h2', {}, 'Done', h('span', { class: 'fd-count' }, String(finished.length)), finished.length ? toggle : null), state.showDone ? finished.map((it) => row(it)) : null),
+    html`<section class="fd-group" data-group="done" key="group:done">
+      <h2>Done<span class="fd-count">${String(finished.length)}</span>${finished.length ? toggle : null}</h2>
+      ${state.showDone ? rows(finished) : null}
+    </section>`,
   ];
 }
 
@@ -809,17 +828,21 @@ function tableView(items) {
   const col = COLS.find((c) => c.id === state.sort.by) || COLS.find((c) => c.id === 'updated');
   const sorted = [...items].sort((a, b) => { const x = col.get(a), y = col.get(b); return (x < y ? -1 : x > y ? 1 : 0) * state.sort.dir; });
   state.order = sorted.map((it) => it.key);
-  const head = h('tr', {}, COLS.map((c) => h('th', { scope: 'col', 'aria-sort': state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null },
-    h('button', { type: 'button', class: 'kit-btn fd-th', on: { click: () => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(true); } } }, c.title, state.sort.by === c.id ? iconEl('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : iconEl('sort', 'fd-sort-idle')))));
-  const body = sorted.map((it) => h('tr', { class: 'fd-tr' + (state.sel === it.key ? ' is-sel' : '') + (it.unread ? ' is-unread' : ''), 'data-sel': it.key, tabindex: '0', on: { click: () => select(it.key), keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); select(it.key, { focus: true }); } } } },
-    h('td', {}, stagePip(it)),
-    h('td', { class: 'fd-td-text' }, h('span', { class: 'fd-voice fd-clip' }, plain(it.text))),
-    h('td', {}, it.project ? h('span', { class: 'fd-where-chip' }, tileEl(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-quiet' }, 'Unsorted')),
-    h('td', { class: 'fd-time' }, ago(it.ts)),
-    h('td', {}, it.withWho ? h('span', { class: 'fd-with' }, faceEl(it.withWho), it.withWho) : null),
-    h('td', {}, h('span', { class: 'fd-kindmark' }, iconEl(it.kind.icon), it.kind.word))));
-  if (!sorted.length) return [emptyEl('No cards match. Clear the search or pick another place.')];
-  return [h('div', { class: 'fd-table-wrap' }, h('table', { class: 'fd-table' }, h('thead', {}, head), h('tbody', {}, body)))];
+  if (!sorted.length) return [empty('No cards match. Clear the search or pick another place.')];
+  const sortBy = (c) => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(true); };
+  const head = COLS.map((c) => html`<th scope="col" aria-sort=${state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null}>
+    <button type="button" class="kit-btn fd-th" onClick=${() => sortBy(c)}>${c.title}${state.sort.by === c.id ? icon('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : icon('sort', 'fd-sort-idle')}</button>
+  </th>`);
+  const open = (it) => (e) => { if (e.key === 'Enter') { e.preventDefault(); select(it.key, { focus: true }); } };
+  const body = sorted.map((it) => html`<tr key=${it.key} class=${'fd-tr' + (state.sel === it.key ? ' is-sel' : '') + (it.unread ? ' is-unread' : '')} data-sel=${it.key} tabindex="0" onClick=${() => select(it.key)} onKeyDown=${open(it)}>
+    <td>${stagePip(it)}</td>
+    <td class="fd-td-text"><span class="fd-voice fd-clip">${plain(it.text)}</span></td>
+    <td>${it.project ? html`<span class="fd-where-chip">${tile(it.project, 'is-small')}${baseName(it.project)}</span>` : html`<span class="fd-quiet">Unsorted</span>`}</td>
+    <td class="fd-time">${ago(it.ts)}</td>
+    <td>${it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : null}</td>
+    <td><span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span></td>
+  </tr>`);
+  return [html`<div class="fd-table-wrap" key="table"><table class="fd-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`];
 }
 
 function boardView(items) {
@@ -827,10 +850,13 @@ function boardView(items) {
   state.order = cols.flatMap((c) => c.items.map((it) => it.key));
   // One button per lane, so a lane past the edge of a narrow board is a press away.
   const jump = (id) => { const lane = document.querySelector('.fd-lane[data-lane="' + id + '"]'); if (lane) lane.scrollIntoView({ block: 'nearest', inline: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
-  return [h('nav', { class: 'fd-lanejumps', 'aria-label': 'Jump to a lane' }, cols.map((c) => h('button', { type: 'button', class: 'kit-btn fd-lanejump' + (c.id === 'you' && c.items.length ? ' is-you' : ''), on: { click: () => jump(c.id) } }, c.title, h('span', { class: 'fd-count' }, String(c.items.length))))),
-    h('div', { class: 'fd-board' }, cols.map((c) => h('section', { class: 'fd-lane', 'data-lane': c.id },
-    h('h2', {}, c.title, h('span', { class: 'fd-count' }, String(c.items.length))),
-    c.items.length ? c.items.map((it) => row(it)) : emptyEl(c.empty))))];
+  return [
+    html`<nav class="fd-lanejumps" aria-label="Jump to a lane" key="jumps">${cols.map((c) => html`<button type="button" class=${'kit-btn fd-lanejump' + (c.id === 'you' && c.items.length ? ' is-you' : '')} onClick=${() => jump(c.id)}>${c.title}<span class="fd-count">${String(c.items.length)}</span></button>`)}</nav>`,
+    html`<div class="fd-board" key="board">${cols.map((c) => html`<section class="fd-lane" data-lane=${c.id} key=${c.id}>
+      <h2>${c.title}<span class="fd-count">${String(c.items.length)}</span></h2>
+      ${c.items.length ? rows(c.items) : empty(c.empty)}
+    </section>`)}</div>`,
+  ];
 }
 
 const HAPPENED = { created: ['pencil', 'You wrote'], sent: ['send', 'Went out'], reply: ['reply', 'answered'], progress: ['work', 'said'], notice: ['clock', 'Reminder'] };
@@ -848,19 +874,29 @@ function recentView() {
   const q = state.query.trim().toLowerCase();
   const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || searchable(e).includes(q)));
   state.order = [...new Set(list.map((e) => 'card:' + e.card.id))];
-  if (!list.length) return [emptyEl('Nothing has happened yet. Cards and answers are listed here as they come.')];
+  if (!list.length) return [empty('Nothing has happened yet. Cards and answers are listed here as they come.')];
   const out = [];
+  const keys = new Map();
   let day = '';
   for (const e of list) {
     const d = dayWord(e.ts);
-    if (d !== day) { day = d; out.push(h('h2', { class: 'fd-day' }, d)); }
+    if (d !== day) { day = d; out.push(html`<h2 class="fd-day" key=${'day:' + d}>${d}</h2>`); }
     const [ic, word] = e.about === 'goal' ? ['goal', 'Filed on the goal'] : e.about === 'proposal' ? ['goal', 'gcc proposal'] : HAPPENED[e.kind] || HAPPENED.sent;
     const key = 'card:' + e.card.id;
     const lead = e.kind === 'reply' || e.kind === 'progress' ? e.from + ' ' + word : word;
-    out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },
-      h('span', { class: 'fd-event-icon' }, iconEl(ic)),
-      h('p', { class: 'fd-meta' }, h('span', { class: 'fd-event-lead' }, lead), h('span', { class: 'fd-kindmark' }, iconEl(kindOf(e.card.verb).icon), kindOf(e.card.verb).word), e.card.project ? h('span', { class: 'fd-where-chip' }, tileEl(e.card.project, 'is-small'), baseName(e.card.project)) : null, h('span', { class: 'fd-time' }, clock(new Date(e.ts * 1000)))),
-      h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(eventWords(e)))));
+    // Each event keeps its own element as newer ones arrive above it; two alike in the same second are told apart by count.
+    const id = [e.card.id, e.ts, e.kind, e.from].join(':');
+    keys.set(id, (keys.get(id) || 0) + 1);
+    out.push(html`<article key=${id + ':' + keys.get(id)} class=${'fd-event' + (state.sel === key ? ' is-sel' : '')} data-sel=${key} tabindex="0" onClick=${() => select(key)} onKeyDown=${(ev) => { if (ev.key === 'Enter') select(key, { focus: true }); }}>
+      <span class="fd-event-icon">${icon(ic)}</span>
+      <p class="fd-meta">
+        <span class="fd-event-lead">${lead}</span>
+        <span class="fd-kindmark">${icon(kindOf(e.card.verb).icon)}${kindOf(e.card.verb).word}</span>
+        ${e.card.project ? html`<span class="fd-where-chip">${tile(e.card.project, 'is-small')}${baseName(e.card.project)}</span>` : null}
+        <span class="fd-time">${clock(new Date(e.ts * 1000))}</span>
+      </p>
+      <p class=${(e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip'}>${plain(eventWords(e))}</p>
+    </article>`);
   }
   return out;
 }
@@ -870,40 +906,42 @@ function journalView() {
   const d = state.data;
   state.order = [];
   const places = d.projects.filter((p) => !state.filter || p.path === state.filter);
-  if (state.filter === 'unsorted' || !places.length) return [emptyEl('A journal belongs to a place. Pick one on the left, or wait for an agent to start working in a folder.')];
+  if (state.filter === 'unsorted' || !places.length) return [empty('A journal belongs to a place. Pick one on the left, or wait for an agent to start working in a folder.')];
+  const line = (l) => {
+    const kind = l.src.split(':')[0];
+    const [ic, word] = JOURNAL_SOURCE[kind] || JOURNAL_SOURCE.card;
+    const ref = l.src.slice(kind.length + 1);
+    const text = kind === 'card'
+      ? html`<button type="button" class="fd-jtext fd-jlink" data-tip="Open this card" onClick=${() => select('card:' + ref)}><span>${l.text}</span>${icon('chevron', 'fd-jgo')}</button>`
+      : html`<span class="fd-jtext">${l.text}</span>`;
+    return html`<li class="fd-jline" data-src=${l.src}><span class="fd-jsrc" data-tip=${word + ' ' + ref} aria-label=${word + ' ' + ref}>${icon(ic)}</span>${text}<span class="fd-time">${ago(l.ts)}</span></li>`;
+  };
+  const retry = (p) => { state.journalFailed[p.slug] = false; drawAll(true); loadJournals(true); };
   return places.map((p) => {
     const j = state.journals[p.slug];
-    const head = h('h2', { class: 'fd-journal-head' }, tileEl(p.path, 'is-small'), h('span', {}, p.slug),
-      p.live.length ? h('span', { class: 'fd-journal-who' }, agentDotsEl(p), p.live.map((s) => s.alias).join(', ')) : null);
-    if (!j) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, state.journalFailed[p.slug]
-      ? h('div', { class: 'fd-empty fd-retry' }, h('span', {}, 'The journal for this place could not be read.'), buttonEl('Try again', 'clock', () => { state.journalFailed[p.slug] = false; drawAll(true); loadJournals(true); }))
-      : loadingEl());
-    const total = JOURNAL_PARTS.reduce((n, part) => n + j.sections[part.id].lines.length, 0);
-    if (!total) return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, emptyEl('Nothing recorded here this week: no commits, goal rows or cards.'));
-    const line = (l) => {
-      const kind = l.src.split(':')[0];
-      const [ic, word] = JOURNAL_SOURCE[kind] || JOURNAL_SOURCE.card;
-      const ref = l.src.slice(kind.length + 1);
-      const mark = h('span', { class: 'fd-jsrc', 'data-tip': word + ' ' + ref, 'aria-label': word + ' ' + ref }, iconEl(ic));
-      const text = kind === 'card'
-        ? h('button', { type: 'button', class: 'fd-jtext fd-jlink', 'data-tip': 'Open this card', on: { click: () => select('card:' + ref) } }, h('span', {}, l.text), iconEl('chevron', 'fd-jgo'))
-        : h('span', { class: 'fd-jtext' }, l.text);
-      return h('li', { class: 'fd-jline', 'data-src': l.src }, mark, text, h('span', { class: 'fd-time' }, ago(l.ts)));
-    };
-    return h('section', { class: 'fd-journal', 'data-journal': p.slug }, head, h('div', { class: 'fd-journal-grid' }, JOURNAL_PARTS.map((part) => {
-      const s = j.sections[part.id];
-      return h('div', { class: 'fd-jpart', 'data-part': part.id },
-        h('h3', {}, iconEl(part.icon), part.title, s.lines.length ? h('span', { class: 'fd-count', 'data-tip': s.more ? 'The latest ' + s.lines.length + ' of ' + (s.lines.length + s.more) : null }, s.more ? s.lines.length + ' of ' + (s.lines.length + s.more) : String(s.lines.length)) : null),
-        s.lines.length ? h('ul', {}, s.lines.map(line)) : h('p', { class: 'fd-jnone' }, 'Nothing'),
-        null);
-    })));
+    const head = html`<h2 class="fd-journal-head">
+      ${tile(p.path, 'is-small')}<span>${p.slug}</span>
+      ${p.live.length ? html`<span class="fd-journal-who">${agentDots(p)}${p.live.map((s) => s.alias).join(', ')}</span>` : null}
+    </h2>`;
+    const total = j ? JOURNAL_PARTS.reduce((n, part) => n + j.sections[part.id].lines.length, 0) : 0;
+    const body = !j
+      ? (state.journalFailed[p.slug] ? html`<div class="fd-empty fd-retry"><span>The journal for this place could not be read.</span>${button('Try again', 'clock', () => retry(p))}</div>` : loading())
+      : !total ? empty('Nothing recorded here this week: no commits, goal rows or cards.')
+      : html`<div class="fd-journal-grid">${JOURNAL_PARTS.map((part) => {
+        const s = j.sections[part.id];
+        return html`<div class="fd-jpart" data-part=${part.id}>
+          <h3>${icon(part.icon)}${part.title}${s.lines.length ? html`<span class="fd-count" data-tip=${s.more ? 'The latest ' + s.lines.length + ' of ' + (s.lines.length + s.more) : null}>${s.more ? s.lines.length + ' of ' + (s.lines.length + s.more) : String(s.lines.length)}</span>` : null}</h3>
+          ${s.lines.length ? html`<ul>${s.lines.map(line)}</ul>` : html`<p class="fd-jnone">Nothing</p>`}
+        </div>`;
+      })}</div>`;
+    return html`<section class="fd-journal" data-journal=${p.slug} key=${p.slug}>${head}${body}</section>`;
   });
 }
 // A journal costs a few commands to build, so it is read when the view opens and then twice a minute.
 let journalAt = 0;
-async function loadJournals(now) {
+async function loadJournals(force) {
   if (state.view !== 'journal' || !state.data) return;
-  if (!now && Date.now() - journalAt < 30000) return;
+  if (!force && Date.now() - journalAt < 30000) return;
   journalAt = Date.now();
   await Promise.all(state.data.projects.map(async (p) => {
     try { state.journals[p.slug] = (await api('/api/projects/' + encodeURIComponent(p.slug) + '/journal')).journal; state.journalFailed[p.slug] = false; }
@@ -911,6 +949,32 @@ async function loadJournals(now) {
   }));
   drawAll(false);
 }
+
+// The middle of the page: a note when a filter hides cards, then the chosen view of them.
+function View() {
+  const d = state.data;
+  if (!d) return state.failed ? empty('Not loaded yet.') : loading();
+  const items = now.items;
+  const shown = now.shown;
+  // A filter is always said out loud, with what it hides and a way out.
+  const hidden = items.filter(needsYou).length - shown.filter(needsYou).length;
+  const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
+  const clear = () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); };
+  const note = state.filter || state.query.trim() ? html`<p class="fd-filter" key="filter">
+    <span>${(where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')}</span>
+    ${button('Show everything', 'all', clear)}
+  </p>` : null;
+  const view = state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown);
+  return [note, ...view];
+}
+
+function stagePipEl(it) {
+  const s = STAGES[it.stage];
+  const other = it.type === 'card' ? foreignWriter(it.card) : null;
+  if (other) return h('span', { class: 'fd-pip is-warn', 'data-foreign': '1' }, iconEl('alert'), 'Draft by ' + other);
+  return h('span', { class: 'fd-pip' + (s.tone ? ' is-' + s.tone : '') }, iconEl(s.icon), s.word);
+}
+const emptyEl = (text) => h('p', { class: 'fd-empty' }, text);
 
 // the rail of places
 
@@ -1169,10 +1233,10 @@ function detailBody(it) {
 // The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
 function detailHead(it) {
   const close = quickEl('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc');
-  if (it.type !== 'card') return h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePip(it)), close);
+  if (it.type !== 'card') return h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePipEl(it)), close);
   const first = plain(it.card.text).split('\n')[0];
   return h('div', { class: 'fd-detail-head' },
-    h('div', { class: 'fd-detail-id' }, refChip(it.card, true), h('h2', { class: 'fd-detail-title', title: first }, first)),
+    h('div', { class: 'fd-detail-id' }, refChipEl(it.card, true), h('h2', { class: 'fd-detail-title', title: first }, first)),
     h('div', { class: 'fd-detail-tools' }, cardTools(it.card), close));
 }
 function drawDetail(force) {
@@ -1242,10 +1306,11 @@ function focusDraft(key) { const a = document.querySelector('[data-draft="' + ke
 const now = { items: [], shown: [] };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
-const REGIONS = [['fd-rail', Rail]];
+const REGIONS = [['fd-rail', Rail], ['fd-view', View]];
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
+  if (state.data) $('fd-view').dataset.view = state.view;
   for (const [id, Region] of REGIONS) render(html`<${Region}/>`, $(id));
   markClipped(document);
 }
@@ -1270,22 +1335,8 @@ function health(tone, words) {
 }
 function drawAll(force) {
   paint();
-  const items = now.items;
   drawPlace();
-  const shown = now.shown;
   const d = state.data;
-  const sig = d ? JSON.stringify([state.view, shown, state.sel, state.sort, state.showDone, state.view === 'recent' ? d.recent : 0, state.filter, state.query, state.view === 'journal' ? [state.journals, state.journalFailed, d.projects] : 0]) : 'loading';
-  zone('fd-view', sig, () => {
-    if (!d) return [state.failed ? emptyEl('Not loaded yet.') : loadingEl()];
-    $('fd-view').dataset.view = state.view;
-    // A filter is always said out loud, with what it hides and a way out.
-    const hidden = items.filter(needsYou).length - shown.filter(needsYou).length;
-    const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
-    const note = state.filter || state.query.trim() ? h('p', { class: 'fd-filter' },
-      h('span', {}, (where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')),
-      buttonEl('Show everything', 'all', () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); })) : null;
-    return [note, state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown)];
-  }, force);
   drawDetail(force);
   if (d) {
     state.settled = true;
@@ -1455,7 +1506,7 @@ const hover = { el: null, timer: 0, key: null };
 function hoverCard(it) {
   const s = STAGES[it.stage];
   const chips = h('p', { class: 'fd-hover-chips' },
-    stagePip(it),
+    stagePipEl(it),
     h('span', { class: 'fd-kindmark' }, iconEl(it.kind.icon), it.kind.word),
     it.project ? h('span', { class: 'fd-where-chip' }, tileEl(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-where-chip' }, tileEl(null, 'is-small'), 'Unsorted'),
     it.type === 'ask' ? h('span', { class: 'fd-with' }, faceEl(it.ask.from), it.ask.from) : it.withWho ? h('span', { class: 'fd-with' }, faceEl(it.withWho), it.withWho) : null,
