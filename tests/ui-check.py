@@ -691,6 +691,18 @@ def read_notes(url, browser):
     page.reload()
     page.wait_for_selector(".fd-row")
     row("unsent words keep the kind they were written as after a reload", page.locator(".fd-kind[aria-checked='true']").inner_text().strip() == "Note", page.locator(".fd-kind[aria-checked='true']").inner_text())
+    # After that note is sent, words typed into the fresh Task box come back as a task, not as the note before them.
+    page.locator("#fd-text").focus()
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_timeout(200)
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    page.locator("#fd-text").fill("a task for later")
+    page.wait_for_timeout(100)
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    kind = page.locator(".fd-kind[aria-checked='true']").inner_text().strip()
+    row("words typed after a sent note come back as the kind they were typed as", kind == "Task", kind)
     ctx.close()
 
     read_elsewhere = copy.deepcopy(FULL)

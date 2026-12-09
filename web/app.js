@@ -75,7 +75,7 @@ const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
   // Words left unsent in the box keep the kind they were written as, so a restored note is not sent as a task.
-  verb: stored('fd-scratch', '').trim() && KINDS.some((k) => k.verb === stored('fd-verb', '')) ? stored('fd-verb', 'task') : 'task',
+  verb: stored('fd-scratch', '').trim() && KINDS.some((k) => k.verb === stored('fd-scratch-kind', '')) ? stored('fd-scratch-kind', 'task') : 'task',
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -103,13 +103,14 @@ function pendingReads() {
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(READ)) out.push(k.slice(READ.length)); } } catch (e) { /* private mode */ }
   return out;
 }
-const holdRead = (m) => { try { localStorage.setItem(READ + m, '1'); } catch (e) { /* private mode */ } };
+const holdRead = (m) => { try { localStorage.setItem(READ + m, '1'); return true; } catch (e) { return false; } };
 const dropRead = (m) => { try { localStorage.removeItem(READ + m); } catch (e) { /* private mode */ } };
 // Reads from before the desk kept them were one shared list; each becomes its own key and is sent like any other.
 (() => {
   const old = stored('fd-seen', null);
   if (!Array.isArray(old)) return;
-  for (const m of old) if (typeof m === 'string') holdRead(m);
+  // The old list goes only once every read in it has its own key; storage that is full keeps it for next time.
+  if (!old.every((m) => typeof m !== 'string' || holdRead(m))) return;
   try { localStorage.removeItem('fd-seen'); } catch (e) { /* private mode */ }
 })();
 const seen = new Set(pendingReads());
@@ -274,11 +275,19 @@ async function act(fn) {
 }
 // What the owner has read is kept on the desk, so the phone, the terminal and this page agree.
 // A read stays in this browser until the desk has taken it, and is sent again on each load until then.
+// A send that hangs is given up after ten seconds, so it cannot block the next try or hold a connection.
+function sendReads(marks) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 10000);
+  return api('/api/reads', { marks }, stop.signal)
+    .then(() => marks.forEach(dropRead), () => { /* tried again next load */ })
+    .finally(() => clearTimeout(timer));
+}
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   seen.add(it.mark);
   holdRead(it.mark);
-  api('/api/reads', { marks: [it.mark] }).then(() => dropRead(it.mark), () => { /* sent with the next load */ });
+  sendReads([it.mark]);
 };
 let syncing = false;
 function syncReads(onDesk) {
@@ -286,12 +295,7 @@ function syncReads(onDesk) {
   const pending = pendingReads().slice(0, 500);
   if (syncing || !pending.length) return;
   syncing = true;
-  // A send that hangs is given up after ten seconds, so it cannot block the next try or hold a connection.
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), 10000);
-  api('/api/reads', { marks: pending }, stop.signal)
-    .then(() => pending.forEach(dropRead), () => { /* tried again next load */ })
-    .finally(() => { clearTimeout(timer); syncing = false; });
+  sendReads(pending).finally(() => { syncing = false; });
 }
 function select(key, opts) {
   state.sel = key;
@@ -463,7 +467,9 @@ function openRef(n) {
 
 // the capture box
 
-function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawCapture(); if (focus) $('fd-text').focus(); }
+// Unsent words are kept with the kind they are being written as, and only that kind comes back with them.
+function saveScratch(text) { store('fd-scratch', text); store('fd-scratch-kind', text.trim() ? state.verb : null); }
+function setVerb(verb, focus) { state.verb = verb; if (stored('fd-scratch', '').trim()) store('fd-scratch-kind', verb); drawCapture(); if (focus) $('fd-text').focus(); }
 function setPlace(place) { state.place = place; store('fd-place', place); drawCapture(); }
 
 // Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
@@ -481,7 +487,7 @@ function readMarks() {
     if (proj || sess) { setPlace(proj ? { project: proj.path, session: null } : sess); v = v.slice(at[0].length); }
   }
   if (v !== box.value) box.value = v;
-  store('fd-scratch', box.value);
+  saveScratch(box.value);
 }
 // A line of three or more dashes splits what you wrote into separate cards.
 // Each piece may start with its own kind mark and @place; one without them takes the box's.
@@ -524,7 +530,7 @@ async function submit(asDraft) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
       flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
-    store('fd-scratch', box.value);
+    saveScratch(box.value);
     refresh();
     sending = false;
     drawCapture();
@@ -533,7 +539,7 @@ async function submit(asDraft) {
   try {
     const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
     box.value = '';
-    store('fd-scratch', '');
+    saveScratch('');
     const word = kindOf(state.verb).word;
     flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
     refresh();
