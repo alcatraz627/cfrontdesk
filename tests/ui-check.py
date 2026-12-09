@@ -65,6 +65,8 @@ FULL = dict(
     health=dict(ok=True, broker="up", brokerError=None, held=3, version="0.1.0"),
     closed=dict(cards=[CLOSED]),
     recent=dict(recent=[dict(card=REPLY, kind="reply", **{"from": "worker-7c"}, body=ANSWER, ts=NOW - 280),
+                        # A reminder exactly as the ipc broker writes it, message id and routing word included.
+                        dict(card=REPLY, kind="notice", **{"from": "ipc"}, body='NO REPLY YET \u2014 msg-02572b191db24cac to "proj:/Users/someone/Code/alpha" has had no reply for 30m.', ts=NOW - 290),
                         dict(card=REPLY, kind="sent", **{"from": "user"}, body=REPLY["text"], ts=NOW - 320),
                         dict(card=CLOSED, kind="created", **{"from": "user"}, body=CLOSED["text"], ts=NOW - 90000)]),
 )
@@ -415,6 +417,13 @@ def owner_notes(url, browser):
     row("the toast clears itself after a few seconds", page.locator("#fd-sent").inner_text() == "")
     bars = page.evaluate("""(() => [...document.querySelectorAll('.fd-back, .fd-snippet, .fd-lane, .fd-notice')].filter((el) => { const s = getComputedStyle(el); const w = ['Top', 'Right', 'Bottom', 'Left'].map((k) => parseFloat(s['border' + k + 'Width'])); const c = ['Top', 'Right', 'Bottom', 'Left'].map((k) => s['border' + k + 'Color']); return new Set(w).size > 1 || new Set(c).size > 1; }).map((el) => el.className))()""")
     row("no answer, snippet, lane or notice has a coloured bar on one side", not bars, bars)
+    page.locator(".fd-manage").click()
+    page.locator("#fd-place").click()
+    page.wait_for_timeout(250)
+    dots = page.evaluate("""(() => [...document.querySelectorAll('body *')].filter((el) => el.offsetParent && getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.className))()""")
+    row("nothing on the page or in the place manager and picker is cut with dots", not dots, dots)
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
     page.keyboard.press("3")
     page.wait_for_timeout(200)
     hues = page.evaluate("""(() => { const c = document.createElement('canvas').getContext('2d'); const rgb = (sel) => { const el = document.querySelector(sel); if (!el) return null; c.fillStyle = getComputedStyle(el).backgroundColor; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); }; return { warn: rgb('.fd-row.is-warn'), bad: rgb('.fd-row.is-bad') }; })()""")
@@ -651,6 +660,8 @@ def main(url, browser):
     row("the board scrolls inside its own box, not the page", over["page"] <= 0, over)
     shot(page, "board-dark-1440")
     page.keyboard.press("4")
+    rtext = page.locator("#fd-view").inner_text()
+    row("a broker reminder in Recent reads as words, with no message id or routing word", "Still not answered" in rtext and "msg-" not in rtext and "proj:" not in rtext and "NO REPLY" not in rtext, rtext[:200])
     row("4 shows what happened, newest first, under a day", page.locator(".fd-day").first.inner_text() == "Today" and "worker-7c answered" in page.locator(".fd-event").first.inner_text())
     shot(page, "recent-dark-1440")
     page.keyboard.press("1")

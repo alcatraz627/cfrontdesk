@@ -180,6 +180,8 @@
     const letters = (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
     return h('span', { class: 'fd-tile ' + (cls || ''), style: '--h:' + hueOf(path), 'aria-hidden': 'true' }, letters);
   }
+  // A folder under the owner's home reads with ~ in place of the home path.
+  const homePath = (path) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
   const face = (alias) => h('span', { class: 'fd-face', 'aria-hidden': 'true' }, alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase());
 
   // The agent a card went to, when it went to one by name. A card sent to a place is already labelled with that place.
@@ -819,7 +821,7 @@
       out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },
         h('span', { class: 'fd-event-icon' }, icon(ic)),
         h('p', { class: 'fd-meta' }, h('span', { class: 'fd-event-lead' }, lead), h('span', { class: 'fd-kindmark' }, icon(kindOf(e.card.verb).icon), kindOf(e.card.verb).word), e.card.project ? h('span', { class: 'fd-where-chip' }, tile(e.card.project, 'is-small'), baseName(e.card.project)) : null, h('span', { class: 'fd-time' }, clock(new Date(e.ts * 1000)))),
-        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, e.kind === 'sent' || e.kind === 'created' ? e.card.text : e.body)));
+        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(e.kind === 'sent' || e.kind === 'created' ? e.card.text : e.kind === 'notice' && e.from !== 'frontdesk' ? 'Still not answered' : e.body))));
     }
     return out;
   }
@@ -967,10 +969,10 @@
         return b;
       })() : null;
       return h('section', { class: 'fd-placerow', 'data-place-row': p.path },
-        tile(p.path), h('div', { class: 'fd-placerow-text' }, nameCell(p), h('span', { class: 'fd-placerow-path' }, p.path)),
+        tile(p.path), h('div', { class: 'fd-placerow-text' }, nameCell(p), h('span', { class: 'fd-placerow-path' }, homePath(p.path))),
         agentDots(p), p.open ? h('span', { class: 'fd-pick-count', 'data-tip': p.open + ' open' }, String(p.open)) : null, merge);
     });
-    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), addPlaceButton(), close),
+    return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), h('div', { class: 'fd-sheet-tools' }, addPlaceButton(), close)),
       rows.length ? h('div', { class: 'fd-placerows' }, rows) : empty('No places yet.')];
   }
   // Move, Copy and a gcc proposal are rare, so they are quiet tools in the open card's head, not rows in its body.
