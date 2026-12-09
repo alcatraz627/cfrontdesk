@@ -1031,11 +1031,11 @@ function TileRow({ it }) {
     </article>`;
   }
   if (g === 'new') {
-    // An answer can reach the cards before the waiting list has its words; the card's own words stand in until it does.
+    // An answer can reach the cards before the waiting list has its words; until it does, the owner's own question shows, labelled as theirs.
     const r = it.reply;
     return html`<article ref=${ref} ...${props} style=${hueStyle(it.project)}>
       <p class="fd-cardhead">${unseenDot(it)}${tile(it.project, 'is-small')}<b class="fd-agent">${r ? r.from : (it.withWho || baseName(it.project) || 'Agent')}</b><span class="fd-verb">answered</span>${laneChip(card)}${timeOf(r ? r.ts : it.ts)}</p>
-      <div class="fd-snippet is-answer fd-answer"><p class="fd-answer-text fd-clip3">${plain(r ? r.body : it.text)}</p></div>
+      <div class="fd-snippet is-answer fd-answer"><p class="fd-answer-text fd-clip3">${r ? plain(r.body) : html`<span class="fd-snippet-who">You asked </span>${plain(it.text)}`}</p></div>
       ${r ? html`<p class="fd-you fd-fade-x"><b>You:</b> ${plain(it.text)}</p>` : null}
       <p class="fd-book">${kindMark(it)}${refFor(card)}</p>
       <div class="fd-quicks">${rowActions(it, true)}</div>

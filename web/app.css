@@ -180,6 +180,8 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 .fd-snippet[data-gate="1"] .fd-snippet-who { color: var(--warn-line); }
 .fd-snippet[data-hint="1"] { background: color-mix(in srgb, var(--info-line) 9%, var(--surface)); }
 .fd-snippet-who { color: var(--text-2); font-weight: 600; }
+/* The owner's own question, standing in for an answer the desk has not listed yet, is labelled small and apart. */
+.fd-answer-text .fd-snippet-who { margin-right: 6px; font-size: 0.72em; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-2); }
 .fd-book { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; margin: 5px 0 0; font-size: var(--fd-micro); color: var(--text-2); }
 .fd-book .fd-kindmark .kit-i { width: calc(12px * var(--t)); height: calc(12px * var(--t)); color: var(--dim); }
 .fd-clip { max-height: 2.9em; overflow: hidden; }

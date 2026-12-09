@@ -1333,6 +1333,10 @@ def redesign_notes(url, browser):
     ctx, page, mode, errors = open_page(browser, url, data=lagging)
     tile_r1 = page.locator(".fd-group[data-group='new'] .fd-row[data-sel='card:r1']")
     row("an answered card with no reply in the waiting list still draws as a new answer", tile_r1.count() == 1 and not errors and "Which port" in tile_r1.inner_text(), (errors, tile_r1.all_inner_texts()))
+    # The owner's words are never drawn as the agent's: the stand-in text is labelled as the question.
+    answer_block = tile_r1.locator(".fd-answer").inner_text() if tile_r1.count() else ""
+    row("with no reply yet, the owner's question is labelled as theirs and not read as the agent's answer", answer_block.lower().startswith("you asked") and "Which port" in answer_block and "You:" not in tile_r1.inner_text(), answer_block)
+    shot(page, "new-answer-no-reply-dark-1440", full=False)
     ctx.close()
 
     # Leaving a card marks the reply the pane drew, not a newer one a poll brought in that the pane has not drawn.
