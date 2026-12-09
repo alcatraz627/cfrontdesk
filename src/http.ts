@@ -14,6 +14,7 @@ import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
+import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
 import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
 import { verifyRequest, verifySignature } from "./sign.ts";
 
@@ -45,6 +46,8 @@ export interface Deps {
   journal: JournalSources;
   /** Turning a card into a gcc proposal. Absent means the feature is off. */
   proposals?: ProposalConfig;
+  /** The rules file that says which Mac folders the phone may open. Unset means opening files is off. */
+  openRules?: string;
 }
 
 export class HttpError extends Error {
@@ -331,6 +334,31 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       } catch (e) {
         throw new HttpError(400, "bad_file", e instanceof Error ? e.message : "the file could not be stored");
       }
+    }
+
+    if ((path === "/api/open" || path === "/api/open/raw") && req.method === "GET") {
+      if (!d.openRules) throw new HttpError(404, "not_found", "opening files is off");
+      const { rules } = loadRules(d.openRules);
+      let opened: Opened;
+      try {
+        opened = openPath(url.searchParams.get("path") ?? "", rules);
+      } catch (e) {
+        if (!(e instanceof OpenError)) throw e;
+        const status = { not_found: 404, outside: 403, secret: 403, too_large: 413, bad_path: 400 }[e.code];
+        throw new HttpError(status, e.code, e.message);
+      }
+      if (path === "/api/open") return json(opened);
+      if (opened.kind === "folder") throw new HttpError(400, "bad_path", "a folder has no bytes; open it as a list");
+      const type = opened.kind === "bytes" ? opened.type : "text/plain";
+      const inline = INLINE.has(type);
+      return new Response(Bun.file(opened.path), {
+        headers: {
+          "content-type": inline ? type : "application/octet-stream",
+          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${opened.name.replace(/["\\\r\n]/g, "")}"`,
+          "x-content-type-options": "nosniff",
+          "cache-control": "private, no-store",
+        },
+      });
     }
 
     if (seg[1] === "files" && seg[2] && req.method === "GET") {
