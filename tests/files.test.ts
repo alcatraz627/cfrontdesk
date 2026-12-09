@@ -116,5 +116,7 @@ describe("files from an agent", () => {
     expect(looksSecret("/Users/me/proj/credentials/config.json")).toBe(true);
     expect(looksSecret("/Users/me/proj/app-secrets/db.json")).toBe(true);
     expect(looksSecret("/Users/me/proj/design-tokens/colors.json")).toBe(false);
+    expect(looksSecret("/Users/me/.claude/.mcp.json")).toBe(true);
+    expect(looksSecret("/Users/me/proj/.claude/settings.local.json")).toBe(true);
   });
 });
