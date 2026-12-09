@@ -5,10 +5,8 @@
 write a card, reply, close. The screen in `bin/desk` only draws and asks; this holds the rows,
 the text, the questions and every call to frontdesk.
 
-The only thing it talks to is the frontdesk HTTP API at FRONTDESK_URL (default
-http://127.0.0.1:5127). It never opens the database. Every change sends the x-frontdesk header
-the service requires and names itself in `by`, so a draft written here is shown as written by
-`desk` and never passed off as typed on the dashboard.
+The owner writes as `desk`. An agent (identified by the environment or a leading
+`--as NAME`) can read cards and write or edit only its own drafts.
 
   Commands the owner types:  list show add edit send close reply assign search projects help
   Steps the screen calls:    ui-rows ui-header ui-keys ui-detail ui-page ui-flow ui-edit ui-new ui-reply
@@ -201,6 +199,8 @@ def whereabouts(card):
     who = "" if route.startswith("proj:") else route
     if s == "draft":
         w = card.get("writtenBy") or {}
+        if AGENT and w.get("by") == BY:
+            return f"Written by you ({BY})"
         if w.get("via") == "api" and w.get("by") != "desk":
             return "Written by %s, not you" % (w.get("by") or "a program")
         return "Unsent draft"
@@ -270,7 +270,7 @@ def view(data, full, width=58):
         lines += _section("thread")
         shown = thread if full else thread[-5:]
         if len(shown) < len(thread):
-            lines.append(paint(DIM, f"(%d earlier lines: {PROGRAM} show FD-%d)" % (len(thread) - len(shown), card["ref"])))
+            lines.append(paint(DIM, f"({len(thread) - len(shown)} earlier lines: {PROGRAM} show FD-{card['ref']})"))
         for e in shown:
             label = {"sent": "you sent", "reply": "reply from %s" % e["from"], "progress": "progress from %s" % e["from"]}.get(e["kind"], e["kind"])
             lines.append(paint(DIM, "%s  " % time.strftime("%b %d %H:%M", time.localtime(e["ts"]))) + paint(CYAN, label))
@@ -429,7 +429,7 @@ def unchanged(card, what, outcome):
     """Stop if someone else changed the card since `card` was read, so a yes or an edit never lands on words the owner did not see."""
     now = fetch_card("FD-%d" % card["ref"])["card"]
     if any(now.get(field) != card.get(field) for field in ("text", "updated", "state", "writtenBy")):
-        raise DeskError(f"FD-%d was changed by someone else while you were %s, so nothing was %s. Look at it again: {PROGRAM} show FD-%d" % (card["ref"], what, outcome, card["ref"]))
+        raise DeskError(f"FD-{card['ref']} was changed by someone else while you were {what}, so nothing was {outcome}. Look at it again: {PROGRAM} show FD-{card['ref']}")
 
 
 def verb_of(word):
@@ -465,7 +465,7 @@ def cmd_edit(args):
     if AGENT and (card["state"] != "draft" or (card.get("writtenBy") or {}).get("by") != BY):
         raise DeskError("You can edit only a draft written by %s." % BY)
     if card["state"] != "draft":
-        raise DeskError(f"FD-%d is %s, not an unsent draft, so its words cannot be rewritten. `{PROGRAM} reply FD-%d` adds more." % (card["ref"], WORDS[stage(card)].lower(), card["ref"]))
+        raise DeskError(f"FD-{card['ref']} is {WORDS[stage(card)].lower()}, not an unsent draft, so its words cannot be rewritten. `{PROGRAM} reply FD-{card['ref']}` adds more.")
     body = {"by": BY}
     if args.verb:
         body["verb"] = verb_of(args.verb)
@@ -502,8 +502,6 @@ def tty_ask(prompt):
     The terminal is DESK_TTY, or /dev/tty. Only a terminal or a FIFO counts: a plain file of answers
     could approve every close and send it is asked about. A FIFO has no screen, so the prompt goes to stderr.
     """
-    if not sys.stdin.isatty() and "DESK_TTY" not in os.environ:
-        return None
     try:
         mode = os.stat(TTY).st_mode
     except OSError:
@@ -634,17 +632,19 @@ VERB_HELP = {
 def cmd_help(args):
     verb = (args.verb or "").strip()
 
-    if verb in ("examples", "help"):
-        print(f"{PROGRAM} {verb}" + (" [command]" if verb == "help" else ""))
+    if verb == "examples":
+        cmd_examples(None)
         return
+    if verb == "help":
+        verb = ""
     if verb in VERB_HELP:
         use, what, ex = VERB_HELP[verb]
         print("%s\n\n%s\n\n%s\n%s" % (paint(BOLD, use), textwrap.fill(what, 78), paint(HEADING_COLOR, "EXAMPLES"), "\n".join("  " + paint(CYAN, e) for e in ex)))
         return
     if verb and verb != "all":
-        raise BadArgument("unknown command")
+        raise BadArgument(f"no command {verb}")
     print("%s %s" % (paint(BOLD, PROGRAM + ":"), "browse the frontdesk board and write, reply to and close its cards"))
-    print(f"\n%s\n  {PROGRAM} [--all] [--project P]   {PROGRAM} [--as NAME] <command> [options]\n" % paint(HEADING_COLOR, "USAGE"))
+    print(f"\n{paint(HEADING_COLOR, 'USAGE')}\n  {PROGRAM} [--all] [--project P]   {PROGRAM} [--as NAME] <command> [options]\n")
     print(paint(HEADING_COLOR, "EXAMPLES"))
     for cmd, what in (("list --json", "read open cards"), ("add --draft idea", "leave a draft"), ("show 12", "read card 12")):
         print("  %-24s %s" % (PROGRAM + " " + cmd, what))
@@ -764,7 +764,7 @@ def ui_flow(step, key):
             if card["state"] != "draft":
                 kit.notice("Not a draft", ["%s is %s." % (label, WORDS[stage(card)].lower()), "Only an unsent draft can be sent."])
             elif len(lines) > BOX_LINES:
-                kit.notice("Too long to show here", ["%s runs to %d lines." % (label, len(lines)), f"Read it with enter, or run: {PROGRAM} send %s" % label])
+                kit.notice("Too long to show here", ["%s runs to %d lines." % (label, len(lines)), f"Read it with enter, or run: {PROGRAM} send {label}"])
             elif kit.dialog("Send %s?" % label, lines, kit.choice(("y", "send", GREEN), ("n", "keep it", CYAN))) in ("y", "Y"):
                 unchanged(card, "deciding", "sent")
                 call("POST", id_path(card, "/send"), {})
@@ -838,6 +838,10 @@ def refusal(verb):
     return f"Only the owner can {verb}. Use {PROGRAM} add."
 
 
+def literal_word(word):
+    return word.lstrip("\0")
+
+
 def parsers():
     """One argument parser per command. Each reads options before or after its words (`edit FD-12 --verb task better`)."""
     p = {}
@@ -848,15 +852,15 @@ def parsers():
         if name in ("list", "projects", "show", "search"):
             s.add_argument("--plain", action="store_true")
         if card:
-            s.add_argument("card")
+            s.add_argument("card", type=literal_word)
         if text:
-            s.add_argument("text", nargs="*", default=[])
+            s.add_argument("text", nargs="*", default=[], type=literal_word)
         for flag in flags:
             if flag in ("--all", "--json", "--draft", "-y", "--dry-run"):
                 dest = "yes" if flag == "-y" else flag.lstrip("-").replace("-", "_")
                 s.add_argument(flag, action="store_true", dest=dest)
             else:
-                s.add_argument(flag, dest=flag.lstrip("-"))
+                s.add_argument(flag, dest=flag.lstrip("-"), type=literal_word)
         s.add_argument("-h", "--help", action="store_true", dest="want_help")
         s.set_defaults(fn=fn, verb_name=name)
         return s
@@ -870,7 +874,7 @@ def parsers():
     verb("reply", cmd_reply, "--dry-run", text=True, card=True)
     verb("assign", cmd_assign, "--project", "--session", "--dry-run", card=True)
     s = verb("search", cmd_search, "--json")
-    s.add_argument("words", nargs="+")
+    s.add_argument("words", nargs="+", type=literal_word)
     verb("projects", cmd_projects, "--json")
     return p
 
@@ -930,10 +934,23 @@ def main(argv):
             return 0
         cmd = parsers().get(word)
         if cmd is None:
-            raise BadArgument("unknown command")
+            raise BadArgument(f"no command {rest[0] if word == 'unknown-command' and rest else word}")
         if rest in (["--help"], ["-h"]):
             cmd_help(argparse.Namespace(verb=word))
             return 0
+        if AGENT and word in ("send", "close", "reply", "assign"):
+            raise DeskError(refusal(word))
+        if word in ("add", "edit", "reply", "search"):
+            # argparse parses intermixed arguments twice. Protect literal words on both passes.
+            literal = False
+            words = []
+            for token in rest:
+                if literal or token == "--as" or token.startswith("--as="):
+                    words.append("\0" + token)
+                else:
+                    words.append(token)
+                    literal = token == "--"
+            rest = words
         args = cmd.parse_intermixed_args(rest)
         if args.want_help:
             cmd_help(argparse.Namespace(verb=args.verb_name))
@@ -941,8 +958,6 @@ def main(argv):
         if getattr(args, "plain", False):
             STATE["color"] = False
         STATE["dry"] = bool(getattr(args, "dry_run", False))
-        if AGENT and word in ("send", "close", "reply", "assign"):
-            raise DeskError(refusal(word))
         args.fn(args)
         return 0
     except DeskError as e:

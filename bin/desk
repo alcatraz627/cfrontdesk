@@ -34,19 +34,22 @@ fi
 
 # Preserve the screen's explicit alias when fzf calls back into the launcher.
 case "${1:-}" in --__*) ;; *) unset DESK_SCREEN_AS ;; esac
-args=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --) args+=("$@"); break ;;
+    --)
+      shift
+      case "${1:-}" in
+        add|edit|reply|search) verb=$1; shift; set -- "$verb" -- "$@" ;;
+      esac
+      break ;;
     --as)
       [ "$#" -ge 2 ] || { printf '%s: --as needs a name\n' "$NAME" >&2; exit 2; }
       shift; export DESK_SCREEN_AS="$1" ;;
     --as=*) export DESK_SCREEN_AS="${1#--as=}" ;;
-    *) args+=("$1") ;;
+    *) break ;;
   esac
   shift
 done
-set -- ${args[@]+"${args[@]}"}
 hp() { "$PY" "$HELPER" "$@"; }
 
 # Run the command that fills the screen once before the screen opens, and say so when it fails.
@@ -71,9 +74,15 @@ screen() {
   after='transform-header("$DESK_SELF" --__header)+refresh-preview+reload("$DESK_SELF" --__rows)'
   local binds=() key action
   if [ "${DESK_SCREEN_AS+x}${CLAUDECODE+x}${CODEX_THREAD_ID+x}" ]; then
+    # Watch for the next key only while a refusal is visible. Even a cursor key
+    # at the end of a line counts, though it changes neither query nor selection.
+    local reset='every(0.1)'
+    export DESK_RESET_FOOTER='transform-footer("$DESK_SELF" --__keys)+unbind(every(0.1))'
+    binds+=(--bind "start:+unbind($reset)"
+      --bind "$reset:transform:"'case "$FZF_KEY" in ctrl-r|ctrl-e|ctrl-n|ctrl-s|ctrl-x) ;; *) echo "$DESK_RESET_FOOTER" ;; esac')
     for key in ctrl-r:reply ctrl-e:edit ctrl-n:add ctrl-s:send ctrl-x:close; do
       action=${key#*:}
-      binds+=(--bind "${key%:*}:transform-footer(\"\$DESK_SELF\" --__refusal $action)")
+      binds+=(--bind "${key%:*}:transform-footer(\"\$DESK_SELF\" --__refusal $action)+rebind($reset)")
     done
   else
     binds=(
@@ -121,6 +130,7 @@ open_screen() {
 }
 
 case "${1:-}" in
+  --__keys)   hp ui-keys ;;
   --__rows)   hp ui-rows ;;
   --__refusal) hp ui-refusal "${2:-}" ;;
   --__header) hp ui-header ;;
@@ -149,8 +159,8 @@ case "${1:-}" in
   *)
     # A bare card number is a look at that card.
     case "$1" in
-      [0-9]*|FD-*|fd-*) hp show "$@" ;;
-      *) hp unknown-command ;;
+      [0-9]*|FD-*|fd-*) hp show "$1" ;;
+      *) hp unknown-command "$1" ;;
     esac
     ;;
 esac

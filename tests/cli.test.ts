@@ -23,6 +23,23 @@ afterEach(() => {
   for (const f of feeders.splice(0)) f.kill();
 });
 
+/** Observe the request at the HTTP boundary, then forward it to this test's scratch desk. */
+function recordPosts() {
+  const posts: { path: string; body: unknown }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const { pathname, search } = new URL(req.url);
+      const body = req.method === "POST" ? await req.text() : undefined;
+      if (body !== undefined) posts.push({ path: pathname, body: JSON.parse(body) });
+      return fetch(rig.app.url + pathname + search, {
+        method: req.method, body, headers: { "content-type": "application/json", "x-frontdesk": req.headers.get("x-frontdesk") ?? "" },
+      });
+    },
+  });
+  return { posts, url: server.url.origin, [Symbol.dispose]() { void server.stop(true); } };
+}
+
 interface Ran {
   code: number;
   out: string;
@@ -42,6 +59,31 @@ async function desk(args: string[], opts: { stdin?: string; tty?: string; url?: 
   });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { code, out, err };
+}
+
+/** A private tmux server gives desk a controlling terminal and lets the test read its actual screen. */
+async function withTerminal(command: string[], check: (key: (key: string) => void, frame: (text: string, absent?: string) => Promise<void>) => Promise<void>, url = rig.app.url) {
+  const socket = "desk-test-" + crypto.randomUUID();
+  const tmux = (...args: string[]) => {
+    const r = Bun.spawnSync(["tmux", "-L", socket, "-f", "/dev/null", ...args]);
+    if (r.exitCode) throw new Error(r.stderr.toString());
+    return r.stdout.toString();
+  };
+  tmux("new-session", "-d", "-x", "150", "-y", "44", "env", "-u", "DESK_TTY", "-u", "CLAUDECODE", "-u", "CODEX_THREAD_ID",
+    "FRONTDESK_URL=" + url, ...command);
+  try {
+    await check(key => { tmux("send-keys", key); }, async (text, absent) => {
+      let screen = "";
+      for (let i = 0; i < 40; i++) {
+        screen = tmux("capture-pane", "-p");
+        if (screen.includes(text) && (!absent || !screen.includes(absent))) return;
+        await Bun.sleep(50);
+      }
+      throw new Error("Expected " + text + " on screen:\n" + screen);
+    });
+  } finally {
+    Bun.spawnSync(["tmux", "-L", socket, "kill-server"]);
+  }
 }
 
 const cards = async (): Promise<any[]> => JSON.parse((await desk(["list", "--all", "--json"])).out);
@@ -70,6 +112,18 @@ describe("writing and reading cards", () => {
     const all = await cards();
     expect(all.map((c) => [c.verb, c.state === "draft", c.text])).toEqual(expect.arrayContaining([["task", false, "fix the importer"], ["note", true, "think about it"]]));
     expect(all.find((c) => c.text === "fix the importer").project).toBe("/work/alpha");
+  });
+
+  test("alias flags after the verb belong to the words", async () => {
+    using observer = recordPosts();
+    for (const words of [["note", "about", "the", "--as", "flag"], ["--as=worker"], ["--", "--draft", "--as", "--help", "--"]]) {
+      const r = await desk(["add", "--json", ...words], { url: observer.url });
+      expect(r.code).toBe(0);
+      const card = JSON.parse(r.out);
+      expect(card.text).toBe((words[0] === "--" ? words.slice(1) : words).join(" "));
+      expect(observer.posts.at(-1)).toMatchObject({ path: "/api/cards", body: { by: "desk", text: card.text, draft: false } });
+      expect(card.state).not.toBe("draft");
+    }
   });
 
   test("words can be piped in, and an empty card is refused", async () => {
@@ -105,6 +159,7 @@ describe("writing and reading cards", () => {
     await rig.post("/api/cards", { id: "s1", verb: "note", text: "read me" });
     const ref = (await cards())[0].ref;
     for (const word of [`FD-${ref}`, String(ref)]) expect((await desk(["show", word])).out).toContain("read me");
+    expect(await desk([String(ref), "extra"])).toEqual(await desk(["show", String(ref)]));
     expect(JSON.parse((await desk(["show", `FD-${ref}`, "--json"])).out).card.id).toBe("s1");
     expect((await desk(["show", "FD-9999"])).code).toBe(1);
   });
@@ -125,8 +180,8 @@ describe("changing cards", () => {
     const env = { CLAUDECODE: "" };
     await desk(["add", "--draft", "owner words"]);
     const owner = (await cards())[0];
-    for (const [flags, by] of [[[], "agent"], [["--as", "worker", "--draft"], "worker"]] as const) {
-      const r = await desk(["add", ...flags, "--json", "agent words"], { env });
+    for (const [flags, by] of [[[], "agent"], [["--as=worker"], "worker"]] as const) {
+      const r = await desk([...flags, "add", "--draft", "--json", "agent words"], { env });
       expect([r.code, r.err.trim().split("\n")]).toEqual([0, [expect.stringContaining("draft")]]);
       const draft = JSON.parse(r.out);
       expect(draft).toMatchObject({ state: "draft", writtenBy: { by } });
@@ -135,12 +190,14 @@ describe("changing cards", () => {
     const rows = await cards();
     expect(rows).toHaveLength(3);
     const own = rows.find(c => c.writtenBy.by === "worker");
+    expect((await desk(["--as=worker", "show", String(own.ref)])).out).toContain("Written by you (worker)");
+    expect((await desk(["show", String(own.ref)])).out).toContain("Written by worker, not you");
     for (const foreign of rows.filter(c => c.id !== own.id)) {
       const r = await desk(["--as", "worker", "edit", String(foreign.ref), "changed"]);
       expect([r.code, r.err.trim().split("\n").length]).toEqual([1, 1]);
       expect((await cards()).find(c => c.id === foreign.id)).toEqual(foreign);
     }
-    expect((await desk(["edit", "--as", "worker", String(own.ref), "revised"])).code).toBe(0);
+    expect((await desk(["--as", "worker", "edit", String(own.ref), "revised"])).code).toBe(0);
     expect((await cards()).find(c => c.id === own.id)).toMatchObject({ text: "revised", writtenBy: { by: "worker" } });
     expect((await desk(["send", String(own.ref), "-y"])).code).toBe(0);
     expect((await desk(["--as", "worker", "edit", String(own.ref), "too late"])).code).toBe(1);
@@ -158,6 +215,12 @@ describe("changing cards", () => {
       const r = await desk(args, { env });
       expect([r.code, r.err.trim().split("\n")]).toEqual([1, [expect.stringContaining("owner")]]);
       expect(await desk(["show", ref, "--json"])).toEqual(before);
+    }
+    for (const verb of ["send", "close", "reply", "assign"]) {
+      for (const args of [[verb], [verb, ref, "--bogus"]]) {
+        const r = await desk(args, { env });
+        expect([r.code, r.err.trim().split("\n")]).toEqual([1, [expect.stringContaining("owner")]]);
+      }
     }
     for (const args of [["--__new"], ["--__edit", ref], ["--__reply", ref], ["--__flow", "close", ref], ["--__flow", "send", ref]]) {
       expect((await desk(args, { env })).code).toBe(1);
@@ -242,6 +305,30 @@ describe("changing cards", () => {
     expect((await cards())[0].state).not.toBe("draft");
   });
 
+  test("confirmation follows the controlling terminal with stdin redirected", async () => {
+    await desk(["add", "--draft", "tty test"]);
+    const detached = Bun.spawn(["env", "-u", "DESK_TTY", "-u", "CLAUDECODE", "-u", "CODEX_THREAD_ID",
+      "/usr/bin/python3", "-c", "import subprocess,sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)",
+      DESK, "close", "1"], { env: { ...process.env, FRONTDESK_URL: rig.app.url }, stdin: "ignore", stderr: "pipe" });
+    expect([await detached.exited, await new Response(detached.stderr).text()]).toEqual([1, expect.stringContaining("needs a yes")]);
+    await withTerminal(["sh", "-c", '"$1" close 1 </dev/null; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+      await frame("[y/N]");
+      key("y");
+      key("Enter");
+      await frame("finished 0");
+    });
+    expect((await cards())[0].state).toBe("closed");
+  });
+
+  test("send catches a writer change even when words and timestamps match", async () => {
+    const card = JSON.parse((await desk(["add", "--draft", "--json", "same words"])).out);
+    const db = join(rig.home, "frontdesk", "frontdesk.sqlite");
+    const writerOnly = `sqlite3 '${db}' "UPDATE cards SET written_by = 'worker' WHERE ref = ${card.ref}"`;
+    const r = await desk(["send", String(card.ref)], { tty: answers("y", writerOnly) });
+    expect([r.code, r.err]).toEqual([1, expect.stringContaining("changed by someone else")]);
+    expect((await cards())[0]).toMatchObject({ state: "draft", text: card.text, updated: card.updated, writtenBy: { by: "worker" } });
+  });
+
   test("answers from a plain file are not an answer, so a file of yeses cannot close cards", async () => {
     await desk(["add", "--draft", "stay open"]);
     const ref = `FD-${(await cards())[0].ref}`;
@@ -302,15 +389,51 @@ describe("how it fails and how it is installed", () => {
     expect(await desk(["-V"], linked)).toEqual({ code: 0, out: "zdesk 0.1.0\n", err: "" });
     expect((await desk(["help"], linked)).out).toContain("zdesk list");
     expect((await desk(["list", "--bogus"], linked)).err).toStartWith("zdesk:");
+    const percent = { bin: join(bin, "a%sb") };
+    symlinkSync(DESK, percent.bin);
+    expect((await desk(["help"], percent)).out).toContain("a%sb [--as NAME]");
     symlinkSync(DESK, join(bin, "desk"));
     await rig.post("/api/cards", { id: "l1", verb: "note", text: "seen through a link" });
     const r = await desk(["list"], { bin: join(bin, "desk") });
     expect([r.code, r.out]).toEqual([0, expect.stringContaining("seen through a link")]);
   });
 
+  test("both help forms explain each public verb", async () => {
+    for (const verb of ["list", "show", "add", "edit", "send", "reply", "close", "assign", "search", "projects", "help", "examples"]) {
+      const help = await desk(["help", verb]);
+      expect([help.code, help.err]).toEqual([0, ""]);
+      expect(help.out).toContain("desk " + (verb === "help" ? "list" : verb));
+      if (verb === "examples") expect(help.out).toContain("desk add --draft");
+      expect(help.out.trim().split("\n").length).toBeGreaterThan(3);
+      expect(await desk([verb, "--help"])).toEqual(help);
+    }
+  });
+
+  test("plain and JSON list the same cards and projects", async () => {
+    await rig.session("worker", "/work/alpha");
+    for (const text of ["common first", "common second"]) await desk(["add", "--project", "alpha", text]);
+    for (const args of [["list"], ["search", "common"], ["show", "1"], ["projects"]]) {
+      const json = await desk([...args, "--json"]);
+      const plain = await desk([...args, "--plain"]);
+      expect([json.code, plain.code]).toEqual([0, 0]);
+      expect(plain.out).not.toContain("\x1b");
+      const data = JSON.parse(json.out);
+      if (args[0] === "projects") {
+        expect(plain.out.trim().split("\n").map(line => line.split(/\s+/)[0])).toEqual(data.projects.map((p: any) => p.slug));
+      } else if (args[0] === "show") {
+        expect(plain.out).toContain(data.card.text);
+        expect(plain.out).toContain("FD-" + data.card.ref);
+      } else {
+        expect(plain.out.trim().split("\n").map(line => line.split(/\s+/)[0])).toEqual(data.map((c: any) => "FD-" + c.ref));
+        expect(data).toHaveLength(2);
+      }
+    }
+  });
+
   test("a mistyped command or flag stops with a pointer to help", async () => {
     const cmd = await desk(["frobnicate"]);
-    expect([cmd.code, cmd.err]).toEqual([2, expect.stringContaining("desk help")]);
+    expect([cmd.code, cmd.err]).toEqual([2, expect.stringContaining("no command frobnicate")]);
+    expect((await desk(["help", "frob"])).err).toContain("no command frob");
     const flag = await desk(["list", "--bogus"]);
     expect([flag.code, flag.err.trim().split("\n").length]).toEqual([2, 1]);
     expect(flag.err).not.toContain("usage:");
@@ -320,6 +443,38 @@ describe("how it fails and how it is installed", () => {
 });
 
 describe("the screen's steps", () => {
+  test("agent browse keys show refusals, restore the legend, and leave the board alone", async () => {
+    const legend = await desk(["--as=worker", "--__keys"]);
+    expect([legend.code, legend.out]).toEqual([0, expect.stringContaining("Unavailable to agents")]);
+    const empty = await desk(["--as=worker", "--__rows"]);
+    expect(empty.out).toContain("Nothing on the desk");
+    expect(empty.out).not.toContain("ctrl-n");
+    await desk(["add", "--draft", "screen test"]);
+    const before = await desk(["show", "1", "--json"]);
+    using observer = recordPosts();
+    await withTerminal(["sh", "-c", '"$1" --as=worker; read hold', "sh", DESK], async (key, frame) => {
+      await frame("Unavailable to agents");
+      for (const [press, verb] of [["C-r", "reply"], ["C-e", "edit"], ["C-n", "add"], ["C-s", "send"], ["C-x", "close"]] as const) {
+        const callback = await desk(["--as=worker", "--__refusal", verb]);
+        expect(callback.code).toBe(0);
+        expect(callback.out).toStartWith(legend.out);
+        const refusal = callback.out.slice(legend.out.length).trim();
+        expect(refusal).toMatch(/owner|your draft/);
+        key(press);
+        await frame(refusal);
+        if (verb === "reply") {
+          await Bun.sleep(300);
+          await frame(refusal);
+        }
+        key("Left");
+        await frame("Unavailable to agents", refusal);
+      }
+    }, observer.url);
+    expect(observer.posts).toEqual([]);
+    expect(await desk(["show", "1", "--json"])).toEqual(before);
+    expect(await cards()).toHaveLength(1);
+  }, 15000);
+
   test("rows put what needs you under its own heading, and every row key is a card number or a heading", async () => {
     await desk(["add", "--draft", "a draft"]);
     await rig.post("/api/cards", { id: "g2", verb: "task", text: "gated", project: "/work/alpha" });

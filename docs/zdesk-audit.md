@@ -1,6 +1,6 @@
 # zdesk CLI and TUI audit
 
-The numbers follow the 74-row checklist in `~/.claude/conventions/cli-tui-standard.md`. Source references describe the implementation committed alongside this audit. H is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/cli/desk-helper.py`, B is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/bin/desk`, T is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/tests/cli.test.ts`, and R is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/tests/rig.ts`. The handback contains the smoke and test output. A pass can rest on source inspection where the evidence column cites code.
+The numbers follow the 74-row checklist in `~/.claude/conventions/cli-tui-standard.md`. Numbered source references describe the round-1 snapshot at `3dff4d5`. Named tests refer to the current suite. H is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/cli/desk-helper.py`, B is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/bin/desk`, T is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/tests/cli.test.ts`, and R is `/Users/alcatraz627/Code/Claude/frontdesk-zdesk/tests/rig.ts`. The handback contains the smoke and test output. A pass can rest on source inspection where the evidence column cites code.
 
 | Row | Check | Status | Evidence or remaining work |
 |---:|---|---|---|
@@ -10,11 +10,11 @@ The numbers follow the 74-row checklist in `~/.claude/conventions/cli-tui-standa
 | 4 | Description alignment | pass | H:634 formats command and option descriptions at the same width. H:662 puts example descriptions on separate comment lines. |
 | 5 | Examples | pass | `zdesk examples` prints 37 lines. H:634 points to it and H:841 defines the options used. |
 | 6 | Version | pass | `zdesk -V` through a temporary PATH link prints `zdesk 0.1.0`. H:33 defines the version. |
-| 7 | Per-verb help | pass | Ran both help forms on all 12 public verbs through the temporary link. All returned 0. |
+| 7 | Per-verb help | pass | The CLI test “both help forms explain each public verb” runs both forms for all 12 verbs and checks matching multiline content, exit 0 and empty stderr. |
 | 8 | Help coverage | pass | H:612 lists the flags per verb. H:634 shows shared options, agent naming and the bare-card shortcut. |
 | 9 | Name availability | pass | `command -v zdesk` returned 1 before the test link was created. |
 | 10 | Hidden callbacks | pass | B:123 dispatches the hidden callbacks. The help probe found zero occurrences of `--__` in top-level help. |
-| 11 | Reserved flags | pass | H:841 assigns JSON, plain output, dry run and confirmation their standard meanings. T:228 and T:254 exercise confirmation and dry run. |
+| 11 | Reserved flags | pass | H:841 assigns JSON, plain output, dry run and confirmation their standard meanings. T:228 and T:254 exercise confirmation and dry run. The current plain and JSON comparison is in row 73. |
 | 12 | Unknown options | pass | `bin/desk list --bogus` and `bin/desk --bogus` exit 2. B:153 and H:828 handle the two positions. |
 | 13 | Every verb rejects bad flags | pass | Ran all 12 public verbs with both `-x` and `--bogus`. Each exited 2 with one stderr line. |
 | 14 | Callback dispatch | pass | B:72 and B:123 pair the fzf commands with dispatch arms. Rig smoke exercised rows, header, pane, paging, owner dialogs and the agent refusal footer. |
@@ -62,7 +62,7 @@ The numbers follow the 74-row checklist in `~/.claude/conventions/cli-tui-standa
 | 56 | Scratch stores | pass | R:47 and T:34 point the broker, database and CLI at temporary resources. Tests explicitly choose the owner or agent environment. |
 | 57 | Edge cases | pass | T:124, T:152, T:168, T:203, T:216, T:291 and T:351 exercise ownership, bad names, concurrent edits, headless use, service failure and empty state. Local file corruption does not apply. |
 | 58 | Public entry point | pass | T:15 and T:34 start the launcher. T:297 exercises the linked name. The scratch smoke used both entry points. |
-| 59 | Mutation of each guard | fail | Removing send from the refusal guard produced one failure, then restoring it yielded 25 passes. The other guards have assertions but were not individually mutation-tested. |
+| 59 | Mutation of each guard | fail | The round-2 handback exercises five mutations covering alias text, agent browse bindings, terminal confirmation, writer changes and send refusal. Coverage of every guard remains unconfirmed. |
 | 60 | Independent release | n.a. | The CLI is part of frontdesk. The brief reserves the installed distribution for review. |
 | 61 | Picker exit and help keys | fail | B:87 retains fzf’s text search and default Esc/Ctrl-C handling. Binding q and ? would take these characters away from search in the owner’s existing screen. |
 | 62 | Return to selected card | pass | B:88 sets track and id-nth and B:91 selects the initial row. The pager returns to the same fzf process. |
@@ -76,7 +76,7 @@ The numbers follow the 74-row checklist in `~/.claude/conventions/cli-tui-standa
 | 70 | Bulk destruction | n.a. | B:148 dispatches single-card operations. There is no bulk destruction command. |
 | 71 | Saveable output | pass | H:309 and H:346 emit plain text or JSON. Screen decoration is confined to the interactive path. |
 | 72 | One structured printer | fail | H:309, H:346 and H:354 render their own JSON shapes. A common printer migration spans the owner’s existing output formats. |
-| 73 | Plain and JSON listing options | pass | H:841 registers plain mode on list, show, search and projects. Their JSON branches use json.dumps. T:124 checks JSON parity. |
+| 73 | Plain and JSON listing options | pass | The CLI test “plain and JSON list the same cards and projects” compares ordered card refs and project slugs, checks the shown card, and checks for ANSI escapes in plain output. Both modes must exit 0. |
 | 74 | Help order | pass | H:634 prints usage, three examples with aligned descriptions, then commands. The help probe reads the same output from all three help forms. |
 
 
