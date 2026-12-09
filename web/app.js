@@ -1104,25 +1104,41 @@ function markAllRead(list) {
   drawAll();
 }
 // Close all takes two presses: the first arms it and says how many, the second closes them.
-// An armed press is one press sequence: a change of place, of the read set or of view, or five seconds,
-// ends it for good. Every draw checks it, so nothing can bring an old arming back by returning to the same cards.
-const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + list.map((it) => it.card.id).sort().join(',');
+// Arming is the exact list of (card, reply) pairs the second press would close, in this place. Every draw rebuilds
+// that list from what is on screen, and any difference (a card in or out, a newer reply on one, another place,
+// another view) ends the arming for good, as do five seconds. The second press closes only the armed pairs.
+const closePairs = (list) => list.map((it) => [it.card.id, it.reply ? it.reply.msgId : '']);
+const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + closePairs(list).map((p) => p.join('=')).sort().join(',');
+const readShown = () => visible(buildItems()).filter((it) => groupOf(it) === 'read');
 const closeArmed = () => typeof state.armed === 'string' && state.armed.startsWith('close-all:');
 let armedFor = 0;
+let armedPairs = [];
 function disarmCloseAll() { if (closeArmed()) state.armed = null; }
 function closeAll(list) {
   const scope = closeScope(list);
   if (state.armed !== scope) {
     state.armed = scope;
+    armedPairs = closePairs(list);
     const mine = ++armedFor;
     drawAll();
     setTimeout(() => { if (armedFor === mine && state.armed === scope) { state.armed = null; drawAll(); } }, 5000);
     return;
   }
   state.armed = null;
+  // A poll can land between the last draw and this press; what is on screen now must still be what was armed.
+  if (closeScope(readShown()) !== scope) { drawAll(); return; }
+  const pairs = armedPairs;
+  armedPairs = [];
   act(async () => {
-    for (const it of list) await api('/api/cards/' + it.card.id + '/close', {});
-    flash(list.length === 1 ? 'Closed 1 card.' : 'Closed ' + list.length + ' cards.');
+    let n = 0;
+    for (const [id, msgId] of pairs) {
+      // A newer reply that lands while the closes are going out leaves its card open and new.
+      const it = findItem('card:' + id);
+      if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') continue;
+      await api('/api/cards/' + id + '/close', {});
+      n += 1;
+    }
+    if (n) flash(n === 1 ? 'Closed 1 card.' : 'Closed ' + n + ' cards.');
   });
 }
 // Held cards of one place go to another place together, through the same picker as Move.
@@ -1870,7 +1886,7 @@ const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View]
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
-  if (closeArmed() && state.armed !== closeScope(now.shown.filter((it) => groupOf(it) === 'read'))) state.armed = null;
+  if (closeArmed() && state.armed !== closeScope(now.shown.filter((it) => groupOf(it) === 'read'))) disarmCloseAll();
   if (state.data) $('fd-view').dataset.view = state.view;
   framePane();
   // Reordering rows moves their elements, and a row that changes group is a new element in its new
