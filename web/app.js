@@ -1984,6 +1984,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === ']') stepPlace(1);
   else if (k === ',' || (k === 's' && !(it && it.stage === 'draft'))) { e.preventDefault(); openSettings(); }
   else if (!it) return;
+  // Enter on a focused button or link presses it; only Enter on a row or the page itself jumps to the follow-up box.
+  else if (k === 'Enter' && t instanceof Element && t.closest('button, a[href], select, summary, [role=button], [role=menuitem], [role=tab]')) return;
   else if (k === 'Enter' || k === 'r' || k === 'o') { e.preventDefault(); focusDraft(document.querySelector('[data-draft^="edit:"]') ? 'edit:' + it.card.id : 'detail'); }
   else if (k === 'e' && it.type === 'card' && it.stage === 'answered') done(it);
   else if (k === 's' && it.stage === 'draft') sendDraft(it);

@@ -1312,6 +1312,15 @@ def redesign_notes(url, browser):
     row("leaving a card marks only the reply its pane drew, not a newer one", marks_sent(mode) == [r1_mark], marks_sent(mode))
     ctx.close()
 
+    # Enter on a focused button presses it, even while a card is open.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    page.locator("#fd-settings-btn").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    row("Enter on the focused Settings button opens settings while a card is open", page.evaluate(picked) == "card:r1" and page.locator(".fd-settings").count() == 1, page.evaluate("document.activeElement.id || document.activeElement.className"))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")
