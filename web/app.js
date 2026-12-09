@@ -814,7 +814,8 @@
     return e.body;
   }
   // What a Recent row can be found by: the words it shows as they read on screen, plus what was said, except a broker reminder's raw text.
-  const searchable = (e) => (plain(eventWords(e)) + ' ' + (e.kind === 'notice' ? '' : plain(e.body)) + ' ' + e.card.text + ' ' + e.from).toLowerCase();
+  // Each piece stays on its own line, so a phrase never matches across two messages; raw text is kept too, so code like build/*.tgz is found.
+  const searchable = (e) => [...new Set([eventWords(e), plain(eventWords(e)), e.kind === 'notice' ? '' : e.body, e.kind === 'notice' ? '' : plain(e.body), e.card.text, e.from])].join('\n').toLowerCase();
   function recentView() {
     const all = (state.data && state.data.recent) || [];
     const q = state.query.trim().toLowerCase();
