@@ -109,8 +109,8 @@ const state = {
   known: new Set(),
   settled: false,
   armed: null,
-  // The model the next card asks for; it starts at the owner's default each load.
-  lane: stored('fd-lane', null),
+  // The model the owner picked for the next card; with none picked, the card follows the default lane in settings.
+  lane: null,
   // Cards the owner asked to keep unread on this visit, so leaving them does not mark them read.
   keep: new Set(),
   // Folded lists the owner opened: "5 more" read cards, "9 more" with agents, the quiet places.
@@ -2438,4 +2438,6 @@ refresh();
 setInterval(refresh, POLL_MS);
 // "5 min ago" has to keep up with the clock even when no card changes.
 setInterval(() => drawAll(), 60000);
+// A default lane changed in another tab reaches this one's capture box.
+window.addEventListener('storage', (e) => { if (!e.key || e.key === 'fd-lane') drawAll(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

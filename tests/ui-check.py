@@ -1371,6 +1371,24 @@ def redesign_notes(url, browser):
     row("both cards of a split send ask for the lane the send started with", lanes_sent == ["opus", "opus"], lanes_sent)
     ctx.close()
 
+    # A default lane set in another tab reaches this tab's capture box, and the card it sends.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.evaluate("localStorage.setItem('fd-lane', JSON.stringify('opus'))")
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    other = ctx.new_page()
+    serve(other, dict(data=FULL, posts=[]))
+    other.goto(url)
+    other.wait_for_selector(".fd-row")
+    other.evaluate("localStorage.setItem('fd-lane', JSON.stringify('fable'))")
+    page.wait_for_timeout(300)
+    chip = page.locator("#fd-lane").get_attribute("aria-label")
+    page.locator("#fd-text").fill("Which lane does this one ask for")
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+    row("a default lane changed in another tab is the lane this tab's capture box asks for", chip == "Lane: fable" and posts_to(mode, "cards")[-1][1].get("lane") == "fable", (chip, posts_to(mode, "cards")[-1:]))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")
