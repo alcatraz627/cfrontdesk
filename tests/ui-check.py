@@ -9,6 +9,7 @@ widths, in both themes.
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder]
 Exit 0 when every row passes, 1 otherwise.
 """
+import copy
 import json
 import re
 import subprocess
@@ -622,6 +623,25 @@ def review_notes(url, browser):
     ctx.close()
 
 
+def read_notes(url, browser):
+    """What the owner has read is kept on the desk, so a fresh browser or another device agrees."""
+    last = next(r for r in FULL["waiting"]["replies"] if r["card"]["id"] == "r1")["last"]["msgId"]
+    mark = f"card:r1:{last}"
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_timeout(200)
+    sent = [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
+    row("opening an answer tells the desk it was read, so every screen agrees", mark in sent, sent)
+    ctx.close()
+    read_elsewhere = copy.deepcopy(FULL)
+    read_elsewhere["waiting"]["reads"] = [mark]
+    ctx, page, mode, errors = open_page(browser, url, data=read_elsewhere)
+    row("an answer read on another screen has no unread mark here", page.locator(".fd-row[data-sel='card:r1'] .fd-unseen").count() == 0)
+    row("a new card starts as a task", page.locator("#fd-text").get_attribute("placeholder").startswith("Write a task"))
+    row("no script errors with read state", not errors, errors)
+    ctx.close()
+
+
 def main(url, browser):
     # The full desk as a list, dark, at laptop width.
     ctx, page, mode, errors = open_page(browser, url)
@@ -637,9 +657,9 @@ def main(url, browser):
     row("the list groups cards by what they need: you, drafts, agents, done", [h.split("\n")[0] for h in heads] == ["Needs you", "Drafts", "Out with agents", "Done"], heads)
     row("an answer shows in its row with no interaction", ANSWER[:20] in page.locator(".fd-row[data-sel='card:r1']").inner_text())
     row("an unread answer carries a mark", page.locator(".fd-row[data-sel='card:r1'] .fd-unseen").count() == 1)
-    row("only the chosen kind is filled while Send is empty", page.evaluate(BRAND_FILLED) == ["Note"], page.evaluate(BRAND_FILLED))
+    row("only the chosen kind is filled while Send is empty", page.evaluate(BRAND_FILLED) == ["Task"], page.evaluate(BRAND_FILLED))
     row("the text box has focus on a laptop", page.evaluate("document.activeElement.id") == "fd-text")
-    row("with one place busy, a new card is aimed there and the box says so", page.locator("#fd-place-name").inner_text() == "alpha" and page.locator("#fd-text").get_attribute("placeholder") == "Write a note for alpha" and page.locator("#fd-send-word").inner_text() == "Send")
+    row("with one place busy, a new card is aimed there and the box says so", page.locator("#fd-place-name").inner_text() == "alpha" and page.locator("#fd-text").get_attribute("placeholder") == "Write a task for alpha" and page.locator("#fd-send-word").inner_text() == "Send")
     over = page.evaluate(OVERFLOW)
     row("nothing overflows at 1440", over["page"] <= 0 and not over["controls"], over)
     row("text contrast holds in dark", not (bad := page.evaluate(CONTRAST)), bad)
@@ -1125,6 +1145,7 @@ if __name__ == "__main__":
                 main(base + "/", b)
                 owner_notes(base + "/", b)
                 review_notes(base + "/", b)
+                read_notes(base + "/", b)
             except Exception as e:
                 row("the check ran to the end", False, repr(e)[:600])
             b.close()

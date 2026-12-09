@@ -73,8 +73,8 @@ function store(key, value) { try { localStorage.setItem(key, JSON.stringify(valu
 
 const state = {
   view: stored('fd-view', 'list'),
-  // Always starts as a note: a kind left over from last week must not turn today's note into a steer.
-  verb: 'note',
+  // Always starts as a task, the kind most cards are: a kind left over from last week must not turn today's card into a steer.
+  verb: 'task',
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -255,7 +255,21 @@ async function act(fn) {
   acting = false;
   refresh();
 }
-const markSeen = (it) => { if (!it || !it.unread) return; seen.add(it.mark); store('fd-seen', [...seen].slice(-500)); };
+// What the owner has read is kept on the desk, so the phone, the terminal and this page agree.
+// This browser's own list stays as a fallback for when the desk cannot be reached.
+const markSeen = (it) => {
+  if (!it || !it.unread) return;
+  seen.add(it.mark);
+  store('fd-seen', [...seen].slice(-500));
+  api('/api/reads', { marks: [it.mark] }).catch(() => { /* kept locally; sent again with the next carry-over */ });
+};
+// Marks read in this browser before the desk kept them are sent once, so answers already read stay read everywhere.
+function carryOverReads(onDesk) {
+  for (const m of onDesk) seen.add(m);
+  if (stored('fd-seen-carried', false)) return;
+  const mine = [...seen].filter((m) => !onDesk.includes(m)).slice(-500);
+  (mine.length ? api('/api/reads', { marks: mine }) : Promise.resolve()).then(() => store('fd-seen-carried', true)).catch(() => { /* tried again next load */ });
+}
 function select(key, opts) {
   state.sel = key;
   state.armed = null;
@@ -1424,6 +1438,7 @@ async function refresh() {
     const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
     unchanged = read === lastRead;
     lastRead = read;
+    carryOverReads(waiting.reads || []);
     state.data = { waiting, cards: cards.cards, projects: projects.projects, health, closed: closed.cards, recent: recent.recent };
     state.loadedAt = new Date();
     state.failed = false;
