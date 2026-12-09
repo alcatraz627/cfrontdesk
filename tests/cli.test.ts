@@ -548,8 +548,9 @@ describe("choosing where a new card goes", () => {
     expect((await cards()).find((c) => c.text === "just a note").project).toBeNull();
   });
 
-  test("Keep as a draft still works when the owner's fzf settings print the query first", async () => {
-    await withTerminal(["sh", "-c", 'FZF_DEFAULT_OPTS=--print-query "$1" add for later; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+  test("the owner's fzf defaults cannot pick for them or change what is read back", async () => {
+    await desk(["add", "-p", "/work/alpha", "seed a place"]);
+    await withTerminal(["sh", "-c", 'FZF_DEFAULT_OPTS="--filter=alpha --print0 --print-query" "$1" add for later; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
       await frame("Keep as a draft");
       key("draft");
       key("Enter");

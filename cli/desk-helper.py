@@ -452,18 +452,20 @@ def pick_place():
         known = call("GET", "/api/projects")["projects"]
     except DeskError:
         return None
-    flat = lambda text: " ".join(str(text).split())
-    # Each row starts with its number, so a tab or odd character in a name or path cannot change what is picked.
-    choices = [(p["path"], "%s\t%s" % (flat(p["slug"]), flat(", ".join(x["alias"] for x in p["live"]) or "no live session"))) for p in known]
-    choices += [(None, "Leave unsorted\t"), ("draft", "Keep as a draft\t")]
+    # Tabs and line breaks are shown escaped, so every row stays one row and two paths never look the same.
+    shown = lambda text: str(text).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+    # Each row starts with its number, so nothing in a name or path can change what is picked.
+    choices = [(p["path"], "%s\t%s\t%s" % (shown(p["slug"]), shown(", ".join(x["alias"] for x in p["live"]) or "no live session"), paint(DIM, shown(p["path"])))) for p in known]
+    choices += [(None, "Leave unsorted\t\t"), ("draft", "Keep as a draft\t\t")]
     rows = ["%d\t%s" % (i, label) for i, (_, label) in enumerate(choices)]
+    # The owner's own fzf defaults may filter, print the query or change separators; this list needs plain fzf.
+    env = {k: v for k, v in os.environ.items() if k not in ("FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE")}
     try:
-        picked = subprocess.run(["fzf", "--reverse", "--height=40%", "--delimiter=\t", "--with-nth=2,3", "--prompt=place > ",
+        picked = subprocess.run(["fzf", "--ansi", "--reverse", "--height=40%", "--no-multi", "--delimiter=\t", "--with-nth=2,3,4", "--prompt=place > ",
                                  "--header=enter: send there   esc: leave unsorted"],
-                                input="\n".join(rows), stdout=subprocess.PIPE, text=True)
+                                input="\n".join(rows), stdout=subprocess.PIPE, text=True, env=env)
     except OSError:
         return None
-    # The chosen row is the last line, even when the owner's fzf settings print the query first.
     lines = [l for l in picked.stdout.splitlines() if l.strip()]
     if picked.returncode != 0 or not lines:
         return None
