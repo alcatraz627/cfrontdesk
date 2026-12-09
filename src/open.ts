@@ -16,6 +16,8 @@ import { within } from "./loop.ts";
 export interface OpenRules {
   /** Folders the phone may open, and everything below them. `~` means the home folder. */
   roots: string[];
+  /** Folders and files never opened or listed, even inside a root: keys, logins, copied environments, raw transcripts. */
+  deny: string[];
   /** Largest text shown in place, in bytes; a larger text file is offered as a download. */
   maxTextBytes: number;
   /** Largest file sent at all, in bytes. */
@@ -25,7 +27,15 @@ export interface OpenRules {
 }
 
 export const DEFAULT_RULES: OpenRules = {
-  roots: ["~/Code", "~/.claude/output"],
+  roots: ["~/Code", "~/.claude", "~/Documents", "~/Downloads", "~/Desktop", "~/Notes", "~/Claudebook", "/private/tmp/claude-501"],
+  deny: [
+    "~/.ssh", "~/.aws", "~/.gnupg", "~/.config", "~/.codex", "~/.gemini", "~/.render", "~/.versable", "~/.versable-rotate-20261126",
+    "~/.claude-ipc", "~/.frontdesk", "~/.npmrc", "~/.claude.json", "~/render-env.json", "~/.emulator_console_auth_token",
+    "~/.zenv", "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zsh_history", "~/.bash_history", "~/.python_history", "~/.node_repl_history",
+    "~/.pm2", "~/.claude/shell-snapshots", "~/.claude/session-env", "~/.claude/secrets",
+    "~/.claude/projects", "~/.claude/history.jsonl", "~/.claude/paste-cache", "~/.claude/file-history", "~/.claude/config.json",
+    "~/Library",
+  ],
   maxTextBytes: 2 * 1024 * 1024,
   maxFileBytes: 20 * 1024 * 1024,
   maxEntries: 500,
@@ -68,9 +78,12 @@ export function loadRules(file: string): { rules: OpenRules; problem: string | n
   try {
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<OpenRules>;
     const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
-    const roots = Array.isArray(raw.roots) && raw.roots.every((r) => typeof r === "string" && r.length > 0) ? raw.roots : DEFAULT_RULES.roots;
+    const list = (v: unknown, d: string[]) => (Array.isArray(v) && v.every((r) => typeof r === "string" && r.length > 0) ? (v as string[]) : d);
+    const roots = list(raw.roots, DEFAULT_RULES.roots);
+    // The built-in protected list always applies; the file can only add to it.
+    const deny = [...new Set([...DEFAULT_RULES.deny, ...list(raw.deny, [])])];
     return {
-      rules: { roots, maxTextBytes: num(raw.maxTextBytes, DEFAULT_RULES.maxTextBytes), maxFileBytes: num(raw.maxFileBytes, DEFAULT_RULES.maxFileBytes), maxEntries: num(raw.maxEntries, DEFAULT_RULES.maxEntries) },
+      rules: { roots, deny, maxTextBytes: num(raw.maxTextBytes, DEFAULT_RULES.maxTextBytes), maxFileBytes: num(raw.maxFileBytes, DEFAULT_RULES.maxFileBytes), maxEntries: num(raw.maxEntries, DEFAULT_RULES.maxEntries) },
       problem: null,
     };
   } catch (e) {
@@ -102,13 +115,16 @@ export function openPath(link: string, rules: OpenRules, home = homedir()): Open
   const real = realpathSync(named);
   const roots = rules.roots.map((r) => expand(r, home)).filter((r) => existsSync(r)).map((r) => realpathSync(r));
   if (!roots.some((r) => within(real, r))) throw new OpenError("outside", "that is outside the folders the phone may open");
-  if (looksSecret(named) || looksSecret(real)) throw new OpenError("secret", "that looks like it holds a secret, so it is not shown");
+  // Each protected path is compared as written and as its real path, since /tmp and /var are links on macOS.
+  const denyPaths = rules.deny.map((r) => expand(r, home)).flatMap((d) => (existsSync(d) ? [d, realpathSync(d)] : [d]));
+  const denied = (p: string) => denyPaths.some((d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`) || p.startsWith(`${d}.`));
+  if (looksSecret(named) || looksSecret(real) || denied(named) || denied(real)) throw new OpenError("secret", "that looks like it holds a secret, so it is not shown");
   const st = statSync(real);
   const name = basename(real);
   if (st.isDirectory()) {
     const all = readdirSync(real, { withFileTypes: true })
       // Hidden entries and secret-looking ones are left out of a listing, as they would be refused when opened.
-      .filter((d) => !d.name.startsWith(".") && !looksSecret(join(real, d.name)))
+      .filter((d) => !d.name.startsWith(".") && !looksSecret(join(real, d.name)) && !denied(join(real, d.name)))
       .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
     const entries = all.slice(0, rules.maxEntries).map((d) => {
       let size = 0;

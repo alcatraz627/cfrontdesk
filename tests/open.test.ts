@@ -50,6 +50,26 @@ describe("opening a path", () => {
     expect(refused("not a path")).toBe("bad_path");
   });
 
+  test("a protected folder inside an allowed one is refused and left out of listings", () => {
+    mkdirSync(join(root, ".claude", "projects"), { recursive: true });
+    mkdirSync(join(root, ".claude", "plans"), { recursive: true });
+    writeFileSync(join(root, ".claude", "projects", "session.jsonl"), "everything typed");
+    writeFileSync(join(root, ".claude", "plans", "plan.md"), "# Plan");
+    const r = { ...rules, roots: ["~/.claude"] };
+    expect(refused(join(root, ".claude/projects/session.jsonl"), r)).toBe("secret");
+    expect(openPath(join(root, ".claude/plans/plan.md"), r, root).kind).toBe("text");
+    const listed = openPath(join(root, ".claude"), r, root);
+    expect(listed.kind === "folder" && listed.entries.map((e) => e.name)).toEqual(["plans"]);
+  });
+
+  test("the rules file can add to the protected list but never remove from it", () => {
+    const file = join(root, "open-rules.json");
+    writeFileSync(file, JSON.stringify({ roots: ["~/Code"], deny: ["~/Code/proj/private"] }));
+    const got = loadRules(file).rules.deny;
+    expect(got).toContain("~/Code/proj/private");
+    expect(got).toContain("~/.ssh");
+  });
+
   test("a large file is refused, a large text and a binary named as text become downloads", () => {
     writeFileSync(join(root, "Code", "proj", "big.log"), "x".repeat(2000));
     writeFileSync(join(root, "Code", "proj", "fake.md"), Buffer.from([0x23, 0x00, 0x01]));
