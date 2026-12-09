@@ -1440,6 +1440,22 @@ def redesign_notes(url, browser):
     row("Show fewer folds a list while its seventh row is picked, and the pick moves to a visible row", opened > 6 and folded == "false" and agents_rows.count() == 6 and page.locator(".fd-group[data-group='agents'] .fd-row.is-sel").count() == 1, (opened, folded, agents_rows.count()))
     ctx.close()
 
+    # Mark all read sends every mark to the desk, in sends of at most 500 as the desk takes them.
+    flood = copy.deepcopy(FULL)
+    for n in range(501):
+        c = card(f"bulk{n}", "ask", f"Bulk question {n}", "answered", project=A)
+        reply = entry(c["id"], f"mbulk{n}", "reply", "worker-7c", f"Bulk answer {n}", 30)
+        flood["cards"]["cards"].append(c)
+        flood["waiting"]["replies"].append(dict(card=c, last=reply, thread=[reply]))
+    ctx, page, mode, errors = open_page(browser, url, data=flood)
+    page.wait_for_timeout(500)
+    page.locator(".fd-group[data-group='new'] [data-act='mark-all-read']").click()
+    page.wait_for_timeout(600)
+    batches = [len(p[1].get("marks", [])) for p in posts_to(mode, "reads")]
+    got = {m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])}
+    row("Mark all read sends 501 marks in sends of at most 500, all of them reaching the desk", sum(batches) == len(got) >= 501 and max(batches) <= 500, batches)
+    ctx.close()
+
     # At Large text the open card's action row keeps every button inside the pane, in every theme and colour mode.
     for width in (390, 1024):
         for look in ("bento", "deck", "strips"):

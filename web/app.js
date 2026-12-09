@@ -1079,7 +1079,8 @@ function markAllRead(list) {
   const marks = list.filter((it) => it.unread).map((it) => it.mark);
   if (!marks.length) return;
   for (const m of marks) { seen.add(m); holdRead(m); }
-  sendReads(marks);
+  // The desk takes 500 marks at a time, so a longer list goes in several sends.
+  for (let i = 0; i < marks.length; i += 500) sendReads(marks.slice(i, i + 500));
   flash(marks.length === 1 ? 'Marked 1 answer read.' : 'Marked ' + marks.length + ' answers read.');
   drawAll();
 }
