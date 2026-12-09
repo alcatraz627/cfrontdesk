@@ -1654,7 +1654,10 @@ def redesign_notes(url, browser):
     page.wait_for_timeout(300)
     said = page.locator("#fd-sent").inner_text()
     left = page.locator(".fd-group[data-group='new'] .fd-row[data-sel='card:r1']").count() == 0
-    row("Not an answer yet puts the card back with its agent, and it leaves New answers", len(posts_to(mode, "cards/r1/not-answer")) == 2 and "back with worker-7c" in said and left, (said, left))
+    # It leaves New answers by going back out: it sits with its agent as a claimed card, and is neither closed nor gone.
+    back = page.locator(".fd-group[data-group='agents'] .fd-row[data-sel='card:r1']")
+    state_now = next((c["state"] for c in mode["data"]["cards"]["cards"] if c["id"] == "r1"), None)
+    row("Not an answer yet puts the card back with its agent, and it leaves New answers", len(posts_to(mode, "cards/r1/not-answer")) == 2 and "back with worker-7c" in said and left and state_now == "claimed" and back.count() == 1 and "worker-7c" in back.inner_text() and page.locator(".fd-group[data-group='done'] .fd-row[data-sel='card:r1']").count() == 0 and not [q for q in mode["posts"] if q[0].endswith("/close")], (said, left, state_now, back.all_inner_texts()))
     shot(page, "not-answer-dark-1440", full=False)
     ctx.close()
 
