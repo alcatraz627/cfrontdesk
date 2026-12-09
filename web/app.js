@@ -341,7 +341,7 @@ async function loadThread(id) {
     const r = await api('/api/cards/' + id);
     state.threads[id] = r.thread;
     state.extras[id] = { links: r.links || [], mentionedBy: r.mentionedBy || [], files: r.files || {} };
-    if (state.sel === 'card:' + id) drawDetail(false);
+    if (state.sel === 'card:' + id) paint();
   } catch (e) { /* shown on the next refresh */ }
 }
 
@@ -365,7 +365,7 @@ function inline(s) {
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
 }
 // A small, strict markdown reader. Everything is escaped first, and only the tags written here can come out.
-function md(text) {
+function mdHtml(text) {
   const out = [];
   const lines = text.replace(/\r/g, '').split('\n');
   let i = 0;
@@ -379,7 +379,9 @@ function md(text) {
       i++;
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
       i++;
-      out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>');
+      // Each code block gets a Copy button that takes just the code. It sits beside the block, not inside it,
+      // so it stays put when long code scrolls sideways.
+      out.push('<div class="fd-code"><button type="button" class="fd-copy" aria-label="Copy this code" data-tip="Copy this code"><svg class="kit-i" aria-hidden="true"><use href="#kit-i-copy"></use></svg>Copy</button><pre><code>' + esc(code.join('\n')) + '</code></pre></div>');
       continue;
     }
     const head = /^(#{1,3})\s+(.*)$/.exec(line);
@@ -414,26 +416,27 @@ function md(text) {
     i++;
   }
   flush();
+  return out.join('');
+}
+const md = (text) => html`<div class="fd-md" dangerouslySetInnerHTML=${{ __html: mdHtml(text) }}></div>`;
+function mdEl(text) {
   const box = h('div', { class: 'fd-md' });
-  box.innerHTML = out.join('');
-  // Each code block gets a Copy button that takes just the code.
-  for (const pre of box.querySelectorAll('pre')) {
-    const code = pre.querySelector('code');
-    // The button sits beside the block, not inside it, so it stays put when long code scrolls sideways.
-    const wrap = h('div', { class: 'fd-code' });
-    pre.replaceWith(wrap);
-    wrap.append(pre);
-    wrap.prepend(h('button', { type: 'button', class: 'fd-copy', 'aria-label': 'Copy this code', 'data-tip': 'Copy this code',
-      on: { click: () => (navigator.clipboard ? navigator.clipboard.writeText(code.textContent) : Promise.reject()).then(() => flash('Copied the code.'), () => flash('The code could not be copied here.', true)) } }, iconEl('copy'), 'Copy'));
-  }
+  box.innerHTML = mdHtml(text);
   return box;
 }
+// A code block's Copy button, wherever markdown was drawn.
+document.addEventListener('click', (e) => {
+  const b = e.target instanceof Element ? e.target.closest('.fd-copy') : null;
+  if (!b) return;
+  const code = b.parentElement.querySelector('code');
+  (navigator.clipboard ? navigator.clipboard.writeText(code.textContent) : Promise.reject()).then(() => flash('Copied the code.'), () => flash('The code could not be copied here.', true));
+});
 const sizeWord = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 function fileList(files) {
   if (!files || !files.length) return null;
-  return h('div', { class: 'fd-files' }, files.map((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type)
-    ? h('a', { class: 'fd-file is-image', href: '/api/files/' + f.sha, target: '_blank', rel: 'noopener', 'data-tip': f.name }, h('img', { src: '/api/files/' + f.sha, alt: f.name, loading: 'lazy' }))
-    : h('a', { class: 'fd-file', href: '/api/files/' + f.sha, target: '_blank', rel: 'noopener' }, iconEl('save'), h('span', { class: 'fd-file-name' }, f.name), h('span', { class: 'fd-file-size' }, sizeWord(f.size)))));
+  return html`<div class="fd-files">${files.map((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type)
+    ? html`<a class="fd-file is-image" href=${'/api/files/' + f.sha} target="_blank" rel="noopener" data-tip=${f.name}><img src=${'/api/files/' + f.sha} alt=${f.name} loading="lazy"/></a>`
+    : html`<a class="fd-file" href=${'/api/files/' + f.sha} target="_blank" rel="noopener">${icon('save')}<span class="fd-file-name">${f.name}</span><span class="fd-file-size">${sizeWord(f.size)}</span></a>`)}</div>`;
 }
 async function uploadFile(file) {
   const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted') }, body: file });
@@ -465,7 +468,7 @@ function writeTools(area) {
   pick.addEventListener('change', () => { addFiles(area, [...pick.files]); pick.value = ''; });
   const view = h('div', { class: 'fd-preview', hidden: true, 'aria-live': 'polite' });
   const show = h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-pressed': 'false', 'aria-label': 'Preview', 'data-tip': 'Preview how it will read' }, iconEl('eye'), h('span', {}, 'Preview'));
-  const redraw = () => { if (!view.hidden) view.replaceChildren(area.value.trim() ? md(area.value) : h('p', { class: 'fd-quiet' }, 'Nothing written yet.')); };
+  const redraw = () => { if (!view.hidden) view.replaceChildren(area.value.trim() ? mdEl(area.value) : h('p', { class: 'fd-quiet' }, 'Nothing written yet.')); };
   show.addEventListener('click', () => { view.hidden = !view.hidden; show.setAttribute('aria-pressed', String(!view.hidden)); redraw(); });
   area.addEventListener('input', redraw);
   takesFiles(area);
@@ -618,14 +621,6 @@ function closePicker() {
   picker.anchor = null;
   if (back && document.contains(back)) back.focus({ preventScroll: true });
 }
-// A button that shows a place the rich way and opens the picker to change it.
-function placeButton(path, label, opts) {
-  const b = h('button', { type: 'button', class: 'kit-btn fd-place fd-place-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-label': label + ': ' + (path ? baseName(path) : 'Unsorted') },
-    tileEl(path, 'is-small'), h('span', {}, path ? (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug : 'Unsorted'), iconEl('chevron', 'fd-chev'));
-  b.addEventListener('click', () => placePicker(b, { title: label, current: path, ...opts }));
-  return b;
-}
-
 let flashTimer = 0;
 function flash(text, bad) {
   const el = $('fd-sent');
@@ -1020,67 +1015,111 @@ function stepPlace(dir) {
 
 // the detail pane: one card, its thread, and what can be done with it
 
-function replyBox(key, placeholder, label, send) {
-  const err = h('p', { class: 'fd-err', role: 'alert' });
-  const area = h('textarea', { class: 'fd-draft', rows: '1', 'aria-label': placeholder, placeholder, 'data-draft': key });
-  const go = h('button', { type: 'button', class: 'kit-btn fd-send', disabled: true }, iconEl('send'), h('span', {}, label), kbdEl('⌘↵'));
-  area.addEventListener('input', () => { go.disabled = area.value.trim() === ''; });
-  area.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !go.disabled) { e.preventDefault(); go.click(); } });
-  go.addEventListener('click', async () => {
-    go.disabled = true;
-    err.textContent = '';
-    try { await send(area.value.trim()); area.value = ''; refresh(); }
-    catch (e) { err.textContent = 'Not sent. ' + e.message; go.disabled = false; }
-  });
-  const [tools, view] = writeTools(area);
-  return h('div', { class: 'fd-reply-box' }, area, view, h('div', { class: 'fd-reply-foot' }, tools, err, go));
-}
-function keysSheet() {
-  return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Keyboard'), quickEl('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')),
-    h('dl', { class: 'fd-keys' }, KEYS.map(([k, what]) => [h('dt', {}, k.split(' ').map((x) => kbdEl(x))), h('dd', {}, what)]))];
-}
-// Adds a place by its folder through the picker, which takes a name or a path typed into its search.
+// A button that shows a place the rich way and opens the picker to change it.
+const placeButton = (path, label, opts) => html`<button type="button" class="kit-btn fd-place fd-place-btn" aria-haspopup="dialog" aria-expanded="false" aria-label=${label + ': ' + (path ? baseName(path) : 'Unsorted')} onClick=${(e) => placePicker(e.currentTarget, { title: label, current: path, ...opts })}>
+  ${tile(path, 'is-small')}<span>${path ? (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}
+</button>`;
 const addPlace = () => button('Add a place', 'folder', (e) => placePicker(e.currentTarget, { title: 'Add a place', current: undefined, onPick: () => {} }));
-function addPlaceButtonEl() {
-  const b = buttonEl('Add a place', 'folder', () => placePicker(b, { title: 'Add a place', current: undefined, onPick: () => {} }));
-  return b;
+
+// The tools any writing box carries: Attach (or paste, or drop) a file, and a Preview of how it will read.
+// `area` is a ref to the box; call `onInput` from the box's input handler so an open preview follows the words.
+function useWriter(area) {
+  const [open, setOpen] = useState(false);
+  const [, redraw] = useState(0);
+  const pick = useRef(null);
+  const text = open && area.current ? area.current.value : '';
+  const tools = html`<div class="fd-tools">
+    <button type="button" class="kit-btn fd-tool" aria-label="Attach" data-tip="Attach a file, or paste or drop one" onClick=${() => pick.current.click()}>${icon('clip')}<span>Attach</span></button>
+    <button type="button" class="kit-btn fd-tool" aria-pressed=${String(open)} aria-label="Preview" data-tip="Preview how it will read" onClick=${() => setOpen(!open)}>${icon('eye')}<span>Preview</span></button>
+    <input ref=${pick} type="file" multiple hidden aria-hidden="true" tabindex="-1" onChange=${() => { addFiles(area.current, [...pick.current.files]); pick.current.value = ''; }}/>
+  </div>`;
+  const preview = html`<div class="fd-preview" hidden=${!open} aria-live="polite">${open ? (text.trim() ? md(text) : html`<p class="fd-quiet">Nothing written yet.</p>`) : null}</div>`;
+  const files = (list) => [...(list ? list.files : [])];
+  const boxProps = {
+    onPaste: (e) => { const fs = files(e.clipboardData); if (fs.length) { e.preventDefault(); addFiles(area.current, fs); } },
+    onDragOver: (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); area.current.classList.add('is-drop'); } },
+    onDragLeave: () => area.current.classList.remove('is-drop'),
+    onDrop: (e) => { area.current.classList.remove('is-drop'); const fs = files(e.dataTransfer); if (fs.length) { e.preventDefault(); addFiles(area.current, fs); } },
+  };
+  return { tools, preview, boxProps, onInput: () => { if (open) redraw((n) => n + 1); } };
 }
+
+// Half-written replies, kept per card while the owner looks at another one.
+const replies = new Map();
+// A reply or follow-up box under a card. What is written stays with that card until it is sent.
+function ReplyBox({ keep, placeholder, label, send }) {
+  const area = useRef(null);
+  const [blank, setBlank] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const writer = useWriter(area);
+  useLayoutEffect(() => {
+    const kept = replies.get(keep) || '';
+    area.current.value = kept;
+    setBlank(kept.trim() === '');
+  }, []);
+  const typed = () => { replies.set(keep, area.current.value); setBlank(area.current.value.trim() === ''); writer.onInput(); };
+  const go = async () => {
+    if (blank || busy) return;
+    setBusy(true);
+    setErr('');
+    try { await send(area.current.value.trim()); area.current.value = ''; replies.delete(keep); setBlank(true); refresh(); }
+    catch (e) { setErr('Not sent. ' + e.message); }
+    setBusy(false);
+  };
+  const keys = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !blank && !busy) { e.preventDefault(); go(); } };
+  return html`<div class="fd-reply-box">
+    <textarea ref=${area} class="fd-draft" rows="1" aria-label=${placeholder} placeholder=${placeholder} data-draft="detail" onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}></textarea>
+    ${writer.preview}
+    <div class="fd-reply-foot">
+      ${writer.tools}
+      <p class="fd-err" role="alert">${err || null}</p>
+      <button type="button" class="kit-btn fd-send" disabled=${blank || busy} onClick=${go}>${icon('send')}<span>${label}</span>${kbd('⌘↵')}</button>
+    </div>
+  </div>`;
+}
+
+function KeysSheet() {
+  return [
+    html`<div class="fd-detail-head"><h2>Keyboard</h2>${quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')}</div>`,
+    html`<dl class="fd-keys">${KEYS.map(([k, what]) => [html`<dt>${k.split(' ').map((x) => kbd(x))}</dt>`, html`<dd>${what}</dd>`])}</dl>`,
+  ];
+}
+
 // The place manager: every place as one row. The name renames on a click; Merge folds it into another through the picker.
-function placesSheet() {
+function PlacesSheet() {
   const places = (state.data && state.data.projects) || [];
-  const close = quickEl('Close', 'close', () => { state.showPlaces = false; drawAll(true); }, 'Esc');
-  const rename = (p, field) => {
-    if (field.dataset.done) return;
-    field.dataset.done = '1';
-    const name = field.value.trim();
-    if (!name || name === p.slug) { drawAll(true); return; }
-    act(async () => { await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); });
+  const [renaming, setRenaming] = useState(null);
+  const field = useRef(null);
+  const finished = useRef(false);
+  useLayoutEffect(() => { if (renaming && field.current) { finished.current = false; field.current.focus(); field.current.select(); } }, [renaming]);
+  const rename = (p) => {
+    if (finished.current) return;
+    finished.current = true;
+    const name = field.current.value.trim();
+    if (!name || name === p.slug) { setRenaming(null); return; }
+    act(async () => { await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); }).then(() => setRenaming(null));
   };
-  const nameCell = (p) => {
-    const show = h('button', { type: 'button', class: 'fd-placerow-name', 'data-tip': 'Rename', 'aria-label': 'Rename ' + p.slug, on: { click: () => {
-      const field = h('input', { class: 'fd-pick-rename', value: p.slug, 'aria-label': 'New name for ' + p.slug, on: {
-        keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); rename(p, field); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); drawAll(true); } },
-        blur: () => rename(p, field) } });
-      show.replaceWith(field); field.focus(); field.select();
-    } } }, p.slug, iconEl('pencil', 'fd-placerow-pen'));
-    return show;
-  };
-  const rows = places.map((p) => {
-    const others = places.filter((o) => o.path !== p.path);
-    const merge = others.length ? (() => {
-      const b = buttonEl('Merge into', 'folder', () => placePicker(b, { title: 'Merge ' + p.slug + ' into', exclude: [p.path], current: null, onPick: (to) => to && act(async () => {
-        const r = await api('/api/places/merge', { from: p.path, into: to.project });
-        flash('Moved ' + r.moved + (r.moved === 1 ? ' card' : ' cards') + ' from ' + p.slug + ' to ' + baseName(to.project) + '.');
-      }) }), { cls: 'fd-placerow-merge' });
-      return b;
-    })() : null;
-    return h('section', { class: 'fd-placerow', 'data-place-row': p.path },
-      tileEl(p.path), h('div', { class: 'fd-placerow-text' }, nameCell(p), h('span', { class: 'fd-placerow-path' }, homePath(p.path))),
-      agentDotsEl(p), p.open ? h('span', { class: 'fd-pick-count', 'data-tip': p.open + ' open' }, String(p.open)) : null, merge);
-  });
-  return [h('div', { class: 'fd-detail-head' }, h('h2', {}, 'Places'), h('div', { class: 'fd-sheet-tools' }, addPlaceButtonEl(), close)),
-    rows.length ? h('div', { class: 'fd-placerows' }, rows) : emptyEl('No places yet.')];
+  const nameCell = (p) => renaming === p.path
+    ? html`<input ref=${field} class="fd-pick-rename" defaultValue=${p.slug} aria-label=${'New name for ' + p.slug} onKeyDown=${(e) => {
+      if (e.key === 'Enter') { e.preventDefault(); rename(p); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished.current = true; setRenaming(null); }
+    }} onBlur=${() => rename(p)}/>`
+    : html`<button type="button" class="fd-placerow-name" data-tip="Rename" aria-label=${'Rename ' + p.slug} onClick=${() => setRenaming(p.path)}>${p.slug}${icon('pencil', 'fd-placerow-pen')}</button>`;
+  const merge = (p) => button('Merge into', 'folder', (e) => placePicker(e.currentTarget, { title: 'Merge ' + p.slug + ' into', exclude: [p.path], current: null, onPick: (to) => to && act(async () => {
+    const r = await api('/api/places/merge', { from: p.path, into: to.project });
+    flash('Moved ' + r.moved + (r.moved === 1 ? ' card' : ' cards') + ' from ' + p.slug + ' to ' + baseName(to.project) + '.');
+  }) }), { cls: 'fd-placerow-merge' });
+  const rows = places.map((p) => html`<section class="fd-placerow" data-place-row=${p.path} key=${p.path}>
+    ${tile(p.path)}<div class="fd-placerow-text">${nameCell(p)}<span class="fd-placerow-path">${homePath(p.path)}</span></div>
+    ${agentDots(p)}${p.open ? html`<span class="fd-pick-count" data-tip=${p.open + ' open'}>${String(p.open)}</span>` : null}${places.length > 1 ? merge(p) : null}
+  </section>`);
+  return [
+    html`<div class="fd-detail-head"><h2>Places</h2><div class="fd-sheet-tools">${addPlace()}${quick('Close', 'close', () => { state.showPlaces = false; drawAll(true); }, 'Esc')}</div></div>`,
+    rows.length ? html`<div class="fd-placerows">${rows}</div>` : empty('No places yet.'),
+  ];
 }
+
 // Move, Copy and a gcc proposal are rare, so they are quiet tools in the open card's head, not rows in its body.
 function cardTools(card) {
   const go = (how, to) => to && act(async () => {
@@ -1088,32 +1127,41 @@ function cardTools(card) {
     flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
   });
   // Plain icon buttons: the row buttons' double-press guard would swallow a quick Move then Copy.
-  const tool = (label, glyph, act, fn) => { const b = h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-quick', 'aria-label': label, 'data-tip': label, 'data-act': act, on: { click: (e) => { e.stopPropagation(); fn(b); } } }, iconEl(glyph)); return b; };
+  const tool = (label, glyph, act, fn) => html`<button type="button" class="kit-btn kit-icon-only fd-quick" aria-label=${label} data-tip=${label} data-act=${act} onClick=${(e) => { e.stopPropagation(); fn(e.currentTarget); }}>${icon(glyph)}</button>`;
   const opener = (how, word, glyph) => tool(word + ' to another place', glyph, how, (b) => placePicker(b, { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }));
   return [opener('move', 'Move', 'folder'), opener('copy', 'Copy', 'copy'), tool('Draft a gcc proposal', 'goal', 'proposal', () => openProposal(card))];
 }
-function editor(it) {
+
+// A card not yet sent opens as something to rewrite: its kind, its words, its place, and Save, Send or Discard.
+function Editor({ it }) {
   const card = it.card;
-  const projects = (state.data && state.data.projects) || [];
-  const err = h('p', { class: 'fd-err', role: 'alert' });
-  const area = h('textarea', { class: 'fd-draft fd-edit', rows: '3', 'aria-label': 'Card text', 'data-draft': 'edit:' + card.id }, card.text);
+  const area = useRef(null);
+  const writer = useWriter(area);
   const save = (patch) => act(() => api('/api/cards/' + card.id + '/edit', patch));
-  area.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.value }); }
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && it.stage === 'draft') { e.preventDefault(); act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.value }); await api('/api/cards/' + card.id + '/send', {}); }); }
-  });
+  const sendNow = () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.current.value }); await api('/api/cards/' + card.id + '/send', {}); });
+  const keys = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.current.value }); }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && it.stage === 'draft') { e.preventDefault(); sendNow(); }
+  };
+  const armed = state.armed === it.key;
   return [
-    h('div', { class: 'fd-kinds', role: 'radiogroup', 'aria-label': 'Kind of card' }, KINDS.map((k) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === card.verb), on: { click: () => save({ verb: k.verb, text: area.value }) } }, iconEl(k.icon), h('span', {}, k.word)))),
-    h('div', { class: 'fd-reply-box' }, area, ...writeTools(area).reverse()),
-    h('p', { class: 'fd-label' }, 'Place'),
-    h('div', { class: 'fd-chips' }, placeButton(card.project || null, 'Place for ' + refWord(card), { unsorted: true, onPick: (to) => save({ project: to ? to.project : null, session: null, text: area.value }) })),
-    err,
-    h('div', { class: 'fd-actions' },
-      buttonEl('Save', 'save', () => save({ text: area.value }), { key: '⌘S' }),
-      it.stage === 'draft' ? buttonEl('Send', 'send', () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.value }); await api('/api/cards/' + card.id + '/send', {}); }), { cls: 'fd-send', key: '⌘↵' }) : null,
-      buttonEl(state.armed === it.key ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' })),
+    html`<div class="fd-kinds" role="radiogroup" aria-label="Kind of card">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === card.verb)} onClick=${() => save({ verb: k.verb, text: area.current.value })}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>`,
+    html`<div class="fd-reply-box">
+      <textarea ref=${area} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-draft=${'edit:' + card.id} onInput=${writer.onInput} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
+      ${writer.preview}
+      ${writer.tools}
+    </div>`,
+    html`<p class="fd-label">Place</p>`,
+    html`<div class="fd-chips">${placeButton(card.project || null, 'Place for ' + refWord(card), { unsorted: true, onPick: (to) => save({ project: to ? to.project : null, session: null, text: area.current.value }) })}</div>`,
+    html`<p class="fd-err" role="alert"></p>`,
+    html`<div class="fd-actions">
+      ${button('Save', 'save', () => save({ text: area.current.value }), { key: '⌘S' })}
+      ${it.stage === 'draft' ? button('Send', 'send', sendNow, { cls: 'fd-send', key: '⌘↵' }) : null}
+      ${button(armed ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}
+    </div>`,
   ];
 }
+
 // A card becomes a gcc proposal in steps the owner drives: pick a model, read the draft, change it, file it.
 const PROPOSAL_KINDS = ['hooks', 'scripts', 'skills', 'config', 'docs', 'other'];
 const PROPOSAL_EFFORTS = ['small', 'medium', 'large'];
@@ -1149,57 +1197,89 @@ async function fileIt(card) {
     drawAll(true);
   } catch (e) { if (state.proposal) setProposal({ phase: 'edit', error: e.message }); }
 }
-function proposalPanel(card) {
+// A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
+function Choice({ name, label, options, value }) {
+  const [now, setNow] = useState(value);
+  return html`<div class="fd-prop-field">
+    <span class="fd-label">${label}</span>
+    <div class="fd-chips" role="radiogroup" aria-label=${label}>${options.map((o) => html`<button type="button" role="radio" class="kit-btn fd-chip" aria-checked=${String(o === now)} onClick=${() => setNow(o)}>${o}</button>`)}</div>
+    <input type="hidden" data-draft=${name} value=${now}/>
+  </div>`;
+}
+function ProposalPanel({ card }) {
   const p = state.proposal && state.proposal.id === card.id ? state.proposal : null;
   if (!p) return null;
-  const head = h('div', { class: 'fd-detail-head' }, h('p', { class: 'fd-label' }, 'gcc proposal from this card'), quickEl('Close the proposal', 'close', () => setProposal(null)));
-  const err = p.error ? h('p', { class: 'fd-err', role: 'alert' }, p.error) : null;
+  const head = html`<div class="fd-detail-head"><p class="fd-label">gcc proposal from this card</p>${quick('Close the proposal', 'close', () => setProposal(null))}</div>`;
+  const err = p.error ? html`<p class="fd-err" role="alert">${p.error}</p>` : null;
   if (p.phase === 'pick' || p.phase === 'drafting') {
-    return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
-      h('p', { class: 'fd-quiet' }, 'Pick the model that writes the draft. Nothing is filed until you approve it.'),
-      p.models.length ? h('div', { class: 'fd-chips', role: 'radiogroup', 'aria-label': 'Model' }, p.models.map((m) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-chip', 'aria-checked': String(m === p.model), disabled: p.phase === 'drafting', on: { click: () => setProposal({ model: m }) } }, m))) : null,
-      err,
-      p.model ? h('div', { class: 'fd-actions' }, p.phase === 'drafting'
-        ? h('p', { class: 'fd-quiet', role: 'status' }, 'Writing the draft with ' + p.model + '. This can take a minute.')
-        : buttonEl('Write the draft with ' + p.model, 'pencil', () => draftIt(card), { cls: 'fd-send', act: 'proposal-draft' })) : null);
+    return html`<section class="fd-proposal" data-proposal=${p.phase} key="pick">
+      ${head}
+      <p class="fd-quiet">Pick the model that writes the draft. Nothing is filed until you approve it.</p>
+      ${p.models.length ? html`<div class="fd-chips" role="radiogroup" aria-label="Model">${p.models.map((m) => html`<button type="button" role="radio" class="kit-btn fd-chip" aria-checked=${String(m === p.model)} disabled=${p.phase === 'drafting'} onClick=${() => setProposal({ model: m })}>${m}</button>`)}</div>` : null}
+      ${err}
+      ${p.model ? html`<div class="fd-actions">${p.phase === 'drafting'
+        ? html`<p class="fd-quiet" role="status">${'Writing the draft with ' + p.model + '. This can take a minute.'}</p>`
+        : button('Write the draft with ' + p.model, 'pencil', () => draftIt(card), { cls: 'fd-send', act: 'proposal-draft' })}</div>` : null}
+    </section>`;
   }
   const f = p.draft;
   const key = (name) => 'prop-' + name + ':' + card.id;
-  // A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
-  const choose = (name, label, options, value) => {
-    const held = h('input', { type: 'hidden', 'data-draft': key(name), value });
-    const chips = options.map((o) => h('button', { type: 'button', role: 'radio', class: 'kit-btn fd-chip', 'aria-checked': String(o === value), on: { click: () => { held.value = o; for (const c of chips) c.setAttribute('aria-checked', String(c.textContent === o)); } } }, o));
-    return h('div', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, label), h('div', { class: 'fd-chips', role: 'radiogroup', 'aria-label': label }, chips), held);
-  };
-  return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
-    h('p', { class: 'fd-quiet', 'data-by': '1' }, 'Written by ' + modelLine(p.by, p.model) + '. Change anything that is wrong, then file it.'),
-    h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Title'), h('input', { class: 'fd-prop-input', 'data-draft': key('title'), value: f.title })),
-    h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'What to change and why'), h('textarea', { class: 'fd-prop-input', rows: '6', 'data-draft': key('body') }, f.body)),
-    h('div', { class: 'fd-prop-pair' }, choose('category', 'Part of the gcc', PROPOSAL_KINDS, f.category), choose('effort', 'Effort', PROPOSAL_EFFORTS, f.effort)),
-    h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Tags, separated by spaces'), h('input', { class: 'fd-prop-input', 'data-draft': key('tags'), value: f.tags.join(' ') })),
-    err,
-    h('div', { class: 'fd-actions' },
-      buttonEl(p.phase === 'filing' ? 'Filing the proposal' : 'File the proposal', 'check', () => fileIt(card), { cls: 'fd-send', disabled: p.phase === 'filing', act: 'proposal-file' }),
-      buttonEl('Write it again', 'pencil', () => setProposal({ phase: 'pick', error: null }), { disabled: p.phase === 'filing' })));
+  return html`<section class="fd-proposal" data-proposal=${p.phase} key="edit">
+    ${head}
+    <p class="fd-quiet" data-by="1">${'Written by ' + modelLine(p.by, p.model) + '. Change anything that is wrong, then file it.'}</p>
+    <label class="fd-prop-field"><span class="fd-label">Title</span><input class="fd-prop-input" data-draft=${key('title')} defaultValue=${f.title}/></label>
+    <label class="fd-prop-field"><span class="fd-label">What to change and why</span><textarea class="fd-prop-input" rows="6" data-draft=${key('body')}>${f.body}</textarea></label>
+    <div class="fd-prop-pair">
+      <${Choice} name=${key('category')} label="Part of the gcc" options=${PROPOSAL_KINDS} value=${f.category}/>
+      <${Choice} name=${key('effort')} label="Effort" options=${PROPOSAL_EFFORTS} value=${f.effort}/>
+    </div>
+    <label class="fd-prop-field"><span class="fd-label">Tags, separated by spaces</span><input class="fd-prop-input" data-draft=${key('tags')} defaultValue=${f.tags.join(' ')}/></label>
+    ${err}
+    <div class="fd-actions">
+      ${button(p.phase === 'filing' ? 'Filing the proposal' : 'File the proposal', 'check', () => fileIt(card), { cls: 'fd-send', disabled: p.phase === 'filing', act: 'proposal-file' })}
+      ${button('Write it again', 'pencil', () => setProposal({ phase: 'pick', error: null }), { disabled: p.phase === 'filing' })}
+    </div>
+  </section>`;
+}
+
+// The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
+function detailHead(it) {
+  const close = quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc');
+  if (it.type !== 'card') return html`<div class="fd-detail-head"><div class="fd-detail-id">${stagePip(it)}</div>${close}</div>`;
+  const first = plain(it.card.text).split('\n')[0];
+  return html`<div class="fd-detail-head">
+    <div class="fd-detail-id">${refChip(it.card, true)}<h2 class="fd-detail-title" title=${first}>${first}</h2></div>
+    <div class="fd-detail-tools">${cardTools(it.card)}${close}</div>
+  </div>`;
 }
 function detailBody(it) {
   if (it.type === 'ask') {
-    return [h('div', { class: 'fd-back' },
-      h('p', { class: 'fd-back-who' }, faceEl(it.ask.from), h('span', { class: 'fd-back-name' }, it.ask.from), 'asks you', h('span', { class: 'fd-time' }, ago(it.ts))),
-      h('p', { class: 'fd-back-body' }, it.ask.body)),
-      replyBox('detail', 'Write your answer', 'Answer', (text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text }))];
+    return [
+      html`<div class="fd-back">
+        <p class="fd-back-who">${face(it.ask.from)}<span class="fd-back-name">${it.ask.from}</span>asks you<span class="fd-time">${ago(it.ts)}</span></p>
+        <p class="fd-back-body">${it.ask.body}</p>
+      </div>`,
+      html`<${ReplyBox} keep=${it.key} placeholder="Write your answer" label="Answer" send=${(text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text })}/>`,
+    ];
   }
   const card = it.card;
   const s = STAGES[it.stage];
-  const head = [h('p', { class: 'fd-detail-meta' }, h('span', { class: 'fd-kindmark' }, iconEl(it.kind.icon), it.kind.word), card.project ? h('span', { class: 'fd-where-chip' }, tileEl(card.project, 'is-small'), baseName(card.project)) : null, h('span', { class: 'fd-time' }, ago(it.ts))),
+  const head = [
+    html`<p class="fd-detail-meta">
+      <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
+      ${card.project ? html`<span class="fd-where-chip">${tile(card.project, 'is-small')}${baseName(card.project)}</span>` : null}
+      <span class="fd-time">${ago(it.ts)}</span>
+    </p>`,
     it.stage === 'gated'
-      ? h('div', { class: 'fd-where is-warn is-gate', 'data-gate': '1' },
-        h('div', { class: 'fd-gate-row' }, iconEl('alert'), h('span', {}, h('b', {}, card.needsOwner.by + ' needs you: '), card.needsOwner.why)),
-        h('div', { class: 'fd-gate-act' }, buttonEl('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))))
-      : foreignWriter(card) ? h('p', { class: 'fd-where is-warn', 'data-foreign': '1' }, iconEl('alert'), h('b', {}, s.word), h('span', {}, whereabouts(card)))
-      : h('p', { class: 'fd-where' + (s.tone ? ' is-' + s.tone : '') }, iconEl(s.icon), h('b', {}, s.word), whereabouts(card) ? h('span', { class: 'fd-where-more' }, whereabouts(card)) : null)];
+      ? html`<div class="fd-where is-warn is-gate" data-gate="1">
+        <div class="fd-gate-row">${icon('alert')}<span><b>${card.needsOwner.by + ' needs you: '}</b>${card.needsOwner.why}</span></div>
+        <div class="fd-gate-act">${button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))}</div>
+      </div>`
+      : foreignWriter(card) ? html`<p class="fd-where is-warn" data-foreign="1">${icon('alert')}<b>${s.word}</b><span>${whereabouts(card)}</span></p>`
+      : html`<p class=${'fd-where' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}<b>${s.word}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`,
+  ];
   const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-  if (unsent) return [...head, editor(it), proposalPanel(card)];
+  if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`];
   const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
   // Until the full thread arrives, show what the list already knows: the card and its latest answer.
   const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -1207,94 +1287,63 @@ function detailBody(it) {
   // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
   const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
   const lines = said.map((e) => e.kind === 'sent'
-    ? h('div', { class: 'fd-turn-you' },
-      h('p', { class: 'fd-turn-who' }, 'You', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null),
-      h('div', { class: 'fd-said' }, md(e.body)))
-    : h('div', { class: 'fd-back' },
-      h('p', { class: 'fd-back-who' }, faceEl(e.from), h('span', { class: 'fd-back-name' }, e.from), e.kind === 'progress' ? 'said' : 'answered', e.ts ? h('span', { class: 'fd-time' }, ago(e.ts)) : null,
-        it.stage !== 'done' && card.routedTo ? h('button', { type: 'button', class: 'fd-quote', 'data-tip': 'Quote this in your follow-up', on: { click: () => quote(e) } }, iconEl('reply'), 'Quote') : null),
-      h('div', { class: 'fd-back-body' }, md(e.body)), fileList(extra.files[e.msgId])));
-  const projects = (state.data && state.data.projects) || [];
+    ? html`<div class="fd-turn-you">
+      <p class="fd-turn-who">You${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}</p>
+      <div class="fd-said">${md(e.body)}</div>
+    </div>`
+    : html`<div class="fd-back">
+      <p class="fd-back-who">
+        ${face(e.from)}<span class="fd-back-name">${e.from}</span>${e.kind === 'progress' ? 'said' : 'answered'}${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}
+        ${it.stage !== 'done' && card.routedTo ? html`<button type="button" class="fd-quote" data-tip="Quote this in your follow-up" onClick=${() => quote(e)}>${icon('reply')}Quote</button>` : null}
+      </p>
+      <div class="fd-back-body">${md(e.body)}</div>
+      ${fileList(extra.files[e.msgId])}
+    </div>`);
   const open = it.stage !== 'done';
   const related = [...extra.links.map((c) => ({ c, word: 'Mentions' })), ...extra.mentionedBy.map((c) => ({ c, word: 'Mentioned by' }))];
   const about = () => { const area = $('fd-text'); area.value = 'Re ' + refWord(card) + ': '; area.dispatchEvent(new Event('input', { bubbles: true })); if (card.project) setPlace({ project: card.project, session: null }); area.focus(); };
-  return [...head, h('div', { class: 'fd-thread' }, lines),
-    related.length ? h('div', { class: 'fd-related' }, h('p', { class: 'fd-label' }, 'Linked cards'), related.map(({ c, word }) => h('button', { type: 'button', class: 'kit-btn fd-relcard', on: { click: () => openRef(c.ref) } }, h('span', { class: 'fd-ref is-flat' }, 'FD-' + c.ref), h('span', { class: 'fd-relcard-word' }, word), h('span', { class: 'fd-relcard-text' }, plain(c.text))))) : null,
-    !open ? h('div', { class: 'fd-actions' }, buttonEl('New card about this', 'pencil', about)) : null,
-    it.stage === 'unsorted' ? h('div', { class: 'fd-actions' }, (() => { const b = buttonEl('Send to', 'send', () => placePicker(b, { title: 'Send ' + refWord(card) + ' to', current: null, onPick: (to) => to && assign(it, to.project) }), { cls: 'fd-send', act: 'send-to' }); return b; })()) : null,
-    proposalPanel(card),
+  const armed = state.armed === it.key;
+  return [...head, html`<div class="fd-thread">${lines}</div>`,
+    related.length ? html`<div class="fd-related"><p class="fd-label">Linked cards</p>${related.map(({ c, word }) => html`<button type="button" class="kit-btn fd-relcard" onClick=${() => openRef(c.ref)}><span class="fd-ref is-flat">${'FD-' + c.ref}</span><span class="fd-relcard-word">${word}</span><span class="fd-relcard-text">${plain(c.text)}</span></button>`)}</div>` : null,
+    !open ? html`<div class="fd-actions">${button('New card about this', 'pencil', about)}</div>` : null,
+    it.stage === 'unsorted' ? html`<div class="fd-actions">${button('Send to', 'send', (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', current: null, onPick: (to) => to && assign(it, to.project) }), { cls: 'fd-send', act: 'send-to' })}</div>` : null,
+    html`<${ProposalPanel} card=${card}/>`,
     // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
-    open ? h('div', { class: 'fd-detail-foot' },
-      card.routedTo ? replyBox('detail', 'Write a follow-up', 'Send', (text) => api('/api/cards/' + card.id + '/followup', { text })) : null,
-      h('div', { class: 'fd-actions' },
-        it.stage === 'answered' ? buttonEl('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' }) : null,
-        it.stage !== 'answered' ? buttonEl(state.armed === it.key ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: state.armed === it.key ? 'is-armed' : '', key: 'x' }) : null)) : null];
+    open ? html`<div class="fd-detail-foot">
+      ${card.routedTo ? html`<${ReplyBox} keep=${it.key} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
+      <div class="fd-actions">
+        ${it.stage === 'answered' ? button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' }) : null}
+        ${it.stage !== 'answered' ? button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' }) : null}
+      </div>
+    </div>` : null];
 }
-// The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
-function detailHead(it) {
-  const close = quickEl('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc');
-  if (it.type !== 'card') return h('div', { class: 'fd-detail-head' }, h('div', { class: 'fd-detail-id' }, stagePipEl(it)), close);
-  const first = plain(it.card.text).split('\n')[0];
-  return h('div', { class: 'fd-detail-head' },
-    h('div', { class: 'fd-detail-id' }, refChipEl(it.card, true), h('h2', { class: 'fd-detail-title', title: first }, first)),
-    h('div', { class: 'fd-detail-tools' }, cardTools(it.card), close));
-}
-function drawDetail(force) {
-  const pane = $('fd-detail');
+// What the pane beside the list shows: the keys, the place manager, or the picked card. Each one is keyed,
+// so moving to another card starts its pane fresh while a poll only updates what changed.
+function Detail() {
+  if (state.showKeys) return html`<${KeysSheet} key="keys"/>`;
+  if (state.showPlaces) return html`<${PlacesSheet} key="places"/>`;
   const it = state.sel ? findItem(state.sel) : null;
-  const show = state.showKeys || state.showPlaces || !!it;
+  if (!it) return null;
+  return html`<${CardPane} key=${it.key} it=${it}/>`;
+}
+const CardPane = ({ it }) => [detailHead(it), ...detailBody(it)];
+// The pane's frame around its contents: shown or not, with the dimmed work behind it on a narrow screen.
+let paneShows = '';
+function framePane() {
+  const pane = $('fd-detail');
+  const show = state.showKeys || state.showPlaces || !!(state.sel && findItem(state.sel));
   pane.hidden = !show;
   $('fd-scrim').hidden = !show;
   $('fd-shell').classList.toggle('has-detail', show);
   $('fd-keys').setAttribute('aria-expanded', String(state.showKeys));
-  // A half-written reply belongs to its card: moving to another card puts it away, and coming back brings it out.
-  const putAway = () => { const area = pane.querySelector('[data-draft="detail"]'); if (area && pane.dataset.shows) { replies.set(pane.dataset.shows, area.value); area.value = ''; } };
-  if (!show) { putAway(); pane.dataset.shows = ''; drawn['fd-detail'] = ''; pane.replaceChildren(); return; }
-  const shows = state.showKeys ? 'keys' : state.showPlaces ? 'places' : String(state.sel);
-  const moved = pane.dataset.shows !== shows;
-  if (moved) putAway();
+  const shows = !show ? '' : state.showKeys ? 'keys' : state.showPlaces ? 'places' : String(state.sel);
   // Moving from one open card to the next slides the new one in; the first open uses the pane's own entrance.
-  if (moved && pane.dataset.shows) moveIn(pane, 14);
-  const sig = state.showKeys ? 'keys' : state.showPlaces ? JSON.stringify(['places', state.data && state.data.projects]) : JSON.stringify([it, state.threads[it.type === 'card' ? it.card.id : ''], state.extras[it.type === 'card' ? it.card.id : ''], state.armed, state.data && state.data.projects, state.proposal]);
-  zone('fd-detail', sig, () => state.showKeys ? keysSheet() : state.showPlaces ? placesSheet() : [detailHead(it), ...detailBody(it).flat(3).filter(Boolean)], force);
-  if (moved) {
-    const area = pane.querySelector('[data-draft="detail"]');
-    if (area && replies.get(shows)) { area.value = replies.get(shows); area.dispatchEvent(new Event('input')); }
-    pane.dataset.shows = shows;
-  }
+  if (shows && paneShows && shows !== paneShows) moveIn(pane, 14);
+  paneShows = shows;
 }
 
 // drawing
 
-const drawn = {};
-// Half-written replies, kept per card while the owner looks at another one.
-const replies = new Map();
-// Redraw a region only when what it shows has changed, keeping any half-written text and the focus.
-function zone(id, signature, build, force) {
-  const el = $(id);
-  if (!force && drawn[id] === signature) return;
-  drawn[id] = signature;
-  const drafts = new Map();
-  el.querySelectorAll('[data-draft]').forEach((a) => drafts.set(a.dataset.draft, a.value));
-  const active = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
-  const activeDraft = active && active.dataset ? active.dataset.draft : null;
-  const activeSel = active && active.dataset ? active.dataset.sel : null;
-  const kids = build().flat(3).filter(Boolean);
-  for (const kid of kids) {
-    for (const node of [kid, ...(kid.querySelectorAll ? kid.querySelectorAll('[data-key]') : [])]) {
-      const key = node.dataset && node.dataset.key;
-      if (!key || state.known.has(key)) continue;
-      state.known.add(key);
-      // Only a row that arrives while the owner is looking settles in; the first full draw does not move.
-      if (state.settled) { node.classList.add('is-new'); node.addEventListener('animationend', () => node.classList.remove('is-new'), { once: true }); }
-    }
-  }
-  el.replaceChildren(...kids);
-  el.querySelectorAll('[data-draft]').forEach((a) => { if (drafts.has(a.dataset.draft)) { a.value = drafts.get(a.dataset.draft); a.dispatchEvent(new Event('input')); } });
-  if (activeDraft) focusDraft(activeDraft);
-  else if (activeSel) { const again = el.querySelector('[data-sel="' + activeSel + '"]'); if (again) again.focus({ preventScroll: true }); }
-  markClipped(el);
-}
 // Long text in a dense row is faded at the bottom, and a long name or path at its end, instead of being cut with dots.
 function markClipped(root) {
   root.querySelectorAll('.fd-clip, .fd-detail-title').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
@@ -1306,11 +1355,12 @@ function focusDraft(key) { const a = document.querySelector('[data-draft="' + ke
 const now = { items: [], shown: [] };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
-const REGIONS = [['fd-rail', Rail], ['fd-view', View]];
+const REGIONS = [['fd-rail', Rail], ['fd-view', View], ['fd-detail', Detail]];
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
   if (state.data) $('fd-view').dataset.view = state.view;
+  framePane();
   for (const [id, Region] of REGIONS) render(html`<${Region}/>`, $(id));
   markClipped(document);
 }
@@ -1337,7 +1387,6 @@ function drawAll(force) {
   paint();
   drawPlace();
   const d = state.data;
-  drawDetail(force);
   if (d) {
     state.settled = true;
     const down = d.health.broker !== 'up';
@@ -1513,9 +1562,9 @@ function hoverCard(it) {
     it.type === 'card' ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : null,
     h('span', { class: 'fd-time' }, ago(it.ts)));
   const extra = it.type === 'card' && it.stage === 'gated' ? h('p', { class: 'fd-snippet', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why)
-    : it.reply ? h('div', { class: 'fd-snippet is-answer' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered'), h('div', { class: 'fd-hover-body' }, md(it.reply.body)))
+    : it.reply ? h('div', { class: 'fd-snippet is-answer' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered'), h('div', { class: 'fd-hover-body' }, mdEl(it.reply.body)))
     : it.type === 'card' && whereabouts(it.card) ? h('p', { class: 'fd-hover-where' + (s.tone ? ' is-' + s.tone : '') }, whereabouts(it.card)) : null;
-  return [chips, h('div', { class: 'fd-hover-body fd-said' }, md(it.text)), extra];
+  return [chips, h('div', { class: 'fd-hover-body fd-said' }, mdEl(it.text)), extra];
 }
 function showHover(row) {
   const it = findItem(row.dataset.sel);
