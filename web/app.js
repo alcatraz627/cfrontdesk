@@ -789,7 +789,7 @@ window.addEventListener('resize', () => { if (menu.opts) placeMenu(); });
 
 // One floating place picker for every place choice: the capture box, Move, Copy and Merge.
 // Typing filters; text that matches no place offers to add it; the pencil renames in place.
-const picker = { opts: null, anchor: null, at: 0, renaming: null, query: '', title: null };
+const picker = { opts: null, anchor: null, at: 0, on: null, renaming: null, query: '', title: null };
 let pickerEl = null;
 let pickerInput = null;
 function pickerRows() {
@@ -804,6 +804,13 @@ function pickerRows() {
   const exact = ((state.data && state.data.projects) || []).some((p) => p.slug.toLowerCase() === low || p.path === q);
   if (q && !exact) rows.push({ kind: 'add', path: /^(\/|~\/)/.test(q) ? q : '~/Code/' + q.replace(/\s+/g, '-') });
   return rows;
+}
+// The highlight is remembered by the place it is on, so a poll that reorders the list cannot move it to another place.
+const rowKey = (r) => r.kind === 'place' ? r.p.path : r.kind;
+function highlight(i) {
+  const rows = pickerRows();
+  picker.at = Math.max(0, Math.min(i, rows.length - 1));
+  picker.on = rows[picker.at] ? rowKey(rows[picker.at]) : null;
 }
 // Redraws the picker after one of its own moves, keeping the chosen row in sight.
 function drawPicker() {
@@ -831,6 +838,8 @@ function RenameField({ p }) {
 }
 function Picker() {
   const rows = picker.opts ? pickerRows() : [];
+  const kept = picker.on ? rows.findIndex((r) => rowKey(r) === picker.on) : -1;
+  if (kept >= 0) picker.at = kept;
   picker.at = Math.max(0, Math.min(picker.at, rows.length - 1));
   const opt = (r, i) => {
     const sel = String(i === picker.at);
@@ -847,12 +856,12 @@ function Picker() {
   };
   const keys = (e) => {
     const n = rows.length;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); picker.at = (picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n); drawPicker(); }
-    else if (e.key === 'Enter') { e.preventDefault(); const now = pickerRows(); if (now[picker.at]) choose(now[picker.at]); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); highlight((picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n)); drawPicker(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const now = pickerRows(); const at = now.find((r) => rowKey(r) === picker.on) || now[picker.at]; if (at) choose(at); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
   };
   return html`<div ref=${(el) => { pickerEl = el; }} class="fd-picker" role="dialog" aria-label=${picker.title} hidden=${!picker.opts}>
-    <input ref=${(el) => { pickerInput = el; }} class="fd-pick-find" placeholder="Find or add a place" aria-label="Find or add a place" value=${picker.query} onInput=${(e) => { picker.query = e.currentTarget.value; picker.at = 0; drawPicker(); }} onKeyDown=${keys}/>
+    <input ref=${(el) => { pickerInput = el; }} class="fd-pick-find" placeholder="Find or add a place" aria-label="Find or add a place" value=${picker.query} onInput=${(e) => { picker.query = e.currentTarget.value; highlight(0); drawPicker(); }} onKeyDown=${keys}/>
     <div class="fd-pick-list" role="listbox" aria-label="Places">${rows.map(opt)}</div>
   </div>`;
 }
@@ -881,7 +890,7 @@ function placePicker(anchor, opts) {
   picker.title = opts.title;
   anchor.setAttribute('aria-expanded', 'true');
   // The cursor starts on the place already chosen, so Enter keeps it and the arrows move from it.
-  picker.at = Math.max(0, pickerRows().findIndex((r) => (r.kind === 'unsorted' && opts.current === null) || (r.kind === 'place' && r.p.path === opts.current)));
+  highlight(Math.max(0, pickerRows().findIndex((r) => (r.kind === 'unsorted' && opts.current === null) || (r.kind === 'place' && r.p.path === opts.current))));
   drawPicker();
   placeAt();
   pickerInput.focus();

@@ -1321,6 +1321,33 @@ def redesign_notes(url, browser):
     row("Enter on the focused Settings button opens settings while a card is open", page.evaluate(picked) == "card:r1" and page.locator(".fd-settings").count() == 1, page.evaluate("document.activeElement.id || document.activeElement.className"))
     ctx.close()
 
+    # A poll that reorders the places under an open picker leaves the highlight on the same place.
+    GAMMA = "/Users/someone/Code/gamma"
+    before = copy.deepcopy(FULL)
+    before["projects"]["projects"].append(dict(slug="gamma", path=GAMMA, live=[], open=1, held=0))
+    before["cards"]["cards"].append(card("g0", "task", "Look at the gamma build", "claimed", project=GAMMA))
+    ctx, page, mode, errors = open_page(browser, url, data=before)
+    page.wait_for_timeout(300)
+    page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+    page.keyboard.press("ArrowDown")
+    ordered = lambda: page.locator(".fd-picker [role=option]").evaluate_all("els => els.map(e => e.dataset.pick)")
+    lit = lambda: page.locator(".fd-picker [aria-selected=true]").get_attribute("data-pick")
+    order_before, lit_before = ordered(), lit()
+    after = copy.deepcopy(before)
+    for n in (1, 2):
+        g = card(f"g{n}", "ask", f"Gamma question {n}", "answered", project=GAMMA)
+        reply = entry(g["id"], f"mg{n}", "reply", "worker-7c", f"Gamma answer {n}", 20)
+        after["cards"]["cards"].append(g)
+        after["waiting"]["replies"].append(dict(card=g, last=reply, thread=[reply]))
+    mode["data"] = after
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(400)
+    order_after, lit_after = ordered(), lit()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    row("a poll that reorders an open place picker keeps the highlight on the same place", order_before == [A, GAMMA] and order_after == [GAMMA, A] and lit_before == GAMMA == lit_after and posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": GAMMA})], (order_before, lit_before, order_after, lit_after, mode["posts"][-1:]))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")
