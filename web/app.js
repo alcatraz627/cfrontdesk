@@ -2133,7 +2133,7 @@ function Settings() {
         <header class="fd-settings-head"><h3>${q ? head : html`${icon(SETTING_TABS.find((t) => t.id === s.tab).icon)}${head}`}</h3>${quick('Close settings', 'close', () => closeSettings(), 'Esc')}</header>
         ${q && !list.length ? html`<p class="fd-empty">${'Nothing matches “' + s.query.trim() + '”.'}</p>` : null}
         <div class="fd-settings-list">${list.map((it) => html`<div class=${'fd-setting' + (it.wide ? ' is-wide' : '')} data-setting=${it.id} key=${it.id}>
-          <div class="fd-setting-text"><p class="fd-setting-title">${marked(it.title, q)}${q ? html`<span class="fd-setting-tab">${tabWord(it.tab)}</span>` : null}</p><p class="fd-setting-help">${marked(it.help, q)}</p></div>
+          <div class="fd-setting-text"><p class="fd-setting-title"><span>${marked(it.title, q)}</span>${q ? html`<span class="fd-setting-tab">${tabWord(it.tab)}</span>` : null}</p><p class="fd-setting-help">${marked(it.help, q)}</p></div>
           <div class="fd-setting-control">${it.control()}</div>
         </div>`)}</div>
       </section>

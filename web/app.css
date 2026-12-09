@@ -997,3 +997,5 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 #fd-detail .fd-newest .fd-back-who { margin-bottom: 6px; }
 .fd-earlier-head .fd-turn-who { min-width: 0; overflow: hidden; flex-wrap: nowrap; white-space: nowrap; }
 .fd-earlier-head > .fd-chev { flex: none; }
+/* On a painted strip the place tile keeps a ring, so it does not melt into its own colour. */
+:root[data-look="strips"] :is(.fd-cardhead, .fd-linetop, .fd-heldhead) .fd-tile:not(.fd-tile-none) { box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.3), 0 0 0 1.5px color-mix(in srgb, var(--sink) 40%, transparent); }
