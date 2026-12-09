@@ -554,12 +554,14 @@ export class CardStore {
    * That reply is kept in the thread as progress, and the card goes back to being with the
    * agent, so the next real reply answers it.
    */
-  notAnswer(id: string): Card {
+  notAnswer(id: string, seen: string): Card {
     const card = this.get(id);
     if (card.state !== "answered") throw new CardError("bad_move", `card ${id} is ${card.state}, not answered`);
     const last = this.db.query("SELECT msg_id FROM entries WHERE card_id = ? AND kind = 'reply' ORDER BY ts DESC, rowid DESC LIMIT 1").get(id) as { msg_id: string } | null;
+    // Only the reply the owner was looking at is set aside; a newer one may be the real answer.
+    if (!last || last.msg_id !== seen) throw new CardError("bad_move", `card ${id} has a newer reply than the one you read`);
     this.db.transaction(() => {
-      if (last) this.db.query("UPDATE entries SET kind = 'progress' WHERE msg_id = ?").run(last.msg_id);
+      this.db.query("UPDATE entries SET kind = 'progress' WHERE msg_id = ?").run(last.msg_id);
       this.move(id, "claimed");
     })();
     return this.get(id);

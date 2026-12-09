@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { takeCard } from "../src/http.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 let rig: Rig;
@@ -119,6 +120,23 @@ describe("lanes", () => {
     expect((await rig.post("/api/cards/l4/edit", { lane: "sonnet" })).json.card.lane).toBe("sonnet");
     expect((await rig.post("/api/cards/l4/edit", { lane: "gpt-9" })).status).toBe(400);
   });
+
+  test("a card going out to an agent cannot be edited until it has gone", async () => {
+    await rig.post("/api/cards", { id: "l5", verb: "task", text: "x", draft: true });
+    rig.app.loop.sending.add("l5");
+    expect((await rig.post("/api/cards/l5/edit", { lane: "fable" })).status).toBe(409);
+    rig.app.loop.sending.delete("l5");
+    expect((await rig.post("/api/cards/l5/edit", { lane: "fable" })).json.card.lane).toBe("fable");
+  });
+
+  test("a card taken before is handed back even if its lane is no longer listed; one held on the Pi gets the default", async () => {
+    const today = { store: rig.app.store, loop: rig.app.loop, ownerKeys: "/nowhere", lanes: { list: ["opus"], fallback: "opus" } };
+    await rig.post("/api/cards", { id: "l6", verb: "task", text: "x", lane: "sonnet" });
+    const again = await takeCard(today, { id: "l6", verb: "task", text: "x", lane: "sonnet" });
+    expect([again.created, again.card.lane]).toEqual([false, "sonnet"]);
+    await expect(takeCard(today, { id: "l7", verb: "task", text: "x", lane: "sonnet" })).rejects.toThrow("lane must be one of opus");
+    expect((await takeCard(today, { id: "l8", verb: "task", text: "x", lane: "sonnet" }, undefined, { heldElsewhere: true })).card.lane).toBe("opus");
+  });
 });
 
 describe("a receipt that is not an answer", () => {
@@ -130,7 +148,9 @@ describe("a receipt that is not an answer", () => {
     await rig.app.loop.tick();
     expect((await rig.get("/api/cards/r1")).json.card.state).toBe("answered");
 
-    const back = await rig.post("/api/cards/r1/not-answer", {});
+    const receipt = (await rig.get("/api/cards/r1")).json.thread.at(-1).msgId;
+    expect((await rig.post("/api/cards/r1/not-answer", {})).status).toBe(400);
+    const back = await rig.post("/api/cards/r1/not-answer", { msgId: receipt });
     expect(back.json.card.state).toBe("claimed");
     expect((await rig.get("/api/cards/r1")).json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress"]);
     expect((await rig.get("/api/waiting")).json.replies.map((r: any) => r.card.id)).not.toContain("r1");
@@ -144,7 +164,20 @@ describe("a receipt that is not an answer", () => {
 
   test("is refused on a card that has no answer", async () => {
     await rig.post("/api/cards", { id: "r2", verb: "task", text: "x" });
-    expect((await rig.post("/api/cards/r2/not-answer", {})).status).toBe(409);
+    expect((await rig.post("/api/cards/r2/not-answer", { msgId: "m" })).status).toBe(409);
+  });
+
+  test("leaves a newer reply alone: the real answer may have landed while the owner read the receipt", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "r3", verb: "task", text: "back up the photos", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "On it.", terminal: true });
+    await rig.app.loop.tick();
+    const receipt = (await rig.get("/api/cards/r3")).json.thread.at(-1).msgId;
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Done.", terminal: true });
+    await rig.app.loop.tick();
+    expect((await rig.post("/api/cards/r3/not-answer", { msgId: receipt })).status).toBe(409);
+    expect((await rig.get("/api/cards/r3")).json.card.state).toBe("answered");
   });
 });
 

@@ -56,7 +56,7 @@ function lanesFrom(env: Record<string, string | undefined>): Lanes {
   const list = (env.FRONTDESK_LANES ?? "").split(",").map((l) => l.trim()).filter((l) => LANE.test(l));
   const use = list.length ? list : DEFAULT_LANES.list;
   const want = env.FRONTDESK_DEFAULT_LANE?.trim();
-  return { list: use, fallback: want && use.includes(want) ? want : (use.includes(DEFAULT_LANES.fallback) ? DEFAULT_LANES.fallback : (use[0] as string)) };
+  return { list: use, fallback: want && use.includes(want) ? want : list.length ? (use[0] as string) : DEFAULT_LANES.fallback };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {

@@ -71,6 +71,8 @@ export class Loop {
   lastError: string | null = null;
   /** When the owner's mailbox was last read without error (ms since epoch), so the question list is known to be current. */
   mailReadAt: number | null = null;
+  /** Cards being handed to the broker right now. Their words and lane are what the agent is about to read, so they cannot change. */
+  readonly sending = new Set<string>();
 
   constructor(
     private store: CardStore,
@@ -187,12 +189,15 @@ export class Loop {
 
   private async sendCard(card: Card, to: string): Promise<void> {
     let sent: { msgId: string; conversationId: string | null };
+    this.sending.add(card.id);
     try {
       sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card) + this.trailer(card.text), conversationId: card.conversationId, card: stamp(card) });
     } catch (e) {
       this.brokerError = message(e);
       if (card.state !== "held" || card.reason !== "broker-down") this.store.move(card.id, "held", { reason: "broker-down" });
       return;
+    } finally {
+      this.sending.delete(card.id);
     }
     this.store.addEntry({ cardId: card.id, msgId: sent.msgId, kind: "sent", from: "user", body: card.text, ts: this.now() });
     // The owner may have withdrawn the card while it was going out. Then the message is taken back too.

@@ -76,7 +76,7 @@ function parseLane(v: unknown, lanes: Lanes): string | undefined {
   return v;
 }
 
-function parseCard(raw: unknown, lanes: Lanes): NewCard {
+function parseCard(raw: unknown): NewCard {
   if (typeof raw !== "object" || raw === null) throw new HttpError(400, "bad_card", "the body must be a JSON object");
   const b = raw as Record<string, unknown>;
   const id = b.id === undefined ? crypto.randomUUID() : b.id;
@@ -114,6 +114,7 @@ function parseCard(raw: unknown, lanes: Lanes): NewCard {
     }
     if (b.draft === true) throw new HttpError(422, "bad_signature", "a signed card cannot be a draft");
   }
+  if (b.lane !== undefined && b.lane !== null && typeof b.lane !== "string") throw new HttpError(400, "bad_lane", "lane must be a lane name");
   return {
     id,
     verb: b.verb as Verb,
@@ -125,8 +126,8 @@ function parseCard(raw: unknown, lanes: Lanes): NewCard {
     nonce: typeof b.nonce === "string" ? b.nonce : null,
     sig: (b.sig as NewCard["sig"]) ?? null,
     draft: b.draft === true,
-    // The lane is kept as asked, so changing the default later does not change cards already written.
-    lane: parseLane(b.lane, lanes) ?? lanes.fallback,
+    // Checked against today's lanes by takeCard, which first looks for a card already taken.
+    lane: typeof b.lane === "string" ? b.lane : undefined,
   };
 }
 
@@ -226,8 +227,14 @@ function projects(cards: Card[], peers: Peer[], named: { path: string; name: str
  * Take one card in, whoever brought it: the dashboard, the phone, or the puller that
  * collects what the Pi held. A signed card is checked here; a card seen before is handed back.
  */
-export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys" | "lanes">, raw: unknown, writer?: Writer): Promise<{ card: Card; created: boolean }> {
-  const incoming = { ...parseCard(raw, d.lanes ?? DEFAULT_LANES), writer };
+export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys" | "lanes">, raw: unknown, writer?: Writer, opts: { heldElsewhere?: boolean } = {}): Promise<{ card: Card; created: boolean }> {
+  const incoming = { ...parseCard(raw), writer };
+  const lanes = d.lanes ?? DEFAULT_LANES;
+  // A card seen before is handed back as it was, whatever the lanes are today. A new card's lane is checked;
+  // one that waited on the Pi gets the default instead of being refused, because a refusal there deletes it.
+  if (!d.store.find(incoming.id)) {
+    incoming.lane = opts.heldElsewhere && incoming.lane && !lanes.list.includes(incoming.lane) ? lanes.fallback : (parseLane(incoming.lane, lanes) ?? lanes.fallback);
+  }
   if (incoming.sig) {
     const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
     const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
@@ -486,6 +493,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // A signature covers the card as it was written, so a signed card is sent as it is or withdrawn.
       if (d.store.get(seg[2]).sig) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
       const b = await body(req);
+      if (d.loop.sending.has(seg[2])) throw new HttpError(409, "bad_move", "this card is going out to an agent right now and cannot be changed");
       const card = d.store.edit(seg[2], parseEdit(b, d.lanes ?? DEFAULT_LANES), writerOf(req, d.hosts, b));
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });
@@ -553,7 +561,9 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     // The agent's last reply was only a receipt: the card goes back to being with the agent.
     if (seg[1] === "cards" && seg[2] && seg[3] === "not-answer" && write) {
-      return json({ card: d.store.notAnswer(seg[2]) });
+      const b = (await body(req)) as Record<string, unknown>;
+      if (typeof b.msgId !== "string" || !b.msgId) throw new HttpError(400, "bad_card", "msgId must name the reply that was not an answer");
+      return json({ card: d.store.notAnswer(seg[2], b.msgId) });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {

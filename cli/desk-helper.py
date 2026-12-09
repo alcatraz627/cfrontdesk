@@ -502,7 +502,7 @@ def cmd_add(args):
             body["project"] = place_of(args.project)
         if args.session:
             body["session"] = args.session
-        if args.lane:
+        if args.lane is not None:
             body["lane"] = args.lane
         return post("/api/cards", body)
 
@@ -526,7 +526,7 @@ def cmd_edit(args):
         body["verb"] = verb_of(args.verb)
     if args.project:
         body["project"] = place_of(args.project)
-    if args.lane:
+    if args.lane is not None:
         body["lane"] = args.lane
     typed = " ".join(args.text).strip()
     if typed == "-":
