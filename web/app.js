@@ -123,9 +123,19 @@ const state = {
 };
 // Each read the desk has not taken yet is kept under its own key, so tabs never overwrite each other's.
 const READ = 'fd-read:';
+// A read mark names one thing the owner was shown: an agent's question by its id, or a card and the id of the reply
+// drawn for it. A mark with no reply id would count a card read whose answer nobody has seen, so none is kept or sent.
+const realMark = (m) => typeof m === 'string' && /^(ask:.+|card:[^:]+:.+)$/.test(m);
 function pendingReads() {
   const out = [];
-  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(READ)) out.push(k.slice(READ.length)); } } catch (e) { /* private mode */ }
+  const bad = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(READ)) (realMark(k.slice(READ.length)) ? out : bad).push(k.slice(READ.length));
+    }
+  } catch (e) { /* private mode */ }
+  bad.forEach(dropRead);
   return out;
 }
 const holdRead = (m) => { try { localStorage.setItem(READ + m, '1'); return true; } catch (e) { return false; } };
@@ -135,7 +145,7 @@ const dropRead = (m) => { try { localStorage.removeItem(READ + m); } catch (e) {
   const old = stored('fd-seen', null);
   if (!Array.isArray(old)) return;
   // The old list goes only once every read in it has its own key; storage that is full keeps it for next time.
-  if (!old.every((m) => typeof m !== 'string' || holdRead(m))) return;
+  if (!old.every((m) => !realMark(m) || holdRead(m))) return;
   try { localStorage.removeItem('fd-seen'); } catch (e) { /* private mode */ }
 })();
 const seen = new Set(pendingReads());
@@ -268,7 +278,8 @@ function buildItems() {
     const reply = last.get(card.id) || null;
     const key = 'card:' + card.id;
     const mark = key + ':' + (reply ? reply.msgId : '');
-    return { key, type: 'card', card, stage, kind: kindOf(card.verb), text: card.text, project: card.project, withWho: who(card), ts: card.updated, reply, unread: stage === 'answered' && !seen.has(mark), mark };
+    // An answer whose reply the list does not have yet cannot have been read, whatever marks exist for the card.
+    return { key, type: 'card', card, stage, kind: kindOf(card.verb), text: card.text, project: card.project, withWho: who(card), ts: card.updated, reply, unread: stage === 'answered' && !(reply && seen.has(mark)), mark };
   });
   const asks = d.waiting.asks.map((a) => ({ key: 'ask:' + a.msgId, type: 'ask', ask: a, stage: 'asked', kind: KINDS[1], text: a.body, project: null, withWho: a.from, ts: a.ts, reply: null, unread: !seen.has('ask:' + a.msgId), mark: 'ask:' + a.msgId }));
   return [...asks, ...cards];
@@ -349,17 +360,22 @@ function shownMark(it) {
   const id = drawn.get(it.key);
   return id ? it.key + ':' + id : null;
 }
+// Every read the page makes goes through here: only real marks, kept in this browser until the desk takes them,
+// and sent at most 500 at a time, as the desk takes them. Returns how many were marked.
+function markRead(marks) {
+  const real = marks.filter(realMark);
+  for (const m of real) { seen.add(m); holdRead(m); }
+  for (let i = 0; i < real.length; i += 500) sendReads(real.slice(i, i + 500));
+  return real.length;
+}
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   const mark = shownMark(it);
-  if (!mark) return;
-  seen.add(mark);
-  holdRead(mark);
-  sendReads([mark]);
+  if (mark) markRead([mark]);
 };
 let syncing = false;
 function syncReads(onDesk) {
-  for (const m of onDesk) { seen.add(m); dropRead(m); }
+  for (const m of onDesk) { if (realMark(m)) seen.add(m); dropRead(m); }
   const pending = pendingReads().slice(0, 500);
   if (syncing || !pending.length) return;
   syncing = true;
@@ -1078,14 +1094,13 @@ function LineRow({ it, inHeld }) {
 
 // The list's folded parts show this many rows until "N more" is pressed.
 const FOLD = 6;
-// Mark all read: every new answer counts as read at once, on every screen.
+// Mark all read: every new answer whose reply is on screen counts as read at once, on every screen.
+// An answer whose reply has not reached the list stays new: there is no reply to mark yet.
+const markable = (it) => it.unread && realMark(it.mark);
 function markAllRead(list) {
-  const marks = list.filter((it) => it.unread).map((it) => it.mark);
-  if (!marks.length) return;
-  for (const m of marks) { seen.add(m); holdRead(m); }
-  // The desk takes 500 marks at a time, so a longer list goes in several sends.
-  for (let i = 0; i < marks.length; i += 500) sendReads(marks.slice(i, i + 500));
-  flash(marks.length === 1 ? 'Marked 1 answer read.' : 'Marked ' + marks.length + ' answers read.');
+  const n = markRead(list.filter(markable).map((it) => it.mark));
+  if (!n) return;
+  flash(n === 1 ? 'Marked 1 answer read.' : 'Marked ' + n + ' answers read.');
   drawAll();
 }
 // Close all takes two presses: the first arms it and says how many, the second closes them.
@@ -1163,9 +1178,8 @@ function listView(items) {
   const gact = (label, glyph, fn, o = {}) => html`<button type="button" class=${'kit-btn fd-gact' + (o.armed ? ' is-armed' : '')} data-act=${o.act} onClick=${fn}>${icon(glyph)}<span>${label}</span></button>`;
   const out = [];
   if (by.you.length) out.push(sec('you', html`<div class="fd-gbody">${tiles(lists.you)}</div>`));
-  const unread = by.new.filter((it) => it.unread);
   out.push(sec('new', by.new.length ? html`<div class="fd-gbody fd-answers">${tiles(lists.new)}</div>` : empty(GROUPS.new.empty),
-    unread.length ? gact('Mark all read', 'eye', () => markAllRead(by.new), { act: 'mark-all-read' }) : null));
+    by.new.some(markable) ? gact('Mark all read', 'eye', () => markAllRead(by.new), { act: 'mark-all-read' }) : null));
   if (by.sort.length) out.push(sec('sort', html`<div class="fd-gbody">${tiles(lists.sort)}</div>`));
   if (by.read.length) {
     const armed = state.armed === closeScope(by.read);
