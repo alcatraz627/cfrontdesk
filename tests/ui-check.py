@@ -1348,6 +1348,29 @@ def redesign_notes(url, browser):
     row("a poll that reorders an open place picker keeps the highlight on the same place", order_before == [A, GAMMA] and order_after == [GAMMA, A] and lit_before == GAMMA == lit_after and posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": GAMMA})], (order_before, lit_before, order_after, lit_after, mode["posts"][-1:]))
     ctx.close()
 
+    # One split send keeps the lane it started with, even when the lane is changed while the first card is out.
+    ctx, page, mode, errors = open_page(browser, url, hold="cards")
+    page.wait_for_timeout(200)
+    page.locator("#fd-text").fill("First of two\n\n---\n\nSecond of two")
+    page.keyboard.press("Meta+Enter")
+    for _ in range(40):
+        if "held" in mode:
+            break
+        page.wait_for_timeout(50)
+    page.locator("#fd-lane").click()
+    page.locator(".fd-menu [data-pick='fable']").click()
+    for _ in range(2):
+        for _ in range(40):
+            if "held" in mode:
+                break
+            page.wait_for_timeout(50)
+        route, _ = mode.pop("held")
+        route.fulfill(content_type="application/json", body=json.dumps(dict(card=card("new", "task", "x", "held", reason="no-target", project=None, routedTo=None), created=True, ok=True, thread=[])))
+        page.wait_for_timeout(150)
+    lanes_sent = [p[1].get("lane") for p in posts_to(mode, "cards")]
+    row("both cards of a split send ask for the lane the send started with", lanes_sent == ["opus", "opus"], lanes_sent)
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")

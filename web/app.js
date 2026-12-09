@@ -604,13 +604,15 @@ async function submit(asDraft) {
   if (!text || sending) return;
   sending = true;
   drawCapture();
+  // The lane is read once, so a change made while the first card is on its way does not split the batch.
+  const lane = laneNow();
   const all = pieces(text);
   if (all.length > 1) {
     // Several cards go one at a time; whatever did not go stays in the box to try again.
     let done = 0;
     try {
       for (const p of all) {
-        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane: laneNow(), draft: asDraft });
+        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane, draft: asDraft });
         done += 1;
       }
       box.value = '';
@@ -626,7 +628,7 @@ async function submit(asDraft) {
     return;
   }
   try {
-    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane: laneNow(), draft: asDraft });
+    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane, draft: asDraft });
     box.value = '';
     saveScratch('');
     const word = kindOf(state.verb).word;
