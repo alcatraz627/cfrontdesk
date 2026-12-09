@@ -73,8 +73,9 @@ function store(key, value) { try { localStorage.setItem(key, JSON.stringify(valu
 
 const state = {
   view: stored('fd-view', 'list'),
-  // Always starts as a task, the kind most cards are: a kind left over from last week must not turn today's card into a steer.
-  verb: 'task',
+  // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
+  // Words left unsent in the box keep the kind they were written as, so a restored note is not sent as a task.
+  verb: stored('fd-scratch', '').trim() && KINDS.some((k) => k.verb === stored('fd-verb', '')) ? stored('fd-verb', 'task') : 'task',
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -95,9 +96,23 @@ const state = {
   settled: false,
   armed: null,
 };
-// Marks read in this browser, kept until the desk has them; `seen` adds the desk's own list for display.
-const mine = new Set(stored('fd-seen', []));
-const seen = new Set(mine);
+// Each read the desk has not taken yet is kept under its own key, so tabs never overwrite each other's.
+const READ = 'fd-read:';
+function pendingReads() {
+  const out = [];
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(READ)) out.push(k.slice(READ.length)); } } catch (e) { /* private mode */ }
+  return out;
+}
+const holdRead = (m) => { try { localStorage.setItem(READ + m, '1'); } catch (e) { /* private mode */ } };
+const dropRead = (m) => { try { localStorage.removeItem(READ + m); } catch (e) { /* private mode */ } };
+// Reads from before the desk kept them were one shared list; each becomes its own key and is sent like any other.
+(() => {
+  const old = stored('fd-seen', null);
+  if (!Array.isArray(old)) return;
+  for (const m of old) if (typeof m === 'string') holdRead(m);
+  try { localStorage.removeItem('fd-seen'); } catch (e) { /* private mode */ }
+})();
+const seen = new Set(pendingReads());
 
 // small helpers
 
@@ -123,8 +138,8 @@ function dayWord(ts) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
-async function api(path, body) {
-  const init = body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1' }, body: JSON.stringify(body) };
+async function api(path, body, signal) {
+  const init = body === undefined ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1' }, body: JSON.stringify(body), signal };
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
@@ -258,28 +273,25 @@ async function act(fn) {
   refresh();
 }
 // What the owner has read is kept on the desk, so the phone, the terminal and this page agree.
-// A mark is kept in this browser until the desk has it, and sent again on each load until then.
-// Other tabs share the same list, so it is re-read before every write instead of overwritten.
-function keepMarks(add, held) {
-  for (const m of stored('fd-seen', [])) mine.add(m);
-  for (const m of add) mine.add(m);
-  for (const m of [...mine]) if (held.has(m)) mine.delete(m);
-  store('fd-seen', [...mine]);
-}
+// A read stays in this browser until the desk has taken it, and is sent again on each load until then.
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   seen.add(it.mark);
-  keepMarks([it.mark], new Set());
-  api('/api/reads', { marks: [it.mark] }).catch(() => { /* sent with the next load */ });
+  holdRead(it.mark);
+  api('/api/reads', { marks: [it.mark] }).then(() => dropRead(it.mark), () => { /* sent with the next load */ });
 };
-// A send that never settles must not stop later loads from trying again.
-let syncingSince = 0;
+let syncing = false;
 function syncReads(onDesk) {
-  for (const m of onDesk) seen.add(m);
-  keepMarks([], new Set(onDesk));
-  if (!mine.size || Date.now() - syncingSince < 20000) return;
-  syncingSince = Date.now();
-  api('/api/reads', { marks: [...mine].slice(0, 500) }).catch(() => { /* tried again next load */ }).finally(() => { syncingSince = 0; });
+  for (const m of onDesk) { seen.add(m); dropRead(m); }
+  const pending = pendingReads().slice(0, 500);
+  if (syncing || !pending.length) return;
+  syncing = true;
+  // A send that hangs is given up after ten seconds, so it cannot block the next try or hold a connection.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 10000);
+  api('/api/reads', { marks: pending }, stop.signal)
+    .then(() => pending.forEach(dropRead), () => { /* tried again next load */ })
+    .finally(() => { clearTimeout(timer); syncing = false; });
 }
 function select(key, opts) {
   state.sel = key;

@@ -634,12 +634,13 @@ def read_notes(url, browser):
     row("opening an answer tells the desk it was read, so every screen agrees", mark in sent, sent)
     ctx.close()
     # The desk refuses the first send; the mark must still reach it on the next load.
+    pending = "() => Object.keys(localStorage).filter(k => k.startsWith('fd-read:')).map(k => k.slice(8))"
     ctx, page, mode, errors = open_page(browser, url, fail_post=True)
     # Another tab keeps its own unsent mark in the same browser storage.
-    page.evaluate("localStorage.setItem('fd-seen', JSON.stringify(['card:other:m9']))")
+    page.evaluate("localStorage.setItem('fd-read:card:other:m9', '1')")
     page.locator(".fd-row[data-sel='card:r1']").click()
     page.wait_for_timeout(200)
-    both = page.evaluate("JSON.parse(localStorage.getItem('fd-seen') || '[]')")
+    both = page.evaluate(pending)
     row("reading here keeps another tab's unsent mark", "card:other:m9" in both and mark in both, both)
     mode["fail_post"] = False
     mode["posts"].clear()
@@ -653,9 +654,45 @@ def read_notes(url, browser):
     page.reload()
     page.wait_for_selector(".fd-row")
     page.wait_for_timeout(200)
-    kept = page.evaluate("JSON.parse(localStorage.getItem('fd-seen') || '[]')")
-    row("once the desk holds a mark, this browser stops keeping it", mark not in kept, kept)
+    row("once the desk holds a mark, this browser stops keeping it", mark not in page.evaluate(pending), page.evaluate(pending))
     ctx.close()
+
+    # Reads kept by an older page as one shared list are sent to the desk and the list is retired.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.evaluate("localStorage.setItem('fd-seen', JSON.stringify(['card:old:m1']))")
+    mode["posts"].clear()
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    page.wait_for_timeout(300)
+    carried = [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
+    gone = page.evaluate("localStorage.getItem('fd-seen')")
+    row("reads an older page kept are sent to the desk once", "card:old:m1" in carried and gone is None, (carried, gone))
+    ctx.close()
+
+    # A resend that hangs is given up, so the next load tries again.
+    ctx, page, mode, errors = open_page(browser, url, fail_post=True)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_timeout(200)
+    mode["fail_post"] = False
+    mode["hold"] = "reads"
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    mode["posts"].clear()
+    page.wait_for_timeout(15000)
+    tries = len(posts_to(mode, "reads"))
+    row("a read send that hangs is given up and tried again", tries >= 1, tries)
+    ctx.close()
+
+    # Words left in the box as a note come back as a note after a reload.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator(".fd-kind", has_text="Note").click()
+    page.locator("#fd-text").fill("an FYI for later")
+    page.wait_for_timeout(100)
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    row("unsent words keep the kind they were written as after a reload", page.locator(".fd-kind[aria-checked='true']").inner_text().strip() == "Note", page.locator(".fd-kind[aria-checked='true']").inner_text())
+    ctx.close()
+
     read_elsewhere = copy.deepcopy(FULL)
     read_elsewhere["waiting"]["reads"] = [mark]
     ctx, page, mode, errors = open_page(browser, url, data=read_elsewhere)
