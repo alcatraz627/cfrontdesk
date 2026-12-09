@@ -150,6 +150,15 @@ def serve(page, mode):
                 return
             if mode.get("conflict") and path.endswith(mode["conflict"]):
                 return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="bad_move", message="card has a newer reply than the one you read"))))
+            if path.endswith("/not-answer"):
+                # The desk puts the card back with its agent: it is claimed again and no longer has an answer waiting.
+                cid = path.split("/")[1]
+                mode["data"] = moved = copy.deepcopy(mode["data"])
+                for c in moved["cards"]["cards"]:
+                    if c["id"] == cid:
+                        c["state"] = "claimed"
+                moved["waiting"]["replies"] = [r for r in moved["waiting"]["replies"] if r["card"]["id"] != cid]
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True)))
             if path.endswith("proposal/draft"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(draft=PROPOSAL)))
             if path == "places":
@@ -1516,7 +1525,8 @@ def redesign_notes(url, browser):
     page.locator("#fd-detail [data-act='not-answer']").click()
     page.wait_for_timeout(300)
     said = page.locator("#fd-sent").inner_text()
-    row("Not an answer yet puts the card back with its agent", len(posts_to(mode, "cards/r1/not-answer")) == 2 and "back with worker-7c" in said, said)
+    left = page.locator(".fd-group[data-group='new'] .fd-row[data-sel='card:r1']").count() == 0
+    row("Not an answer yet puts the card back with its agent, and it leaves New answers", len(posts_to(mode, "cards/r1/not-answer")) == 2 and "back with worker-7c" in said and left, (said, left))
     shot(page, "not-answer-dark-1440", full=False)
     ctx.close()
 
