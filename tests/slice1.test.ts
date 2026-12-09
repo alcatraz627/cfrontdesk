@@ -4,7 +4,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { CardStore } from "../src/cards.ts";
 import { takeCard } from "../src/http.ts";
+import { Loop } from "../src/loop.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 let rig: Rig;
@@ -135,7 +137,37 @@ describe("lanes", () => {
     const again = await takeCard(today, { id: "l6", verb: "task", text: "x", lane: "sonnet" });
     expect([again.created, again.card.lane]).toEqual([false, "sonnet"]);
     await expect(takeCard(today, { id: "l7", verb: "task", text: "x", lane: "sonnet" })).rejects.toThrow("lane must be one of opus");
-    expect((await takeCard(today, { id: "l8", verb: "task", text: "x", lane: "sonnet" }, undefined, { heldElsewhere: true })).card.lane).toBe("opus");
+    expect((await takeCard(today, { id: "l8", verb: "task", text: "x", lane: "sonnet" }, undefined, { laneFallback: true })).card.lane).toBe("opus");
+    expect((await takeCard(today, { id: "l9", verb: "task", text: "x", lane: "" }, undefined, { laneFallback: true })).card.lane).toBe("opus");
+  });
+
+  test("a card edited while an earlier card is going out is sent as edited", async () => {
+    const store = new CardStore(":memory:");
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const lanes: string[] = [];
+    const bus = {
+      ready: async () => {},
+      peers: async () => [{ alias: "w", sessionId: "s", cwd: A, live: true, status: "live" }],
+      ownerMail: async () => [],
+      deliveries: async () => [],
+      reply: async () => {},
+      cancel: async () => {},
+      send: async (m: any) => {
+        lanes.push(`${m.card.id}:${m.card.lane}`);
+        if (m.card.id === "a") await gate;
+        return { msgId: `m-${m.card.id}`, conversationId: null };
+      },
+    };
+    const loop = new Loop(store, bus);
+    store.add({ id: "a", verb: "task", text: "first", project: A, lane: "opus", created: 1 });
+    store.add({ id: "b", verb: "task", text: "second", project: A, lane: "opus", created: 2 });
+    const pass = loop.tick();
+    await Bun.sleep(20);
+    store.edit("b", { lane: "fable" });
+    release();
+    await pass;
+    expect(lanes).toEqual(["a:opus", "b:fable"]);
   });
 });
 
@@ -709,9 +741,10 @@ describe("places the owner names, and cards moved, copied and merged between the
   });
 
   test("copying writes a new card in the other place that names the first", async () => {
-    const first = (await rig.post("/api/cards", { id: "c1", verb: "task", text: "add a health route", project: A })).json.card;
+    const first = (await rig.post("/api/cards", { id: "c1", verb: "task", text: "add a health route", project: A, lane: "fable" })).json.card;
     const r = await rig.post("/api/cards/c1/copy", { project: B });
     expect(r.json.created).toBe(true);
+    expect(r.json.card.lane).toBe("fable");
     expect(r.json.card.id).not.toBe("c1");
     expect([r.json.card.project, r.json.card.verb, r.json.card.text]).toEqual([B, "task", `add a health route\n\nCopied from FD-${first.ref}.`]);
     expect((await rig.get("/api/cards/c1")).json.card.project).toBe(A);

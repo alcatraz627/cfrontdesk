@@ -187,7 +187,11 @@ export class Loop {
     });
   }
 
-  private async sendCard(card: Card, to: string): Promise<void> {
+  private async sendCard(listed: Card, to: string): Promise<void> {
+    // Read again now, not when the list was made, so an edit made while an earlier card went out is what the agent gets.
+    // Nothing awaits between this read and the lock, so no edit can slip in between.
+    const card = this.store.get(listed.id);
+    if (card.state !== "captured" && card.state !== "held") return;
     let sent: { msgId: string; conversationId: string | null };
     this.sending.add(card.id);
     try {

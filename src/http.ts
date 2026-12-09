@@ -227,13 +227,13 @@ function projects(cards: Card[], peers: Peer[], named: { path: string; name: str
  * Take one card in, whoever brought it: the dashboard, the phone, or the puller that
  * collects what the Pi held. A signed card is checked here; a card seen before is handed back.
  */
-export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys" | "lanes">, raw: unknown, writer?: Writer, opts: { heldElsewhere?: boolean } = {}): Promise<{ card: Card; created: boolean }> {
+export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys" | "lanes">, raw: unknown, writer?: Writer, opts: { laneFallback?: boolean } = {}): Promise<{ card: Card; created: boolean }> {
   const incoming = { ...parseCard(raw), writer };
   const lanes = d.lanes ?? DEFAULT_LANES;
-  // A card seen before is handed back as it was, whatever the lanes are today. A new card's lane is checked;
-  // one that waited on the Pi gets the default instead of being refused, because a refusal there deletes it.
+  // A card seen before is handed back as it was, whatever the lanes are today. A new card's lane is checked,
+  // except where a refusal would lose the card (one that waited on the Pi, or a copy): those get the default.
   if (!d.store.find(incoming.id)) {
-    incoming.lane = opts.heldElsewhere && incoming.lane && !lanes.list.includes(incoming.lane) ? lanes.fallback : (parseLane(incoming.lane, lanes) ?? lanes.fallback);
+    incoming.lane = opts.laneFallback && !lanes.list.includes(incoming.lane ?? "") ? lanes.fallback : (parseLane(incoming.lane, lanes) ?? lanes.fallback);
   }
   if (incoming.sig) {
     const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
@@ -542,7 +542,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         await d.loop.tick();
         return json({ card: d.store.get(moved.id) });
       }
-      const copy = await takeCard(d, { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where }, writerOf(req, d.hosts, b));
+      const copy = await takeCard(d, { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where, lane: card.lane }, writerOf(req, d.hosts, b), { laneFallback: true });
       return json(copy);
     }
 
