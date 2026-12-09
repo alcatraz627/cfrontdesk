@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign, themes) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, themes) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -102,6 +102,7 @@ NARRATION = re.compile(r"whoever is working|Not seen yet|agents? working here|No
 MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
 ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
+BAD_MARKS = []
 
 
 def jline(text, src, ago):
@@ -144,6 +145,9 @@ def serve(page, mode):
             return route.fulfill(content_type="application/json", body=json.dumps(dict(models=["haiku", "sonnet"])))
         if req.method == "POST":
             mode["posts"].append((path, json.loads(req.post_data or "{}")))
+            # A read mark names an agent's question, or a card and the reply id the owner was shown; anything else is a bug, in any row.
+            if path == "reads":
+                BAD_MARKS.extend(m for m in json.loads(req.post_data or "{}").get("marks", []) if not re.fullmatch(r"ask:.+|card:[^:]+:.+", m))
             # A test can hold back the answer to one kind of write, to act on the page while it is out.
             if mode.get("hold") and path.endswith(mode["hold"]):
                 mode["held"] = (route, json.loads(req.post_data or "{}"))
@@ -193,11 +197,13 @@ def serve(page, mode):
     page.route("**/api/**", api)
 
 
-def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, **mode_kw):
+def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, **mode_kw):
     ctx = browser.new_context(viewport=dict(width=width, height=height), color_scheme=scheme, has_touch=phone, is_mobile=phone)
     ctx.add_init_script(f"try{{localStorage.setItem('fd-size','{size}');localStorage.setItem('fd-view','\"{view}\"')}}catch(e){{}}")
     if look:
         ctx.add_init_script(f"try{{localStorage.setItem('fd-look','{look}')}}catch(e){{}}")
+    if init:
+        ctx.add_init_script(init)
     page = ctx.new_page()
     mode = dict(data=data, posts=[], **mode_kw)
     errors = []
@@ -262,6 +268,12 @@ ONE_SIDED = """sels => { const bad = [];
       if (x && !y && !blur) bad.push((el.dataset.sel || el.className) + ' inset edge shadow ' + x); }
     const b = getComputedStyle(el, '::before'); if (b.content !== 'none' && parseFloat(b.width) <= 5 && parseFloat(b.height) > 20 && seen(b.backgroundColor)) bad.push((el.dataset.sel || el.className) + ' ::before strip');
   } return bad; }"""
+# Every capture control that starts or ends outside the capture box or the window, or that something else covers.
+HUGE_CONTROLS = """() => { const box = document.querySelector('.fd-capture').getBoundingClientRect();
+  return [...document.querySelectorAll('.fd-capture button')].filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect();
+    const hit = document.elementFromPoint(Math.min(r.left + r.width / 2, innerWidth - 1), r.top + r.height / 2);
+    return {name: (b.id || b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24), out: r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth, blocked: !(hit && b.contains(hit))}; })
+    .filter(c => c.out || c.blocked); }"""
 IN_VIEW = "sel => { const e = document.querySelector(sel); if (!e || !e.offsetParent) return false; const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1; }"
 
 
@@ -1507,11 +1519,6 @@ def redesign_notes(url, browser):
     huge = copy.deepcopy(FULL)
     huge["projects"]["projects"] = [dict(slug="p" * 100, path=long_place, live=[dict(alias=long_alias, status="live")], open=1, held=0), huge["projects"]["projects"][1]]
     huge["projects"]["sessions"] = [dict(alias=long_alias, cwd=long_place, status="live")]
-    HUGE_CONTROLS = """() => { const box = document.querySelector('.fd-capture').getBoundingClientRect();
-      return [...document.querySelectorAll('.fd-capture button')].filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect();
-        const hit = document.elementFromPoint(Math.min(r.left + r.width / 2, innerWidth - 1), r.top + r.height / 2);
-        return {name: (b.id || b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24), out: r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth, blocked: !(hit && b.contains(hit))}; })
-        .filter(c => c.out || c.blocked); }"""
     for width in (821, 1024):
         for scheme in ("dark", "light"):
             ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg", scheme=scheme, data=huge)
@@ -1775,6 +1782,276 @@ def redesign_notes(url, browser):
 
 
 
+def edge_notes(url, browser):
+    """Where the redesign kept breaking: what a read mark may name, what Close all may close, keys under an open menu, and fit at Large text."""
+    marks_sent = lambda mode: [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
+    closes = lambda mode: sorted(q[0] for q in mode["posts"] if q[0].endswith("/close"))
+    picked = "document.querySelector('.fd-row.is-sel')?.dataset.sel"
+    group_of = lambda page, key: page.evaluate(f"document.querySelector(\"#fd-view [data-sel='{key}']\")?.closest('[data-group]')?.dataset.group || ''")
+    close_btn = lambda page: page.locator(".fd-group[data-group='read'] [data-act='close-all']")
+    mark_all = lambda page: page.locator(".fd-group[data-group='new'] [data-act='mark-all-read']")
+
+    def poll(page):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(400)
+
+    bill = card("b1", "ask", "Does the invoice job retry on a timeout?", "answered", project=B)
+    bill_thread = [entry("b1", "mb1", "sent", "user", bill["text"], 320), entry("b1", "mb2", "reply", "ledger-2a", "Yes, three times with a growing wait.", 280)]
+    THREADS["b1"] = bill_thread
+    two = copy.deepcopy(FULL)
+    two["waiting"]["replies"].append(dict(card=bill, last=bill_thread[1], thread=bill_thread))
+    two["cards"]["cards"].append(bill)
+    # The cards say r1 is answered, but the waiting list has no reply for it yet.
+    lag = copy.deepcopy(two)
+    lag["waiting"]["replies"] = [r for r in lag["waiting"]["replies"] if r["card"]["id"] != "r1"]
+
+    # A read mark always names a real reply id. Three ways one without an id could arrive: Mark all read, the desk, and this browser's queue.
+    ctx, page, mode, errors = open_page(browser, url, data=lag)
+    mark_all(page).click()
+    page.wait_for_timeout(200)
+    sent, r1_group = marks_sent(mode), group_of(page, "card:r1")
+    label = close_btn(page).inner_text() if close_btn(page).count() else ""
+    if close_btn(page).count():
+        close_btn(page).click()
+        page.wait_for_timeout(150)
+        close_btn(page).click()
+        page.wait_for_timeout(300)
+    row("Mark all read skips an answer whose reply has not arrived: it stays new, and Close all closes only the read one", sent == ["card:b1:mb2"] and r1_group == "new" and label == "Close all 1" and closes(mode) == ["cards/b1/close"], (sent, r1_group, label, closes(mode)))
+    ctx.close()
+    told = copy.deepcopy(lag)
+    told["waiting"]["reads"] = ["card:r1:"]
+    ctx, page, mode, errors = open_page(browser, url, data=told)
+    page.wait_for_timeout(200)
+    row("a read mark from the desk that names no reply leaves the answer new and out of Close all", group_of(page, "card:r1") == "new" and close_btn(page).count() == 0, (group_of(page, "card:r1"), close_btn(page).all_inner_texts()))
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, data=lag, init="try{localStorage.setItem('fd-read:card:r1:','1')}catch(e){}")
+    page.wait_for_timeout(400)
+    queued = page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-read:'))")
+    row("a queued read with no reply id is dropped, never sent, and the answer stays new", "card:r1:" not in marks_sent(mode) and not queued and group_of(page, "card:r1") == "new", (marks_sent(mode), queued, group_of(page, "card:r1")))
+    ctx.close()
+
+    # Close all closes exactly the (card, reply) pairs it was armed on. Any change to that list disarms it.
+    ctx, page, mode, errors = open_page(browser, url)
+    mark_all(page).click()
+    page.wait_for_timeout(200)
+    close_btn(page).click()
+    page.wait_for_timeout(100)
+    armed = close_btn(page).inner_text()
+    newer = copy.deepcopy(FULL)
+    newer["waiting"]["replies"][0]["last"] = entry("r1", "m10", "reply", "worker-7c", "A newer answer, read on the phone.", 10)
+    newer["waiting"]["reads"] = ["card:r1:m10"]
+    mode["data"] = newer
+    poll(page)
+    after = close_btn(page).inner_text()
+    close_btn(page).click()
+    page.wait_for_timeout(300)
+    row("Close all disarms when a newer reply, read on another screen, replaces the one it was armed on", "Confirm closing 1" in armed and after == "Close all 1" and not closes(mode), (armed, after, closes(mode)))
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, data=two)
+    mark_all(page).click()
+    page.wait_for_timeout(200)
+    close_btn(page).click()
+    page.wait_for_timeout(100)
+    armed = close_btn(page).inner_text()
+    moved = copy.deepcopy(two)
+    moved["waiting"]["replies"][1]["last"] = entry("b1", "mb3", "reply", "ledger-2a", "Correction: four times.", 10)
+    moved["waiting"]["reads"] = ["card:b1:mb3"]
+    mode["data"] = moved
+    poll(page)
+    after = close_btn(page).inner_text()
+    close_btn(page).click()
+    page.wait_for_timeout(300)
+    none_yet = closes(mode)
+    close_btn(page).click()
+    page.wait_for_timeout(300)
+    row("with two read cards, a newer reply on one disarms Close all; two fresh presses close both", "Confirm closing 2" in armed and after == "Close all 2" and not none_yet and closes(mode) == ["cards/b1/close", "cards/r1/close"], (armed, after, none_yet, closes(mode)))
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url)
+    mark_all(page).click()
+    page.wait_for_timeout(200)
+    close_btn(page).click()
+    page.wait_for_timeout(100)
+    poll(page)
+    still = close_btn(page).inner_text()
+    close_btn(page).click()
+    page.wait_for_timeout(300)
+    row("a poll that changes nothing keeps Close all armed, and the press closes exactly the armed card", "Confirm closing 1" in still and closes(mode) == ["cards/r1/close"], (still, closes(mode)))
+    ctx.close()
+
+    # While any menu, popover or dialog is open, card keys do nothing. Each surface is tried on a fresh page with r1 open,
+    # so one key that slips through cannot hide what the next surface does.
+    def blur(page):
+        page.evaluate("document.activeElement.blur()")
+
+    def more_on_keys(page):
+        page.locator("#fd-bar-more").click()
+        page.locator("#fd-keys").focus()
+    surfaces = [
+        ("bar More, focus on More", 1024, lambda page: page.locator("#fd-bar-more").click()),
+        ("bar More, focus on Keyboard shortcuts", 1024, more_on_keys),
+        ("card More, focus on the page", 1024, lambda page: (page.locator("#fd-detail .fd-morebtn").click(), blur(page))),
+        ("lane menu, focus on the page", 1440, lambda page: (page.locator("#fd-lane").click(), blur(page))),
+        ("place picker, focus on the page", 1440, lambda page: (page.locator("#fd-place").click(), blur(page))),
+    ]
+    tried = []
+    for where, width, open_it in surfaces:
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg" if width == 1024 else "sm")
+        page.locator(".fd-row[data-sel='card:r1']").click()
+        page.wait_for_timeout(450)
+        open_it(page)
+        for k in ("e", "u", "j"):
+            page.keyboard.press(k)
+        page.wait_for_timeout(150)
+        tried.append((where, page.evaluate(picked), closes(mode)))
+        ctx.close()
+    bad = [t for t in tried if t[1] != "card:r1" or t[2]]
+    row("with any menu or picker open, e, u and j leave the open card alone", len(tried) == 5 and not bad, bad or tried)
+
+    # The Use chip caps its name and fades it, so it stays inside the capture box.
+    long_place = "/Users/someone/Code/" + "p" * 100
+    far = copy.deepcopy(FULL)
+    far["projects"]["projects"].append(dict(slug="p" * 100, path=long_place, live=[], open=1, held=0))
+    far["cards"]["cards"].append(card("lp1", "task", "A card in the long place", "claimed", project=long_place))
+    for width in (821, 1024):
+        for scheme in ("dark", "light"):
+            ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg", scheme=scheme, data=far)
+            page.locator(f".fd-placecard[data-place='{long_place}']").click()
+            page.wait_for_timeout(200)
+            stray = page.evaluate(HUGE_CONTROLS)
+            use = page.locator("#fd-use")
+            faded = use.count() == 1 and "is-long" in (use.locator(".fd-chip-name").get_attribute("class") or "") if use.locator(".fd-chip-name").count() else False
+            row(f"at Large text and {width} a Use chip for a 100-character place stays inside the capture box and fades its name ({scheme})", use.count() == 1 and not stray and faded, (use.count(), stray, faded))
+            if width == 821:
+                shot(page, f"capture-use-long-large-{scheme}-821", full=False)
+            ctx.close()
+
+    # Widening both panes stops where the middle column still fits the capture box at the current text size.
+    def widen(page):
+        page.locator("[data-resize='rail']").focus()
+        for _ in range(12):
+            page.keyboard.press("Shift+ArrowRight")
+        page.locator("[data-resize='detail']").focus()
+        for _ in range(12):
+            page.keyboard.press("Shift+ArrowLeft")
+        page.wait_for_timeout(200)
+    for width, scheme in ((1181, "dark"), (1181, "light"), (1440, "dark")):
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg", scheme=scheme)
+        page.wait_for_timeout(300)
+        widen(page)
+        stray = page.evaluate(HUGE_CONTROLS)
+        over = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        row(f"at Large text and {width}, widening both panes leaves every capture control inside the box ({scheme})", not stray and over <= 0 and page.locator("#fd-detail").is_visible(), (stray, over))
+        if width == 1181:
+            shot(page, f"panes-wide-large-{scheme}-1181", full=False)
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, width=1181, height=900, size="sm")
+    page.wait_for_timeout(300)
+    widen(page)
+    page.locator("[data-resize='detail']").blur()
+    page.keyboard.press(",")
+    page.locator(".fd-settings [data-setting='size'] [data-pick='lg']").click()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+    stray = page.evaluate(HUGE_CONTROLS)
+    row("panes widened at Small text give way when the text goes Large, so the capture box still fits", not stray, stray)
+    ctx.close()
+
+    # The pane's drawn-reply record outlives progress updates; only leaving the card clears it.
+    saved = THREADS["r1"]
+    for leave in ("another card", "Escape"):
+        ctx, page, mode, errors = open_page(browser, url)
+        page.wait_for_timeout(300)
+        try:
+            THREADS["r1"] = [*saved, entry("r1", "m12", "sent", "user", "And the staging port?", 60), entry("r1", "m13", "progress", "worker-7c", "Looking at staging now.", 5)]
+            poll(page)
+            lead_now = page.locator("#fd-detail .fd-newest").inner_text()
+            if leave == "Escape":
+                page.evaluate("document.activeElement.blur()")
+                page.keyboard.press("Escape")
+            else:
+                page.locator(".fd-row[data-sel='card:f2']").click()
+            page.wait_for_timeout(300)
+        finally:
+            THREADS["r1"] = saved
+        row(f"after a progress update takes the lead, leaving by {leave} still marks the answer the pane drew", "Looking at staging" in lead_now and "card:r1:m9" in marks_sent(mode) and group_of(page, "card:r1") == "read", (lead_now[:40], marks_sent(mode), group_of(page, "card:r1")))
+        ctx.close()
+
+    # Closing Settings puts focus back on what opened it, or on More when that is now folded away.
+    ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, size="lg")
+    page.locator("#fd-bar-more").click()
+    page.locator("#fd-settings-btn").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    opened = page.locator(".fd-settings[role=dialog]").is_visible()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    via_more = page.evaluate("document.activeElement.id || document.activeElement.tagName")
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator("#fd-settings-btn").click()
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    via_gear = page.evaluate("document.activeElement.id || document.activeElement.tagName")
+    page.locator(".fd-row[data-sel='card:f2']").focus()
+    page.keyboard.press("s")
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    via_row = page.evaluate("document.activeElement.dataset.sel || document.activeElement.tagName")
+    row("closing Settings returns focus to More, the gear or the row that opened it", opened and via_more == "fd-bar-more" and via_gear == "fd-settings-btn" and via_row == "card:f2", (opened, via_more, via_gear, via_row))
+    ctx.close()
+
+    # Text size, from the bar's menu, re-fits the bar at once, both ways.
+    FIT = """() => { const bar = document.querySelector('.fd-bar'); const t = document.querySelector('[data-kit-theme]'); const r = t.getBoundingClientRect();
+      return {over: bar.scrollWidth - bar.clientWidth, right: t.offsetParent ? Math.round(r.right) : 0, low: bar.classList.contains('is-low')}; }"""
+    ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, size="sm")
+    page.wait_for_timeout(200)
+    page.locator("#fd-size").click()
+    page.locator("#fd-size-menu [data-size='lg']").click()
+    big = page.evaluate(FIT)
+    if page.locator("#fd-bar-more").is_visible():
+        page.locator("#fd-bar-more").click()
+    page.locator("#fd-size").click()
+    page.locator("#fd-size-menu [data-size='sm']").click()
+    small = page.evaluate(FIT)
+    row("changing text size from the bar re-fits it at once: Large folds rare controls under More, Small brings them back", big["over"] <= 1 and big["right"] <= 1024 and big["low"] and small["over"] <= 1 and not small["low"], (big, small))
+    ctx.close()
+
+    # The phone header keeps one row: low-use controls go under More when they do not fit.
+    PHONE_BAR = """() => { const bar = document.querySelector('.fd-bar');
+      const live = [...bar.children, ...document.querySelectorAll('#fd-bar-low > *')].filter(e => e.offsetParent && !e.matches('.fd-views, .fd-search'));
+      const mids = live.map(e => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); });
+      const more = document.getElementById('fd-bar-more');
+      return {spread: Math.max(...mids) - Math.min(...mids), page: document.documentElement.scrollWidth - document.documentElement.clientWidth, more: !!more.offsetParent}; }"""
+    REACH = """() => { const t = document.querySelector('[data-kit-theme]'); if (!t.offsetParent) return false; const r = t.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.right <= innerWidth && !!(hit && t.contains(hit)); }"""
+    for width, scheme in ((320, "dark"), (320, "light"), (390, "dark")):
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=760, size="lg", scheme=scheme, phone=True)
+        page.wait_for_timeout(200)
+        bar = page.evaluate(PHONE_BAR)
+        shot(page, f"phone-header-large-{scheme}-{width}", full=False)
+        reach = page.evaluate(REACH)
+        if not reach and bar["more"]:
+            page.locator("#fd-bar-more").tap()
+            page.wait_for_timeout(150)
+            shot(page, f"phone-header-more-open-large-{scheme}-{width}", full=False)
+            reach = page.evaluate(REACH)
+        row(f"at Large text the {width} phone header is one row, and the theme switch is reachable ({scheme})", bar["spread"] <= 4 and bar["page"] <= 0 and reach, (bar, reach))
+        ctx.close()
+
+    # Age labels never wrap; a crowded row head fades instead.
+    WRAPS = """() => ({times: [...document.querySelectorAll('#fd-view .fd-time')].filter(e => e.offsetParent).filter(e => e.getBoundingClientRect().height > parseFloat(getComputedStyle(e).fontSize) * 1.9).map(e => e.textContent),
+      heads: [...document.querySelectorAll('#fd-view .fd-cardhead, #fd-view .fd-linetop')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.closest('[data-sel]')?.dataset.sel)})"""
+    for look, scheme in (("bento", "dark"), ("bento", "light"), ("deck", "dark"), ("strips", "dark")):
+        ctx, page, mode, errors = open_page(browser, url, width=821, height=900, size="lg", scheme=scheme, look=look, data=two)
+        page.wait_for_timeout(200)
+        got = page.evaluate(WRAPS)
+        row(f"at Large text and 821 no age label wraps and no row head overflows ({look}, {scheme})", not got["times"] and not got["heads"], got)
+        shot(page, f"tile-heads-large-{look}-{scheme}-821", full=False)
+        ctx.close()
+
+
 def theme_notes(url, browser):
     """Each theme in both colour modes, and the frames of the list and an open card the owner reads."""
     # Each theme draws as itself, in both colour modes, with nothing overflowing and text kept readable.
@@ -1829,13 +2106,14 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, themes=theme_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, themes=theme_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)
             except Exception as e:
                 row("the check ran to the end", False, repr(e)[:600])
             b.close()
+        row("no read mark sent in any row lacks the reply id it names", not BAD_MARKS, BAD_MARKS[:5])
     finally:
         server.terminate()
     width = max(len(n) for n, _, _ in results)
