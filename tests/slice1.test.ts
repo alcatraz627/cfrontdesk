@@ -101,6 +101,7 @@ describe("verbs", () => {
     const [m] = await inbox("worker");
     expect(m.kind).toBe("request");
     expect(m.body).toStartWith("Owner card sd (side)");
+    expect(m.body).toContain("Side task: hand it to a helper sub-agent");
   });
 });
 
@@ -110,7 +111,11 @@ describe("lanes", () => {
     expect((await rig.post("/api/cards", { id: "l1", verb: "task", text: "plain", session: "worker" })).json.card.lane).toBe("opus");
     expect((await rig.post("/api/cards", { id: "l2", verb: "task", text: "hard one", session: "worker", lane: "fable" })).json.card.lane).toBe("fable");
     const mail = await inbox("worker");
-    expect(mail.find((m: any) => m.contextPtr.card.id === "l2").contextPtr.card.lane).toBe("fable");
+    const l2 = mail.find((m: any) => m.contextPtr.card.id === "l2");
+    expect(l2.contextPtr.card.lane).toBe("fable");
+    // The agent reads the lane and the receipt rule in the message itself until claude-ipc shows the card's fields.
+    expect(l2.body).toContain("Lane: fable");
+    expect(l2.body).toContain("claude-ipc reply --partial");
     expect((await rig.get("/api/health")).json.lanes).toEqual({ list: ["opus", "fable", "sonnet"], fallback: "opus" });
   });
 
@@ -141,20 +146,20 @@ describe("lanes", () => {
     expect((await takeCard(today, { id: "l9", verb: "task", text: "x", lane: "" }, undefined, { laneFallback: true })).card.lane).toBe("opus");
   });
 
-  test("a card edited while an earlier card is going out is sent as edited", async () => {
+  test("a card edited or moved while an earlier card is going out is sent as it is now", async () => {
     const store = new CardStore(":memory:");
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const lanes: string[] = [];
     const bus = {
       ready: async () => {},
-      peers: async () => [{ alias: "w", sessionId: "s", cwd: A, live: true, status: "live" }],
+      peers: async () => [{ alias: "w", sessionId: "s", cwd: A, live: true, status: "live" }, { alias: "v", sessionId: "t", cwd: "/work/beta", live: true, status: "live" }],
       ownerMail: async () => [],
       deliveries: async () => [],
       reply: async () => {},
       cancel: async () => {},
       send: async (m: any) => {
-        lanes.push(`${m.card.id}:${m.card.lane}`);
+        lanes.push(`${m.card.id}:${m.card.lane}:${m.to}`);
         if (m.card.id === "a") await gate;
         return { msgId: `m-${m.card.id}`, conversationId: null };
       },
@@ -164,10 +169,11 @@ describe("lanes", () => {
     store.add({ id: "b", verb: "task", text: "second", project: A, lane: "opus", created: 2 });
     const pass = loop.tick();
     await Bun.sleep(20);
-    store.edit("b", { lane: "fable" });
+    store.edit("b", { lane: "fable", project: "/work/beta" });
     release();
     await pass;
-    expect(lanes).toEqual(["a:opus", "b:fable"]);
+    expect(lanes.map((l) => l.split(":").slice(0, 2).join(":"))).toEqual(["a:opus", "b:fable"]);
+    expect(lanes[1]).toContain("beta");
   });
 });
 

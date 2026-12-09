@@ -50,7 +50,15 @@ export function target(card: Card, peers: Peer[]): { to: string } | { hold: Hold
 
 export function cardBody(card: Card): string {
   const where = card.project ? ` for ${basename(card.project)}` : "";
-  return `Owner card ${card.id} (${card.verb})${where}\n\n${card.text}`;
+  const body = `Owner card ${card.id} (${card.verb})${where}\n\n${card.text}`;
+  // A signed card's body must be exactly what the phone signed, so its notes wait for claude-ipc to show them.
+  if (card.sig) return body;
+  const notes = [
+    'From frontdesk: answer a receipt such as "on it" with claude-ipc reply --partial, and send the result as the final reply.',
+    ...(card.lane ? [`Lane: ${card.lane}, the kind of model the owner wants on this card.`] : []),
+    ...(card.verb === "side" ? ["Side task: hand it to a helper sub-agent and keep your own work going; the helper replies on this card."] : []),
+  ];
+  return `${body}\n\n${notes.join("\n")}`;
 }
 
 function stamp(card: Card): Record<string, unknown> {
@@ -176,7 +184,11 @@ export class Loop {
 
   private async route(peers: Peer[]): Promise<void> {
     const waiting = [...this.store.list({ state: "captured" }), ...this.store.list({ state: "held" })].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
-    await this.each(waiting, async (card) => {
+    await this.each(waiting, async (listed) => {
+      // Read again now, not when the list was made: an edit or move made while an earlier card went out
+      // decides both where this card goes and what it says. Nothing awaits between here and the send lock.
+      const card = this.store.get(listed.id);
+      if (card.state !== "captured" && card.state !== "held") return;
       const t = target(card, peers);
       if ("hold" in t) {
         if (card.state !== "held" || card.reason !== t.hold) this.store.move(card.id, "held", { reason: t.hold });
@@ -187,11 +199,7 @@ export class Loop {
     });
   }
 
-  private async sendCard(listed: Card, to: string): Promise<void> {
-    // Read again now, not when the list was made, so an edit made while an earlier card went out is what the agent gets.
-    // Nothing awaits between this read and the lock, so no edit can slip in between.
-    const card = this.store.get(listed.id);
-    if (card.state !== "captured" && card.state !== "held") return;
+  private async sendCard(card: Card, to: string): Promise<void> {
     let sent: { msgId: string; conversationId: string | null };
     this.sending.add(card.id);
     try {
