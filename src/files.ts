@@ -26,6 +26,17 @@ export const typeOf = (name: string): string => TYPES[extname(name).toLowerCase(
 
 const within = (child: string, parent: string): boolean => child === parent || child.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
 
+// Files that hold keys or passwords are never copied, even inside the project: a reply naming
+// one would otherwise put it on the owner's phone. Matched on the real path below the project.
+const SECRET_NAME = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore|jks)|id_[a-z0-9]+(\.pub)?|\.npmrc|\.netrc|\.pypirc|.*(secret|token|credential|password).*)$/i;
+const SECRET_DIR = /^(\.ssh|\.aws|\.gnupg|\.git)$/i;
+
+/** Whether a file below `base` looks like it holds a secret, by its name or a folder it sits in. */
+export function looksSecret(real: string, base: string): boolean {
+  const parts = real.slice(base.length).split("/").filter(Boolean);
+  return SECRET_NAME.test(parts.at(-1) ?? "") || parts.slice(0, -1).some((p) => SECRET_DIR.test(p));
+}
+
 export class Files {
   constructor(
     private store: CardStore,
@@ -68,7 +79,7 @@ export class Files {
       try {
         const real = realpathSync(named);
         const st = statSync(real);
-        if (!within(real, base) || !st.isFile() || st.size === 0 || st.size > MAX_FILE_BYTES) continue;
+        if (!within(real, base) || looksSecret(real, base) || !st.isFile() || st.size === 0 || st.size > MAX_FILE_BYTES) continue;
         const info = this.put(readFileSync(real), basename(real));
         this.store.attach(msgId, info.sha, basename(real));
         out.push(info);

@@ -91,4 +91,16 @@ describe("files from an agent", () => {
     const got = await replyWith(`Look at ${secret} and ${join(proj, "innocent.txt")} and /etc/hosts and ${join(proj, "..", "secret.txt")} and ${join(proj, "missing.txt")}.`);
     expect(got.files).toEqual({});
   });
+
+  test("a file that looks like it holds a secret is never taken in, even inside the project", async () => {
+    mkdirSync(join(proj, ".ssh"));
+    mkdirSync(join(proj, "deploy"));
+    const names = [".env", ".env.local", "server.pem", "api_token.txt", "db-credentials.json", "deploy/prod.key", ".ssh/config.txt"];
+    // Each file has its own bytes: the store keeps one copy per hash, so equal bytes would hide all but one.
+    for (const n of names) writeFileSync(join(proj, n), `SECRET=${n}`);
+    writeFileSync(join(proj, "notes.md"), "fine to show");
+    const got = await replyWith(names.map((n) => join(proj, n)).join(" and ") + ` and ${join(proj, "notes.md")}.`);
+    const reply = got.thread.find((e: any) => e.kind === "reply");
+    expect(got.files[reply.msgId].map((f: any) => f.name)).toEqual(["notes.md"]);
+  });
 });
