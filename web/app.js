@@ -16,7 +16,10 @@ const KINDS = [
   { verb: 'ask', word: 'Question', icon: 'ask', mark: '?', help: 'Wakes an agent and waits for an answer.' },
   { verb: 'task', word: 'Task', icon: 'task', mark: '!', help: 'Asks an agent to take this on.' },
   { verb: 'steer', word: 'Steer', icon: 'steer', mark: '>', help: 'Changes what an agent is doing now.' },
+  { verb: 'side', word: 'Side task', icon: 'side', mark: null, help: 'Handed to a helper, so the agent keeps its own work going.' },
 ];
+// The models a card can ask for, until the desk says which it runs.
+const LANES = { list: ['opus', 'fable', 'sonnet'], fallback: 'opus' };
 const kindOf = (verb) => KINDS.find((k) => k.verb === verb) || KINDS[0];
 
 // Where a card is, as the owner would say it. `col` is its column on the board.
@@ -60,10 +63,12 @@ const JOURNAL_SOURCE = { commit: ['commit', 'From commit'], goal: ['goal', 'From
 const KEYS = [
   ['c', 'Write a card'], ['/', 'Find a card'], ['1 2 3 4 5', 'List, table, board, recent, journal'],
   ['j k', 'Next and previous card'], ['Enter', 'Open the card and answer'], ['r', 'Reply or follow up'],
-  ['e', 'Mark done'], ['s', 'Send a draft'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
+  ['e', 'Mark done'], ['u', 'Keep unread and go to the next'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
+  ['s', 'Settings, or send the open draft'], [',', 'Settings'],
   ['Esc', 'Close or step back'], ['?', 'Show these keys'],
   ['⌘ Enter', 'Send what you are writing'], ['⌘ S', 'Save it as a draft'],
   ['? ! > -', 'Start a card with one to pick question, task, steer or note'], ['@name', 'Start a card with a place name to aim it'],
+  ['---', 'A line of three dashes starts the next card'],
 ];
 
 // Unsent words in the box and their kind are saved as one record, so another tab can never pair one tab's words
@@ -104,6 +109,17 @@ const state = {
   known: new Set(),
   settled: false,
   armed: null,
+  // The model the next card asks for; it starts at the owner's default each load.
+  lane: stored('fd-lane', null),
+  // Cards the owner asked to keep unread on this visit, so leaving them does not mark them read.
+  keep: new Set(),
+  // Folded lists the owner opened: "5 more" read cards, "9 more" with agents, the quiet places.
+  more: {},
+  showQuiet: false,
+  opened: false, // the pane has opened on the newest answer once, at the first load
+  earlier: new Set(), // earlier messages in the open card the owner unfolded
+  showMore: false, // the open card's More menu
+  settings: null, // { tab, query } while the settings window is open
 };
 // Each read the desk has not taken yet is kept under its own key, so tabs never overwrite each other's.
 const READ = 'fd-read:';
@@ -153,7 +169,7 @@ async function api(path, body, signal) {
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j.error && j.error.message) || 'The request failed');
+  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status });
   return j;
 }
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
@@ -271,6 +287,39 @@ function visible(items) {
 const needsYou = (it) => it.stage === 'gated' || it.stage === 'answered' || it.stage === 'asked' || it.stage === 'unsorted';
 const byTime = (a, b) => b.ts - a.ts;
 
+// The list groups cards by what the owner has to do, in the order they read them.
+const GROUPS = {
+  you: { title: 'Waiting on you', icon: 'hand' },
+  new: { title: 'New answers', icon: 'reply', empty: 'Nothing new.' },
+  sort: { title: 'To sort', icon: 'inbox' },
+  read: { title: 'Read, still open', icon: 'done' },
+  agents: { title: 'With agents', icon: 'work', empty: 'Nothing is out with an agent.' },
+  drafts: { title: 'Drafts', icon: 'pencil' },
+  held: { title: 'Waiting for an agent to start', icon: 'pause' },
+  done: { title: 'Done', icon: 'check' },
+};
+const GROUP_ORDER = ['you', 'new', 'sort', 'read', 'agents', 'drafts', 'held', 'done'];
+function groupOf(it) {
+  switch (it.stage) {
+    case 'gated': case 'asked': return 'you';
+    // An answer stays new until the owner has opened it and moved on.
+    case 'answered': return it.unread ? 'new' : 'read';
+    case 'unsorted': return 'sort';
+    case 'sent': case 'seen': case 'working': return 'agents';
+    case 'draft': return 'drafts';
+    case 'waiting': case 'pulled': case 'blocked': return 'held';
+    default: return 'done';
+  }
+}
+// A card out with an agent and quiet for two days says so; the number is whole days without an answer.
+const DAY = 86400;
+function stalledDays(it) {
+  if (it.type !== 'card' || groupOf(it) !== 'agents') return 0;
+  const days = Math.floor((Date.now() / 1000 - it.card.updated) / DAY);
+  return days >= 2 ? days : 0;
+}
+const isNew = (it) => it.type === 'card' && groupOf(it) === 'new';
+
 // actions, each usable from a button or a key
 
 // One action at a time: a second press while the first is still going is dropped.
@@ -306,32 +355,54 @@ function syncReads(onDesk) {
   syncing = true;
   sendReads(pending).finally(() => { syncing = false; });
 }
+// A card counts as read when the owner leaves it, not when it opens, so the row being read stays
+// in New answers until they move on. Keep unread lets them leave one without marking it.
+function leave() {
+  const was = state.sel;
+  if (!was) return;
+  if (state.keep.delete(was)) return;
+  markSeen(findItem(was));
+}
+function deselect() { leave(); state.sel = null; state.showMore = false; }
 function select(key, opts) {
+  if (state.sel !== key) { leave(); state.earlier = new Set(); state.showMore = false; }
   state.sel = key;
   state.armed = null;
   state.showKeys = false;
   state.showPlaces = false;
   const it = findItem(key);
-  markSeen(it);
   if (it && it.type === 'card') loadThread(it.card.id);
+  // Keyboard focus follows the selection, so only one row is ever ringed.
+  const onRow = document.activeElement instanceof HTMLElement && document.activeElement.closest('#fd-view') && document.activeElement.dataset.sel;
   drawAll();
+  if (onRow && onRow !== key) { const row = document.querySelector('#fd-view [data-sel="' + CSS.escape(key) + '"]'); if (row) row.focus({ preventScroll: true }); }
   if (opts && opts.focus) focusDraft('detail');
-  if (opts && opts.scroll) { const el = document.querySelector('[data-sel="' + key + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
+  if (opts && opts.scroll) { const el = document.querySelector('#fd-view [data-sel="' + CSS.escape(key) + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
 }
 const findItem = (key) => buildItems().find((it) => it.key === key) || null;
 const close = (it) => act(() => api('/api/cards/' + it.card.id + '/close', {}));
 // Done is how the owner works through what needs them, so it moves straight on to the
 // next card that does, the one below first.
-function done(it) {
-  const waiting = new Set(buildItems().filter((x) => needsYou(x) && x.key !== it.key).map((x) => x.key));
+function nextNeeding(it) {
+  const waiting = new Set(buildItems().filter((x) => needsYou(x) && x.key !== it.key && !state.keep.has(x.key)).map((x) => x.key));
   const at = state.order.indexOf(it.key);
-  const next = state.order.slice(at + 1).find((k) => waiting.has(k)) || state.order.slice(0, Math.max(0, at)).reverse().find((k) => waiting.has(k)) || null;
+  return state.order.slice(at + 1).find((k) => waiting.has(k)) || state.order.slice(0, Math.max(0, at)).reverse().find((k) => waiting.has(k)) || null;
+}
+// Keep unread leaves the card new and moves on to the next one that needs the owner.
+function keepUnread(it) {
+  if (!it || !it.unread) return;
+  const next = nextNeeding(it);
+  state.keep.add(it.key);
+  if (next) select(next); else { deselect(); drawAll(); }
+}
+function done(it) {
+  const next = nextNeeding(it);
   return act(async () => {
     await api('/api/cards/' + it.card.id + '/close', {});
     if (state.sel !== it.key) return;
     // Keyboard focus follows the selection, so only one row is ever ringed.
     const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
-    if (next) select(next); else { state.sel = null; drawAll(); }
+    if (next) select(next); else { deselect(); drawAll(); }
     if (next && onRow) { const row = document.querySelector('.fd-row[data-sel="' + next + '"]'); if (row) row.focus({ preventScroll: true }); }
   });
 }
@@ -485,7 +556,7 @@ function setPlace(place) { state.place = place; store('fd-place', place); drawCa
 function readMarks() {
   const box = $('fd-text');
   let v = box.value;
-  const kind = KINDS.find((k) => v.startsWith(k.mark + ' '));
+  const kind = KINDS.find((k) => k.mark && v.startsWith(k.mark + ' '));
   if (kind) { v = v.slice(2); setVerb(kind.verb, false); }
   const at = v.match(/^@([A-Za-z0-9._-]+)\s/);
   if (at) {
@@ -505,7 +576,7 @@ function pieces(text) {
   return text.split(/^[ \t]*-{3,}[ \t]*$/m).map((s) => s.trim()).filter(Boolean).map((s) => {
     let verb = state.verb;
     let place = state.place;
-    const kind = KINDS.find((k) => s.startsWith(k.mark + ' '));
+    const kind = KINDS.find((k) => k.mark && s.startsWith(k.mark + ' '));
     if (kind) { verb = kind.verb; s = s.slice(2).trimStart(); }
     const at = s.match(/^@([A-Za-z0-9._-]+)\s/);
     if (at) {
@@ -530,7 +601,7 @@ async function submit(asDraft) {
     let done = 0;
     try {
       for (const p of all) {
-        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, draft: asDraft });
+        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane: laneNow(), draft: asDraft });
         done += 1;
       }
       box.value = '';
@@ -546,7 +617,7 @@ async function submit(asDraft) {
     return;
   }
   try {
-    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
+    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane: laneNow(), draft: asDraft });
     box.value = '';
     saveScratch('');
     const word = kindOf(state.verb).word;
@@ -583,7 +654,14 @@ function pickSuggest(i) {
 }
 const hideSuggest = () => { suggest.picks = []; suggest.asked = true; drawCapture(); };
 
-// The box for a new card: its kind, where it goes, the words, and Save draft or Send.
+// The lanes the desk offers, from its own answer, or the usual three before it has said.
+const lanesNow = () => (state.data && (state.data.health.lanes || state.data.lanes)) || LANES;
+// The owner's default lane, from settings, or the desk's own default.
+function defaultLane() { const l = lanesNow(); const want = stored('fd-lane', null); return l.list.includes(want) ? want : l.fallback; }
+function laneNow() { return lanesNow().list.includes(state.lane) ? state.lane : defaultLane(); }
+
+// The box for a new card, on one line: the words, then its kind, lane, agent and place, then Send.
+// Writing grows the box to as many lines as the words need, with the chips under it.
 function Capture() {
   const area = useRef(null);
   const writer = useWriter(area);
@@ -610,10 +688,26 @@ function Capture() {
   // The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
   const moved = (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) findSuggestions(); };
   const choosePlace = (e) => placePicker(e.currentTarget, { title: 'Place for this card', unsorted: true, current: state.place ? state.place.project : null, onPick: (pl) => { setPlace(pl); $('fd-text').focus(); } });
+  const projects = (state.data && state.data.projects) || [];
+  const here = state.place ? projects.find((p) => p.path === state.place.project) : null;
+  // The agent menu lists who is live in the chosen place, or everyone live when no place is chosen.
+  const agents = here ? here.live.map((s) => ({ ...s, project: here.path })) : projects.flatMap((p) => p.live.map((s) => ({ ...s, project: p.path })));
+  const chooseLane = (e) => openMenu(e.currentTarget, { label: 'Lane for this card', items: lanesNow().list.map((l) => ({ id: l, label: l, glyph: 'cpu', checked: l === laneNow(), hint: l === defaultLane() ? 'default' : null, pick: () => { state.lane = l; drawCapture(); $('fd-text').focus(); } })) });
+  const chooseAgent = (e) => openMenu(e.currentTarget, { label: 'Agent for this card', items: [
+    { id: 'any', label: 'Any agent', glyph: 'user', checked: !(state.place && state.place.session), pick: () => { if (state.place) setPlace({ ...state.place, session: null }); $('fd-text').focus(); } },
+    ...agents.map((s) => ({ id: s.alias, label: s.alias, lead: face(s.alias), hint: here ? (s.status === 'live' ? 'working' : s.status) : baseName(s.project), checked: !!(state.place && state.place.session === s.alias), pick: () => { setPlace({ project: s.project, session: s.alias }); $('fd-text').focus(); } })),
+  ] });
+  // Looking at another place never moves the box; a dashed chip offers it in one press.
+  const looking = state.filter && state.filter !== 'unsorted' && (!state.place || state.place.project !== state.filter) ? state.filter : null;
+  const lookingName = looking ? (projects.find((p) => p.path === looking) || { slug: baseName(looking) }).slug : '';
+  const session = state.place && state.place.session;
   return [
     html`<div class="fd-capture-top">
-      <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} data-tip=${k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>
-      <button type="button" class="kit-btn fd-place" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name">${placeName(state.place)}</span>${icon('chevron', 'fd-chev')}</button>
+      <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} aria-label=${k.word} data-tip=${k.word + (k.mark ? ' (' + k.mark + ')' : '') + ': ' + k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span class="fd-kind-word">${k.word}</span></button>`)}</div>
+      <button type="button" class="kit-btn fd-chip-btn" id="fd-lane" aria-haspopup="menu" aria-expanded="false" aria-label=${'Lane: ' + laneNow()} data-tip="Lane: the model this card asks for" onClick=${chooseLane}>${icon('cpu')}<span>${laneNow()}</span>${icon('chevron', 'fd-chev')}</button>
+      <button type="button" class="kit-btn fd-chip-btn" id="fd-agent" aria-haspopup="menu" aria-expanded="false" aria-label=${'Agent: ' + (session || 'any agent')} data-tip="Agent: who takes this card" onClick=${chooseAgent}>${session ? face(session) : icon('user')}<span>${session || 'Any agent'}</span>${icon('chevron', 'fd-chev')}</button>
+      <button type="button" class="kit-btn fd-place fd-chip-btn" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name">${state.place ? baseName(state.place.project) : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}</button>
+      ${looking ? html`<button type="button" class="kit-btn fd-usechip" id="fd-use" data-tip=${'Send the next card to ' + lookingName} onClick=${() => { setPlace({ project: looking, session: null }); $('fd-text').focus(); }}>${tile(looking, 'is-small')}<span>${'Use ' + lookingName}</span></button>` : null}
     </div>`,
     // The empty box says what kind of card it will be and where it will go.
     html`<textarea ref=${area} id="fd-text" rows="1" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}></textarea>`,
@@ -621,17 +715,68 @@ function Capture() {
     writer.preview,
     html`<div class="fd-capture-foot">
       ${writer.tools}
-      <p class="fd-hint" id="fd-hint">
-        ${KINDS.slice(1).map((k) => html`<span class="fd-hint-item">${kbd(k.mark)}${k.word}</span>`)}
-        <span class="fd-hint-item">${kbd('@')}Place</span>
-        <span class="fd-hint-item">${kbd('---')}Next card</span>
-      </p>
-      <button type="button" class="kit-btn" id="fd-draft" disabled=${blank || sending} onClick=${() => submit(true)}>${icon('save')}<span>Save draft</span>${kbd('⌘S')}</button>
-      <button type="button" class="kit-btn fd-send" id="fd-send" disabled=${blank || sending} onClick=${() => submit(false)}>${icon('send')}<span id="fd-send-word">${n > 1 ? 'Send ' + n + ' cards' : state.place ? 'Send' : 'Keep unsorted'}</span>${kbd('⌘↵')}</button>
+      <button type="button" class="kit-btn kit-icon-only fd-tool" id="fd-draft" aria-label="Save draft" data-tip="Save as a draft (⌘S)" disabled=${blank || sending} onClick=${() => submit(true)}>${icon('save')}</button>
+      <button type="button" class="kit-btn fd-send" id="fd-send" disabled=${blank || sending} onClick=${() => submit(false)}>${icon('send')}<span id="fd-send-word">${n > 1 ? 'Send ' + n + ' cards' : 'Send'}</span>${kbd('⌘↵')}</button>
     </div>`,
   ];
 }
-const drawCapture = () => render(html`<${Capture}/>`, document.querySelector('.fd-capture'));
+const drawCapture = () => { render(html`<${Capture}/>`, document.querySelector('.fd-capture')); syncCapture(); };
+// Writing opens the box to its own line; the box carries its place's colour.
+function syncCapture() {
+  const box = document.querySelector('.fd-capture');
+  const text = $('fd-text');
+  box.classList.toggle('is-writing', !!(text && text.value.trim()));
+  box.style.setProperty('--h', state.place ? hueOf(state.place.project) : 250);
+}
+
+// One small menu for every short choice that is not a place: the lane, the agent, an open card's More.
+const menu = { opts: null, anchor: null };
+let menuEl = null;
+function openMenu(anchor, opts) {
+  if (menu.opts && menu.anchor === anchor) { closeMenu(); return; }
+  closeMenu(false);
+  closePicker();
+  menu.opts = opts;
+  menu.anchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
+  drawFloat();
+  placeMenu();
+  const items = [...menuEl.querySelectorAll('[role^="menuitem"]')];
+  (items.find((b) => b.getAttribute('aria-checked') === 'true') || items[0]).focus();
+}
+function closeMenu(back = true) {
+  if (!menu.opts) return;
+  const a = menu.anchor;
+  menu.opts = null;
+  menu.anchor = null;
+  if (a) a.setAttribute('aria-expanded', 'false');
+  drawFloat();
+  if (back && a && document.contains(a)) a.focus({ preventScroll: true });
+}
+function placeMenu() {
+  if (!menu.opts) return;
+  const r = menu.anchor.getBoundingClientRect();
+  menuEl.style.minWidth = Math.max(180, Math.round(r.width)) + 'px';
+  const w = menuEl.offsetWidth;
+  menuEl.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+  const h = menuEl.offsetHeight;
+  menuEl.style.top = (r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, r.top - 6 - h)) + 'px';
+}
+function Menu() {
+  const o = menu.opts;
+  const keys = (e) => {
+    const items = [...e.currentTarget.querySelectorAll('[role^="menuitem"]')];
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) { e.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    else if (e.key === 'Tab') closeMenu(false);
+  };
+  return html`<div ref=${(el) => { menuEl = el; }} class="fd-menu" role="menu" aria-label=${o ? o.label : 'Menu'} hidden=${!o} onKeyDown=${keys}>
+    ${o ? o.items.map((it) => html`<button type="button" role=${it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked=${it.checked === undefined ? null : String(!!it.checked)} class="fd-menu-item" data-pick=${it.id} data-act=${it.act || null} onClick=${() => { closeMenu(false); it.pick(); }}>${it.lead || icon(it.glyph)}<span class="fd-menu-word">${it.label}</span>${it.hint ? html`<span class="fd-menu-hint">${it.hint}</span>` : null}${it.checked === undefined ? null : icon('check', 'fd-check')}</button>`) : null}
+  </div>`;
+}
+document.addEventListener('pointerdown', (e) => { if (menu.opts && e.target instanceof Element && !e.target.closest('.fd-menu') && !(menu.anchor && menu.anchor.contains(e.target))) closeMenu(false); });
+window.addEventListener('resize', () => { if (menu.opts) placeMenu(); });
 
 // One floating place picker for every place choice: the capture box, Move, Copy and Merge.
 // Typing filters; text that matches no place offers to add it; the pencil renames in place.
@@ -641,7 +786,9 @@ let pickerInput = null;
 function pickerRows() {
   const q = picker.query.trim();
   const low = q.toLowerCase();
-  const places = ((state.data && state.data.projects) || []).filter((p) => !(picker.opts.exclude || []).includes(p.path) && (!low || p.slug.toLowerCase().includes(low) || p.path.toLowerCase().includes(low)));
+  const ordered = railOrder();
+  // The picker lists places in the rail's order, busiest first.
+  const places = [...ordered.busy, ...ordered.quiet].filter((p) => !(picker.opts.exclude || []).includes(p.path) && (!low || p.slug.toLowerCase().includes(low) || p.path.toLowerCase().includes(low)));
   const rows = [];
   if (picker.opts.unsorted && !low) rows.push({ kind: 'unsorted' });
   for (const p of places) rows.push({ kind: 'place', p });
@@ -776,7 +923,7 @@ function stagePip(it) {
   if (other) return html`<span class="fd-pip is-warn" data-foreign="1">${icon('alert')}${'Draft by ' + other}</span>`;
   return html`<span class=${'fd-pip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>`;
 }
-function rowActions(it) {
+function rowActions(it, inTile) {
   if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
   const out = [];
   if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
@@ -784,7 +931,7 @@ function rowActions(it) {
   if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
   if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
   const hint = hintFor(it);
-  if (hint) out.push(quick('Send to ' + baseName(hint.project), 'send', () => assign(it, hint.project)));
+  if (hint && !inTile) out.push(quick('Send to ' + baseName(hint.project), 'send', () => assign(it, hint.project)));
   return out;
 }
 // The clerk's guess at a place for an unsorted card. It is only ever offered, never applied.
@@ -792,24 +939,41 @@ function hintFor(it) {
   const hints = state.data && state.data.waiting.hints;
   return it.type === 'card' && it.stage === 'unsorted' && hints ? hints[it.card.id] || null : null;
 }
-// One card or agent question as a row: where it is, what was said, the latest answer, and its quick actions.
-function Row({ it }) {
+// Rows that arrive while the owner is looking settle in; the first full draw does not move.
+function useSettle(key) {
   const ref = useRef(null);
   useLayoutEffect(() => {
-    if (state.known.has(it.key)) return;
-    state.known.add(it.key);
-    // Only a row that arrives while the owner is looking settles in; the first full draw does not move.
+    if (state.known.has(key)) return;
+    state.known.add(key);
     if (!state.settled) return;
     const el = ref.current;
     el.classList.add('is-new');
     el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
   }, []);
+  return ref;
+}
+// What every row shares: it is picked by a click, opened by Enter, and ringed all round while picked.
+function rowProps(it, cls) {
   const sel = state.sel === it.key;
+  const open = (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } };
+  return { class: cls + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null, onClick: () => select(it.key), onKeyDown: open };
+}
+const hueStyle = (path) => '--h:' + (path ? hueOf(path) : 250);
+const unseenDot = (it) => it.unread ? html`<span class="fd-unseen" role="img" aria-label="Not read yet"></span>` : null;
+const timeOf = (ts) => html`<span class="fd-time">${ago(ts)}</span>`;
+const refFor = (card) => matchMedia('(pointer: coarse)').matches ? html`<span class="fd-ref is-flat">${refWord(card)}</span>` : refChip(card);
+const laneChip = (card) => card.lane ? html`<span class="fd-lanechip" data-tip=${'Lane ' + card.lane} aria-label=${'Lane ' + card.lane}>${icon('cpu')}${card.lane}</span>` : null;
+const kindMark = (it) => html`<span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>`;
+const hintLine = (it, hint) => html`<div class="fd-snippet fd-clip" data-hint="1"><span class="fd-snippet-who">${'The clerk suggests ' + baseName(hint.project) + ': '}</span>${hint.why}${hint.model ? html`<span class="fd-hint-by" data-hint-by="1">${' (' + modelLine(hint) + ')'}</span>` : null}</div>`;
+
+// One card or agent question as a row: where it is, what was said, the latest answer, and its quick actions.
+// The board draws this one; the list draws tiles and lines below.
+function Row({ it }) {
+  const ref = useSettle(it.key);
   const tone = STAGES[it.stage].tone;
   const hint = hintFor(it);
-  const open = (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } };
-  return html`<article ref=${ref} class=${'fd-row' + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : '') + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '')} data-sel=${it.key} data-key=${it.key} tabindex="0" aria-current=${sel ? 'true' : null} onClick=${() => select(it.key)} onKeyDown=${open}>
-    ${it.unread ? html`<span class="fd-unseen" role="img" aria-label="Not read yet"></span>` : null}
+  return html`<article ref=${ref} ...${rowProps(it, 'fd-row' + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : ''))}>
+    ${unseenDot(it)}
     <p class="fd-meta">
       ${stagePip(it)}
       ${it.project ? html`<span class="fd-where-chip">${tile(it.project, 'is-small')}${baseName(it.project)}</span>` : null}
@@ -819,42 +983,194 @@ function Row({ it }) {
     <p class=${it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip'}>${plain(it.text)}</p>
     ${it.reply ? html`<p class="fd-snippet is-answer fd-clip"><span class="fd-snippet-who">${it.reply.from + ' answered '}</span>${plain(it.reply.body)}</p>` : null}
     ${it.type === 'card' && it.stage === 'gated' ? html`<p class="fd-snippet fd-clip" data-gate="1"><span class="fd-snippet-who">${it.card.needsOwner.by + ' needs you: '}</span>${it.card.needsOwner.why}</p>` : null}
-    ${hint ? html`<p class="fd-snippet fd-clip" data-hint="1"><span class="fd-snippet-who">${'The clerk suggests ' + baseName(hint.project) + ': '}</span>${hint.why}${hint.model ? html`<span class="fd-hint-by" data-hint-by="1">${' (' + modelLine(hint) + ')'}</span>` : null}</p>` : null}
-    ${it.type === 'card' ? html`<p class="fd-book">
-      <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
-      ${matchMedia('(pointer: coarse)').matches ? html`<span class="fd-ref is-flat">${refWord(it.card)}</span>` : refChip(it.card)}
-      ${it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : null}
-    </p>` : null}
+    ${hint ? hintLine(it, hint) : null}
+    ${it.type === 'card' ? html`<p class="fd-book">${kindMark(it)}${refFor(it.card)}${it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : null}</p>` : null}
     <div class="fd-quicks">${rowActions(it)}</div>
   </article>`;
 }
 const rows = (items) => items.map((it) => html`<${Row} key=${it.key} it=${it}/>`);
-function group(title, items, emptyText, extra, id) {
-  return html`<section class="fd-group" data-group=${id || null} key=${'group:' + (id || title)}>
-    <h2>${title}<span class="fd-count">${String(items.length)}</span>${extra || null}</h2>
-    ${items.length ? rows(items) : empty(emptyText)}
-  </section>`;
+
+// A tile is a card the owner acts on: a question for them, a new answer, a card to sort. It has a head strip
+// with who and when, then the words that matter, then the card's kind and number.
+function TileRow({ it }) {
+  const ref = useSettle(it.key);
+  const g = groupOf(it);
+  const tone = STAGES[it.stage].tone;
+  const card = it.card;
+  const cls = 'fd-row fd-tilecard in-' + g + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '');
+  const props = rowProps(it, cls);
+  if (it.type === 'ask') {
+    return html`<article ref=${ref} ...${props} style=${hueStyle(null)}>
+      <p class="fd-cardhead">${unseenDot(it)}${face(it.ask.from)}<b class="fd-agent">${it.ask.from}</b><span class="fd-verb">asks you</span>${timeOf(it.ts)}</p>
+      <p class="fd-back-body fd-ask-q fd-clip">${plain(it.text)}</p>
+      <div class="fd-tile-acts"><button type="button" class="fd-pill is-main" onClick=${(e) => { e.stopPropagation(); select(it.key, { focus: true }); }}>${icon('reply')}<span>Answer</span></button></div>
+    </article>`;
+  }
+  if (g === 'new') {
+    return html`<article ref=${ref} ...${props} style=${hueStyle(it.project)}>
+      <p class="fd-cardhead">${unseenDot(it)}${tile(it.project, 'is-small')}<b class="fd-agent">${it.reply.from}</b><span class="fd-verb">answered</span>${laneChip(card)}${timeOf(it.reply.ts)}</p>
+      <div class="fd-snippet is-answer fd-answer"><p class="fd-answer-text fd-clip3">${plain(it.reply.body)}</p></div>
+      <p class="fd-you fd-fade-x"><b>You:</b> ${plain(it.text)}</p>
+      <p class="fd-book">${kindMark(it)}${refFor(card)}</p>
+      <div class="fd-quicks">${rowActions(it, true)}</div>
+    </article>`;
+  }
+  const hint = hintFor(it);
+  const head = it.stage === 'gated'
+    ? html`<p class="fd-cardhead">${stagePip(it)}${tile(it.project, 'is-small')}<span class="fd-place-word">${baseName(it.project)}</span>${timeOf(it.ts)}</p>`
+    : html`<p class="fd-cardhead">${tile(it.project, 'is-small')}<b class="fd-agent">${it.project ? baseName(it.project) : 'Unsorted'}</b>${kindMark(it)}${timeOf(it.ts)}</p>`;
+  return html`<article ref=${ref} ...${props} style=${hueStyle(it.project)}>
+    ${head}
+    ${it.stage === 'gated' ? html`<p class="fd-snippet fd-clip" data-gate="1"><span class="fd-snippet-who">${card.needsOwner.by + ' needs you: '}</span>${card.needsOwner.why}</p>` : null}
+    <p class="fd-said fd-clip">${plain(it.text)}</p>
+    ${hint ? html`<div class="fd-hintline">${hintLine(it, hint)}<button type="button" class="fd-pill" aria-label=${'Send to ' + baseName(hint.project)} onClick=${(e) => { e.stopPropagation(); assign(it, hint.project); }}>${tile(hint.project, 'is-small')}<span>${'Send to ' + baseName(hint.project)}</span></button></div>` : null}
+    <p class="fd-book">${it.stage === 'gated' ? kindMark(it) : null}${refFor(card)}</p>
+    <div class="fd-quicks">${rowActions(it, true)}</div>
+  </article>`;
+}
+
+// A line is a card that is quiet for now: read, with an agent, a draft, held or done. Its number, place
+// and age sit on top, and two lines of its words below, faded at the end.
+function LineRow({ it, inHeld }) {
+  const ref = useSettle(it.key);
+  const g = groupOf(it);
+  const card = it.card;
+  const days = stalledDays(it);
+  const tone = days ? 'warn' : STAGES[it.stage].tone;
+  const cls = 'fd-row fd-line in-' + g + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '');
+  const lead = g === 'read' || g === 'done' ? null
+    : g === 'drafts' ? stagePip(it)
+    : g === 'held' ? (it.stage === 'waiting' ? null : stagePip(it))
+    : it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : stagePip(it);
+  const words = g === 'read' && it.reply ? html`<b>${it.reply.from + ': '}</b>${plain(it.reply.body)}` : plain(it.text);
+  return html`<article ref=${ref} ...${rowProps(it, cls)} style=${hueStyle(it.project)}>
+    <p class="fd-linetop">${refFor(card)}${inHeld ? null : tile(it.project, 'is-small')}${lead}${days ? html`<span class="fd-stall" data-stall="1">${icon('clock')}${'No answer for ' + days + ' days'}</span>` : null}${timeOf(g === 'read' && it.reply ? it.reply.ts : it.ts)}</p>
+    <p class="fd-said fd-clip">${words}</p>
+    <div class="fd-quicks">${rowActions(it)}</div>
+  </article>`;
+}
+
+// The list's folded parts show this many rows until "N more" is pressed.
+const FOLD = 6;
+// Mark all read: every new answer counts as read at once, on every screen.
+function markAllRead(list) {
+  const marks = list.filter((it) => it.unread).map((it) => it.mark);
+  if (!marks.length) return;
+  for (const m of marks) { seen.add(m); holdRead(m); }
+  sendReads(marks);
+  flash(marks.length === 1 ? 'Marked 1 answer read.' : 'Marked ' + marks.length + ' answers read.');
+  drawAll();
+}
+// Close all takes two presses: the first arms it and says how many, the second closes them.
+function closeAll(list) {
+  if (state.armed !== 'close-all') {
+    state.armed = 'close-all';
+    drawAll();
+    setTimeout(() => { if (state.armed === 'close-all') { state.armed = null; drawAll(); } }, 4000);
+    return;
+  }
+  state.armed = null;
+  act(async () => {
+    for (const it of list) await api('/api/cards/' + it.card.id + '/close', {});
+    flash(list.length === 1 ? 'Closed 1 card.' : 'Closed ' + list.length + ' cards.');
+  });
+}
+// Held cards of one place go to another place together, through the same picker as Move.
+function moveAll(list, to) {
+  return act(async () => {
+    for (const it of list) await api('/api/cards/' + it.card.id + '/move', { project: to.project });
+    flash('Moved ' + list.length + (list.length === 1 ? ' card' : ' cards') + ' to ' + baseName(to.project) + '.');
+  });
 }
 
 // the five views
 
 function listView(items) {
+  const by = Object.fromEntries(GROUP_ORDER.map((g) => [g, []]));
+  for (const it of items) by[groupOf(it)].push(it);
   const rank = (it) => it.stage === 'gated' ? 2 : it.stage === 'asked' ? 1 : 0;
-  const you = items.filter(needsYou).sort((a, b) => rank(b) - rank(a) || byTime(a, b));
-  const drafts = items.filter((it) => it.stage === 'draft').sort(byTime);
-  const out = items.filter((it) => !needsYou(it) && it.stage !== 'draft' && it.stage !== 'done').sort(byTime);
-  const finished = items.filter((it) => it.stage === 'done').sort(byTime);
-  state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
-  const toggle = html`<button type="button" class="kit-btn fd-group-toggle" aria-expanded=${String(state.showDone)} onClick=${() => { state.showDone = !state.showDone; drawAll(); }}>${state.showDone ? 'Hide' : 'Show'}${icon('chevron', 'fd-chev')}</button>`;
-  return [
-    group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you.', null, 'you'),
-    drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
-    group('Out with agents', out, 'Nothing is out with an agent.', null, 'out'),
-    html`<section class="fd-group" data-group="done" key="group:done">
-      <h2>Done<span class="fd-count">${String(finished.length)}</span>${finished.length ? toggle : null}</h2>
-      ${state.showDone ? rows(finished) : null}
-    </section>`,
-  ];
+  const answerTs = (it) => it.reply ? it.reply.ts : it.ts;
+  by.you.sort((a, b) => rank(b) - rank(a) || byTime(a, b));
+  by.new.sort((a, b) => answerTs(b) - answerTs(a));
+  by.read.sort((a, b) => answerTs(b) - answerTs(a));
+  for (const g of ['sort', 'agents', 'drafts', 'done']) by[g].sort(byTime);
+  const slug = (path) => (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug;
+  by.held.sort((a, b) => slug(a.project).localeCompare(slug(b.project)) || byTime(a, b));
+  // A folded list opens by itself when the picked card is in its hidden part.
+  const shown = (g) => {
+    const list = by[g];
+    if (g === 'done') return state.showDone ? list : [];
+    if ((g === 'read' || g === 'agents') && !state.more[g] && list.length > FOLD) {
+      if (list.slice(FOLD).some((it) => it.key === state.sel)) state.more[g] = true;
+      else return list.slice(0, FOLD);
+    }
+    return list;
+  };
+  const lists = Object.fromEntries(GROUP_ORDER.map((g) => [g, shown(g)]));
+  state.order = GROUP_ORDER.flatMap((g) => lists[g]).map((it) => it.key);
+  const present = new Set();
+  const sec = (g, body, extra) => {
+    present.add(g);
+    return html`<section class=${'fd-group g-' + g} data-group=${g} key=${'group:' + g}>
+      <h2 class="fd-ghead"><span class="fd-gicon">${icon(GROUPS[g].icon)}</span><span class="fd-gtitle">${GROUPS[g].title}</span><span class="fd-count">${String(by[g].length)}</span>${extra || null}</h2>
+      ${body}
+    </section>`;
+  };
+  const more = (g) => by[g].length > FOLD ? html`<button type="button" class="kit-btn fd-morerows" aria-expanded=${String(!!state.more[g])} onClick=${() => { state.more[g] = !state.more[g]; drawAll(); }}>${icon('chevron', 'fd-chev')}${state.more[g] ? 'Show fewer' : (by[g].length - FOLD) + ' more'}</button>` : null;
+  const tiles = (list) => list.map((it) => html`<${TileRow} key=${it.key} it=${it}/>`);
+  const lines = (list, inHeld) => list.map((it) => html`<${LineRow} key=${it.key} it=${it} inHeld=${inHeld}/>`);
+  const gact = (label, glyph, fn, o = {}) => html`<button type="button" class=${'kit-btn fd-gact' + (o.armed ? ' is-armed' : '')} data-act=${o.act} onClick=${fn}>${icon(glyph)}<span>${label}</span></button>`;
+  const out = [];
+  if (by.you.length) out.push(sec('you', html`<div class="fd-gbody">${tiles(lists.you)}</div>`));
+  const unread = by.new.filter((it) => it.unread);
+  out.push(sec('new', by.new.length ? html`<div class="fd-gbody fd-answers">${tiles(lists.new)}</div>` : empty(GROUPS.new.empty),
+    unread.length ? gact('Mark all read', 'eye', () => markAllRead(by.new), { act: 'mark-all-read' }) : null));
+  if (by.sort.length) out.push(sec('sort', html`<div class="fd-gbody">${tiles(lists.sort)}</div>`));
+  if (by.read.length) {
+    const armed = state.armed === 'close-all';
+    out.push(sec('read', html`<div class="fd-gbody fd-deck">${lines(lists.read)}${more('read')}</div>`,
+      gact(armed ? 'Confirm closing ' + by.read.length : 'Close all ' + by.read.length, 'check', () => closeAll(by.read), { act: 'close-all', armed })));
+  }
+  out.push(sec('agents', by.agents.length ? html`<div class="fd-gbody fd-deck is-one">${lines(lists.agents)}${more('agents')}</div>` : empty(GROUPS.agents.empty)));
+  if (by.drafts.length) out.push(sec('drafts', html`<div class="fd-gbody fd-deck is-one">${lines(lists.drafts)}</div>`));
+  if (by.held.length) {
+    const places = [...new Set(lists.held.map((it) => it.project || ''))];
+    const projects = (state.data && state.data.projects) || [];
+    out.push(sec('held', html`<div class="fd-gbody fd-heldgrid">${places.map((path) => {
+      const list = lists.held.filter((it) => (it.project || '') === path);
+      const p = projects.find((x) => x.path === path);
+      return html`<div class="fd-heldplace" data-held=${path} key=${'held:' + path} style=${hueStyle(path)}>
+        <p class="fd-heldhead">${tile(path || null, 'is-small')}<b>${path ? slug(path) : 'Unsorted'}</b>${!p || !p.live.length ? html`<span class="fd-nolive">No agent running</span>` : null}</p>
+        ${lines(list, true)}
+        <button type="button" class="kit-btn fd-pill fd-heldmove" data-act="held-move" onClick=${(e) => placePicker(e.currentTarget, { title: 'Send ' + (list.length === 1 ? '1 card' : list.length + ' cards') + ' to', exclude: path ? [path] : [], current: null, onPick: (to) => to && moveAll(list, to) })}>${icon('move')}<span>Send to another place</span></button>
+      </div>`;
+    })}</div>`));
+  }
+  if (by.done.length) {
+    const toggle = html`<button type="button" class="kit-btn fd-group-toggle fd-gact" aria-expanded=${String(state.showDone)} onClick=${() => { state.showDone = !state.showDone; drawAll(); }}>${state.showDone ? 'Hide' : 'Show'}${icon('chevron', 'fd-chev')}</button>`;
+    out.push(sec('done', state.showDone ? html`<div class="fd-gbody fd-deck is-one">${lines(lists.done)}</div>` : null, toggle));
+  }
+  now.present = present;
+  return out;
+}
+
+// Where each group sits in the bento grid: what needs the owner gets the wide cells, the quiet
+// groups stack in a narrow column beside the read cards, and held places take the bottom row.
+function bentoAreas(present) {
+  const r = (...cells) => '"' + cells.join(' ') + '"';
+  const six = (a) => r(a, a, a, a, a, a);
+  const out = [];
+  if (present.has('note')) out.push(six('note'));
+  const top = ['you', 'sort'].filter((g) => present.has(g));
+  if (top.length === 2) out.push(r('you', 'you', 'you', 'sort', 'sort', 'sort'));
+  else if (top.length) out.push(six(top[0]));
+  out.push(six('new'));
+  const main = present.has('read') ? 'read' : 'agents';
+  const stack = ['agents', 'drafts', 'done'].filter((g) => present.has(g) && g !== main);
+  if (!stack.length) out.push(six(main));
+  for (const g of stack) out.push(r(main, main, main, main, g, g));
+  if (present.has('held')) out.push(six('held'));
+  return out.join(' ');
 }
 
 const COLS = [
@@ -1007,6 +1323,7 @@ function View() {
     ${button('Show everything', 'all', clear)}
   </p>` : null;
   const view = state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown);
+  if (state.view === 'list') { if (note) now.present.add('note'); now.areas = bentoAreas(now.present); }
   return [note, ...view];
 }
 
@@ -1017,37 +1334,59 @@ function View() {
 function Rail() {
   const d = state.data;
   const items = now.items;
-  const count = (f) => items.filter(f).length;
-  const entry = (id, glyph, name, faces, counts) => html`<button type="button" key=${id === null ? 'all' : id} class="kit-btn fd-placecard" aria-pressed=${String(state.filter === id)} data-place=${id === null ? 'all' : id} onClick=${() => pickPlace(id)}>
-    ${glyph}<span class="fd-placecard-text"><span class="fd-placecard-name"><span>${name}</span>${faces}</span></span>
-    <span class="fd-badges">${counts.filter((c) => c.n).map((c) => html`<span class=${'fd-badge' + (c.tone ? ' is-' + c.tone : '')} data-tip=${c.n + ' ' + c.label} aria-label=${c.n + ' ' + c.label}>
+  // Two counts, the same everywhere: new answers in bold, and the rest still open, muted.
+  const counts = (f) => {
+    const fresh = items.filter((it) => f(it) && isNew(it)).length;
+    const open = items.filter((it) => f(it) && it.stage !== 'done' && !isNew(it)).length;
+    return [{ n: fresh, icon: 'reply', label: fresh === 1 ? 'new answer' : 'new answers', tone: 'you' }, { n: open, icon: 'send', label: 'open' }];
+  };
+  const entry = (id, glyph, name, dot, list, hue) => html`<button type="button" key=${id === null ? 'all' : id} class="kit-btn fd-placecard" aria-pressed=${String(state.filter === id)} data-place=${id === null ? 'all' : id} style=${hue} onClick=${() => pickPlace(id)}>
+    ${glyph}<span class="fd-placecard-text"><span class="fd-placecard-name"><span class="fd-fade-x">${name}</span>${dot}</span></span>
+    <span class="fd-badges">${list.filter((c) => c.n).map((c) => html`<span class=${'fd-badge' + (c.tone ? ' is-' + c.tone : '')} data-tip=${c.n + ' ' + c.label} aria-label=${c.n + ' ' + c.label}>
       ${c.tone === 'you' ? html`<span class="fd-badge-dot" aria-hidden="true"></span>` : null}${icon(c.icon)}${String(c.n)}
     </span>`)}</span>
   </button>`;
-  // The need-you count uses the same rule as the Needs you list, so the two always agree.
-  const badges = (f) => [
-    { n: count((it) => f(it) && needsYou(it)), icon: 'reply', label: 'need you', tone: 'you' },
-    { n: count((it) => f(it) && ['sent', 'seen', 'working'].includes(it.stage)), icon: 'send', label: 'out with agents' },
-    { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'held' },
-    { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
-  ];
-  const manage = () => { state.showPlaces = !state.showPlaces; state.showKeys = false; if (state.showPlaces) state.sel = null; drawAll(); };
+  // One dot for a place where someone is live; its tooltip names who.
+  const live = (p) => {
+    if (!p.live.length) return null;
+    const words = p.live.map((s) => s.alias + ', ' + (s.status === 'live' ? 'working' : s.status)).join('; ');
+    return html`<span class=${'fd-livedot' + (p.live.some((s) => s.status === 'live') ? ' is-live' : '')} data-tip=${words} aria-label=${words}></span>`;
+  };
+  const manage = () => { state.showPlaces = !state.showPlaces; state.showKeys = false; if (state.showPlaces) deselect(); drawAll(); };
+  const { busy, quiet, unsorted } = railOrder();
+  const place = (p) => entry(p.path, tile(p.path), p.slug, live(p), counts((it) => it.project === p.path), hueStyle(p.path));
   return [
     html`<div class="fd-rail-head" key="head"><h2>Places</h2><button type="button" class="kit-btn kit-icon-only fd-manage" aria-label="Add, rename or merge places" data-tip="Add, rename or merge places" aria-pressed=${String(state.showPlaces)} onClick=${manage}>${icon('pencil')}</button></div>`,
-    entry(null, html`<span class="fd-tile fd-tile-none" aria-hidden="true">${icon('all')}</span>`, 'Everything', null, badges(() => true)),
+    entry(null, html`<span class="fd-tile fd-tile-none" aria-hidden="true">${icon('all')}</span>`, 'Everything', null, counts(() => true), hueStyle(null)),
     ...(!d ? [html`<p class="fd-empty fd-loading" key="loading"><span class="kit-spin" role="img" aria-label="Loading"></span>Loading</p>`] : [
-      ...d.projects.map((p) => entry(p.path, tile(p.path), p.slug, p.live.length ? agentDots(p) : null, badges((it) => it.project === p.path))),
-      entry('unsorted', tile(null), 'Unsorted', null, badges((it) => !it.project)),
+      ...busy.map(place),
+      unsorted ? entry('unsorted', tile(null), 'Unsorted', null, counts((it) => !it.project), hueStyle(null)) : null,
+      quiet.length && foldQuiet() ? html`<button type="button" key="quiet" class="kit-btn fd-quietplaces" aria-expanded=${String(state.showQuiet)} onClick=${() => { state.showQuiet = !state.showQuiet; drawAll(); }}>${icon('chevron', 'fd-chev')}${quiet.length === 1 ? '1 quiet place' : quiet.length + ' quiet places'}</button>` : null,
+      ...(state.showQuiet || !foldQuiet() ? quiet.map(place) : []),
       d.projects.length ? null : html`<div class="fd-empty" key="none"><span>No places yet.</span>${addPlace('rail')}</div>`,
     ]),
   ];
+}
+// The places the rail lists: those with open cards, new answers first, then by how much is open.
+// A place with nothing open folds away under "quiet places", unless it is the one being looked at.
+function railOrder() {
+  const d = state.data;
+  if (!d) return { busy: [], quiet: [], unsorted: false };
+  const items = now.items;
+  const stat = (p) => ({ p, fresh: items.filter((it) => it.project === p.path && isNew(it)).length, open: items.filter((it) => it.project === p.path && it.stage !== 'done').length });
+  const all = d.projects.map(stat);
+  const busy = all.filter((s) => s.open > 0 || state.filter === s.p.path).sort((a, b) => b.fresh - a.fresh || b.open - a.open || a.p.slug.localeCompare(b.p.slug));
+  const quiet = all.filter((s) => !busy.includes(s));
+  const unsorted = state.filter === 'unsorted' || items.some((it) => !it.project && it.stage !== 'done');
+  return { busy: busy.map((s) => s.p), quiet: quiet.map((s) => s.p), unsorted };
 }
 function pickPlace(id) {
   state.filter = state.filter === id ? null : id;
   drawAll();
 }
 function stepPlace(dir) {
-  const ids = [null, ...((state.data && state.data.projects) || []).map((p) => p.path), 'unsorted'];
+  const { busy, quiet, unsorted } = railOrder();
+  const ids = [null, ...busy.map((p) => p.path), ...(unsorted ? ["unsorted"] : []), ...(state.showQuiet || !foldQuiet() ? quiet.map((p) => p.path) : [])];
   const next = ids[(ids.indexOf(state.filter) + dir + ids.length) % ids.length];
   state.filter = next;
   drawAll();
@@ -1166,17 +1505,30 @@ function PlacesSheet() {
   ];
 }
 
-// Move, Copy and a gcc proposal are rare, so they are quiet tools in the open card's head, not rows in its body.
-function cardTools(card) {
+// Move, Copy and a gcc proposal are rare, so they sit under one More menu in the open card, named in words.
+function moreMenu(card) {
   const go = (how, to) => to && act(async () => {
     const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project });
     flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
   });
-  // Plain icon buttons: the row buttons' double-press guard would swallow a quick Move then Copy.
-  const tool = (label, glyph, act, fn) => html`<button type="button" class="kit-btn kit-icon-only fd-quick" aria-label=${label} data-tip=${label} data-act=${act} onClick=${(e) => { e.stopPropagation(); fn(e.currentTarget); }}>${icon(glyph)}</button>`;
-  const opener = (how, word, glyph) => tool(word + ' to another place', glyph, how, (b) => placePicker(b, { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }));
-  return [opener('move', 'Move', 'folder'), opener('copy', 'Copy', 'copy'), tool('Draft a gcc proposal', 'goal', 'proposal', () => openProposal(card))];
+  const anchor = () => document.querySelector('#fd-detail .fd-morebtn');
+  const shut = () => { state.showMore = false; drawAll(); };
+  const item = (label, glyph, act, fn) => html`<button type="button" role="menuitem" class="fd-menu-item" data-act=${act} onClick=${(e) => { e.stopPropagation(); fn(); }}>${icon(glyph)}<span class="fd-menu-word">${label}</span></button>`;
+  const opener = (how, word, glyph) => item(word + ' to another place', glyph, how, () => { shut(); placePicker(anchor(), { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }); });
+  const keys = (e) => {
+    const items = [...e.currentTarget.querySelectorAll('[role="menuitem"]')];
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) { e.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shut(); anchor().focus(); }
+  };
+  return html`<span class="fd-morewrap">
+    <button type="button" class="kit-btn fd-morebtn" aria-haspopup="menu" aria-expanded=${String(state.showMore)} onClick=${(e) => { e.stopPropagation(); state.showMore = !state.showMore; drawAll(); const first = document.querySelector('#fd-detail .fd-more-menu [role="menuitem"]'); if (first) first.focus(); }}><span>More</span>${icon('chevron', 'fd-chev')}</button>
+    ${state.showMore ? html`<div class="fd-more-menu fd-menu" role="menu" aria-label="More for this card" onKeyDown=${keys}>
+      ${opener('move', 'Move', 'folder')}${opener('copy', 'Copy', 'copy')}${item('Draft a gcc proposal', 'goal', 'proposal', () => { shut(); openProposal(card); })}
+    </div>` : null}
+  </span>`;
 }
+document.addEventListener('pointerdown', (e) => { if (state.showMore && e.target instanceof Element && !e.target.closest('.fd-morewrap')) { state.showMore = false; drawAll(); } });
 
 // A card not yet sent opens as something to rewrite: its kind, its words, its place, and Save, Send or Discard.
 function Editor({ it }) {
@@ -1291,20 +1643,48 @@ function ProposalPanel({ card }) {
   </section>`;
 }
 
-// The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
+// The open card's head: its number (a copy button), its words as the title and Close. Under it, for an
+// answer, the three things the owner does next, each with its key.
 function detailHead(it) {
-  const close = quick('Close', 'close', () => { state.sel = null; drawAll(); }, 'Esc');
+  const close = quick('Close', 'close', () => { deselect(); drawAll(); }, 'Esc');
   if (it.type !== 'card') return html`<div class="fd-detail-head"><div class="fd-detail-id">${stagePip(it)}</div>${close}</div>`;
   const first = plain(it.card.text).split('\n')[0];
+  const answered = it.stage === 'answered';
   return html`<div class="fd-detail-head">
-    <div class="fd-detail-id">${refChip(it.card, true)}<h2 class="fd-detail-title" title=${first}>${first}</h2></div>
-    <div class="fd-detail-tools">${cardTools(it.card)}${close}</div>
+    <div class="fd-detail-id">${refChip(it.card, true)}<h2 class="fd-detail-title" title=${first}><span class="fd-fade-x">${first}</span></h2></div>
+    <div class="fd-detail-tools">${close}</div>
+    ${answered ? html`<div class="fd-pane-acts">
+      ${button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' })}
+      ${button('Reply', 'reply', () => focusDraft('detail'), { key: 'r', act: 'reply' })}
+      ${it.unread ? button('Keep unread', 'unread', () => keepUnread(it), { key: 'u', act: 'keep-unread' }) : null}
+      ${moreMenu(it.card)}
+    </div>` : null}
   </div>`;
+}
+// An answer that was only a receipt goes back to the agent, which is asked for the real answer.
+// A newer reply may have come in meanwhile; the desk refuses then, and the card is read again.
+function notAnswer(it, msgId) {
+  return act(async () => {
+    try {
+      await api('/api/cards/' + it.card.id + '/not-answer', { msgId });
+      flash(refWord(it.card) + ' is back with ' + (target(it.card) || 'its agent') + '.');
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      flash('Not set aside: a newer answer came in.', true);
+      await loadThread(it.card.id);
+    }
+  });
+}
+// One message of the thread with who sent it and when. The newest is drawn whole; earlier ones fold
+// to two lines and open on a press.
+function turnWho(e) {
+  if (e.kind === 'sent') return html`<p class="fd-turn-who">${icon('user')}<b>You sent</b>${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}</p>`;
+  return html`<p class="fd-turn-who">${face(e.from)}<b class="fd-back-name">${e.from}</b><span>${e.kind === 'progress' ? 'said' : 'answered'}</span>${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}</p>`;
 }
 function detailBody(it) {
   if (it.type === 'ask') {
     return [
-      html`<div class="fd-back">
+      html`<div class="fd-back fd-newest">
         <p class="fd-back-who">${face(it.ask.from)}<span class="fd-back-name">${it.ask.from}</span>asks you<span class="fd-time">${ago(it.ts)}</span></p>
         <p class="fd-back-body">${it.ask.body}</p>
       </div>`,
@@ -1313,21 +1693,27 @@ function detailBody(it) {
   }
   const card = it.card;
   const s = STAGES[it.stage];
-  const head = [
-    html`<p class="fd-detail-meta">
-      <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
-      ${card.project ? html`<span class="fd-where-chip">${tile(card.project, 'is-small')}${baseName(card.project)}</span>` : null}
-      <span class="fd-time">${ago(it.ts)}</span>
-    </p>`,
-    it.stage === 'gated'
-      ? html`<div class="fd-where is-warn is-gate" data-gate="1">
-        <div class="fd-gate-row">${icon('alert')}<span><b>${card.needsOwner.by + ' needs you: '}</b>${card.needsOwner.why}</span></div>
-        <div class="fd-gate-act">${button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))}</div>
-      </div>`
-      : foreignWriter(card) ? html`<p class="fd-where is-warn" data-foreign="1">${icon('alert')}<b>${s.word}</b><span>${whereabouts(card)}</span></p>`
-      : html`<p class=${'fd-where' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}<b>${s.word}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`,
-  ];
-  const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
+  const days = stalledDays(it);
+  const meta = html`<div class="fd-detail-meta">
+    <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
+    ${card.project ? html`<span class="fd-where-chip">${tile(card.project, 'is-small')}${baseName(card.project)}</span>` : null}
+    ${laneChip(card)}
+    <span class=${'fd-statechip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>
+    ${it.stage === 'answered' ? null : moreMenu(card)}
+  </div>`;
+  const where = it.stage === 'gated'
+    ? html`<div class="fd-where is-warn is-gate" data-gate="1">
+      <div class="fd-gate-row">${icon('alert')}<span><b>${card.needsOwner.by + ' needs you: '}</b>${card.needsOwner.why}</span></div>
+      <div class="fd-gate-act">${button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))}</div>
+    </div>`
+    : foreignWriter(card) ? html`<p class="fd-where is-warn" data-foreign="1">${icon('alert')}<b>${s.word}</b><span>${whereabouts(card)}</span></p>`
+    // An answer needs no line saying so: the answer itself comes next.
+    : it.stage === 'answered' ? null
+    : days ? html`<p class="fd-where is-warn" data-stall="1">${icon('clock')}<b>${'No answer for ' + days + ' days'}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`
+    : html`<p class=${'fd-where' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}<b>${s.word}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`;
+  // An answer goes straight under the actions; its kind, place and state wait below it.
+  const head = it.stage === 'answered' ? [] : [meta, where];
+  const unsent = it.stage === 'draft' || (it.stage === 'unsorted' && card.attempts === 0);
   if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`];
   const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
   // Until the full thread arrives, show what the list already knows: the card and its latest answer.
@@ -1335,35 +1721,53 @@ function detailBody(it) {
   const extra = state.extras[card.id] || { links: [], mentionedBy: [], files: {} };
   // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
   const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
-  const lines = said.map((e) => e.kind === 'sent'
-    ? html`<div class="fd-turn-you">
-      <p class="fd-turn-who">You${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}</p>
-      <div class="fd-said">${md(e.body)}</div>
-    </div>`
-    : html`<div class="fd-back">
-      <p class="fd-back-who">
-        ${face(e.from)}<span class="fd-back-name">${e.from}</span>${e.kind === 'progress' ? 'said' : 'answered'}${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}
-        ${it.stage !== 'done' && card.routedTo ? html`<button type="button" class="fd-quote" data-tip="Quote this in your follow-up" onClick=${() => quote(e)}>${icon('reply')}Quote</button>` : null}
-      </p>
-      <div class="fd-back-body">${md(e.body)}</div>
-      ${fileList(extra.files[e.msgId])}
-    </div>`);
+  // The newest word from the agent leads; with none yet, what the owner sent leads.
+  const at = said.findLastIndex((e) => e.kind !== 'sent');
+  const lead = at >= 0 ? said[at] : said[said.length - 1];
+  const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
+  const receipt = it.stage === 'answered' && lead.kind === 'reply' && lead.msgId && it.reply && lead.msgId === it.reply.msgId;
+  const newest = lead.kind === 'sent'
+    ? html`<div class="fd-turn-you fd-newest">${turnWho(lead)}<div class="fd-said">${md(lead.body)}</div></div>`
+    : html`<div class="fd-back fd-newest">
+      <div class="fd-back-who">
+        ${face(lead.from)}<span class="fd-back-name">${lead.from}</span>${lead.kind === 'progress' ? 'said' : 'answered'}${lead.ts ? html`<span class="fd-time">${ago(lead.ts)}</span>` : null}
+      </div>
+      <div class="fd-back-body">${md(lead.body)}</div>
+      ${fileList(extra.files[lead.msgId])}
+      ${receipt || (open && card.routedTo) ? html`<div class="fd-back-tools">
+        ${receipt ? html`<button type="button" class="fd-notanswer" data-act="not-answer" data-tip="Only a receipt: put the card back with the agent" onClick=${() => notAnswer(it, lead.msgId)}>${icon('clock')}Not an answer yet</button>` : null}
+        ${open && card.routedTo ? html`<button type="button" class="fd-quote" data-tip="Quote this in your follow-up" onClick=${() => quote(lead)}>${icon('reply')}Quote</button>` : null}
+      </div>` : null}
+    </div>`;
+  const fold = (e, i) => {
+    const id = e.msgId || 'turn:' + i;
+    const shown = state.earlier.has(id);
+    const flip = () => { if (shown) state.earlier.delete(id); else state.earlier.add(id); drawAll(); };
+    return html`<div class=${'fd-earlier-item' + (e.kind === 'sent' ? ' is-you' : '') + (shown ? ' is-open' : '')} key=${id}>
+      <button type="button" class="fd-earlier-head" aria-expanded=${String(shown)} onClick=${flip}>${turnWho(e)}${icon('chevron', 'fd-chev')}</button>
+      ${shown ? html`<div class=${e.kind === 'sent' ? 'fd-said' : 'fd-back-body'}>${md(e.body)}</div>${fileList(extra.files[e.msgId])}`
+        : html`<p class="fd-earlier-text fd-clip" onClick=${flip}>${plain(e.body)}</p>`}
+    </div>`;
+  };
   const related = [...extra.links.map((c) => ({ c, word: 'Mentions' })), ...extra.mentionedBy.map((c) => ({ c, word: 'Mentioned by' }))];
   const about = () => { const area = $('fd-text'); area.value = 'Re ' + refWord(card) + ': '; area.dispatchEvent(new Event('input', { bubbles: true })); if (card.project) setPlace({ project: card.project, session: null }); area.focus(); };
   const armed = state.armed === it.key;
-  return [...head, html`<div class="fd-thread">${lines}</div>`,
+  const held = groupOf(it) === 'held';
+  const elsewhere = (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll([it], to) });
+  return [...head, html`<div class="fd-thread">${newest}</div>`,
+    it.stage === 'answered' ? meta : null,
+    earlier.length ? html`<div class="fd-earlier"><p class="fd-label">Earlier on this card<span class="fd-count">${String(earlier.length)}</span></p>${earlier.map(fold)}</div>` : null,
     related.length ? html`<div class="fd-related"><p class="fd-label">Linked cards</p>${related.map(({ c, word }) => html`<button type="button" class="kit-btn fd-relcard" onClick=${() => openRef(c.ref)}><span class="fd-ref is-flat">${'FD-' + c.ref}</span><span class="fd-relcard-word">${word}</span><span class="fd-relcard-text">${plain(c.text)}</span></button>`)}</div>` : null,
     !open ? html`<div class="fd-actions">${button('New card about this', 'pencil', about)}</div>` : null,
     it.stage === 'unsorted' ? html`<div class="fd-actions">${button('Send to', 'send', (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', current: null, onPick: (to) => to && assign(it, to.project) }), { cls: 'fd-send', act: 'send-to' })}</div>` : null,
+    // A held card has nobody to write to, so the way out is another place.
+    held ? html`<div class="fd-actions">${button('Send to another place', 'move', elsewhere, { cls: 'fd-send', act: 'send-elsewhere' })}</div>` : null,
     html`<${ProposalPanel} card=${card}/>`,
     // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
     open ? html`<div class="fd-detail-foot">
-      ${card.routedTo ? html`<${ReplyBox} keep=${it.key} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
-      <div class="fd-actions">
-        ${it.stage === 'answered' ? button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' }) : null}
-        ${it.stage !== 'answered' ? button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' }) : null}
-      </div>
+      ${card.routedTo && !held ? html`<${ReplyBox} keep=${it.key} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
+      ${it.stage !== 'answered' ? html`<div class="fd-actions">${button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}</div>` : null}
     </div>` : null];
 }
 // What the pane beside the list shows: the keys, the place manager, or the picked card. Each one is keyed,
@@ -1380,7 +1784,9 @@ const CardPane = ({ it }) => [detailHead(it), ...detailBody(it)];
 let paneShows = '';
 function framePane() {
   const pane = $('fd-detail');
-  const show = state.showKeys || state.showPlaces || !!(state.sel && findItem(state.sel));
+  const picked = state.sel ? findItem(state.sel) : null;
+  const show = state.showKeys || state.showPlaces || !!picked;
+  pane.style.setProperty('--h', picked && picked.project ? hueOf(picked.project) : 250);
   pane.hidden = !show;
   $('fd-scrim').hidden = !show;
   $('fd-shell').classList.toggle('has-detail', show);
@@ -1395,16 +1801,16 @@ function framePane() {
 
 // Long text in a dense row is faded at the bottom, and a long name or path at its end, instead of being cut with dots.
 function markClipped(root) {
-  root.querySelectorAll('.fd-clip, .fd-detail-title').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
-  root.querySelectorAll('.fd-pick-name, .fd-pick-path, .fd-placerow-path').forEach((p) => p.classList.toggle('is-long', p.scrollWidth > p.clientWidth + 1));
+  root.querySelectorAll('.fd-clip, .fd-clip3').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
+  root.querySelectorAll('.fd-pick-name, .fd-pick-path, .fd-placerow-path, .fd-fade-x, .fd-detail-title').forEach((p) => p.classList.toggle('is-long', p.scrollWidth > p.clientWidth + 1));
 }
 function focusDraft(key) { const a = document.querySelector('[data-draft="' + key + '"]'); if (a) a.focus(); }
 
 // What the regions draw from on this pass: every item, and the ones the place and the search let through.
-const now = { items: [], shown: [] };
+const now = { items: [], shown: [], present: new Set(), areas: "" };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
-const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture], ['#fd-float', Float]];
+const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture], ['#fd-float', Float], ['#fd-modal', Settings]];
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
@@ -1415,6 +1821,9 @@ function paint() {
   const was = document.activeElement;
   const sel = was && was.closest && was.closest('#fd-view') && was.dataset.sel;
   for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
+  // The bento grid places each group by name; the areas follow which groups are on the desk.
+  $('fd-view').style.setProperty('--fd-areas', state.view === 'list' && now.areas ? now.areas : 'none');
+  syncCapture();
   if (sel && (!document.activeElement || document.activeElement === document.body)) {
     const again = was.isConnected ? was : document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]');
     if (again) again.focus({ preventScroll: true });
@@ -1477,7 +1886,7 @@ async function refresh() {
     unchanged = read === lastRead;
     lastRead = read;
     syncReads(waiting.reads || []);
-    state.data = { waiting, cards: cards.cards, projects: projects.projects, health, closed: closed.cards, recent: recent.recent };
+    state.data = { waiting, cards: cards.cards, projects: projects.projects, lanes: projects.lanes || null, health, closed: closed.cards, recent: recent.recent };
     state.loadedAt = new Date();
     state.failed = false;
     // Until a place has ever been chosen, aim at the one place where an agent is working.
@@ -1486,6 +1895,12 @@ async function refresh() {
       state.place = busy.length === 1 ? { project: busy[0].path, session: null } : null;
     }
     $('fd-notice').hidden = true;
+    // On a desktop the pane opens on the newest answer at the first load, so it can be read straight away.
+    if (!state.opened) {
+      state.opened = true;
+      const fresh = buildItems().filter((it) => isNew(it) && it.reply).sort((a, b) => b.reply.ts - a.reply.ts)[0];
+      if (fresh && !state.sel && !state.showKeys && !state.showPlaces && matchMedia('(min-width: 1181px)').matches) state.sel = fresh.key;
+    }
     if (state.sel && state.sel.startsWith('card:')) loadThread(state.sel.slice(5));
   } catch (e) {
     state.failed = true;
@@ -1512,6 +1927,8 @@ function move(dir) {
   select(next, { scroll: true });
 }
 document.addEventListener('keydown', (e) => {
+  // The settings window answers its own keys while it is open.
+  if (state.settings) return;
   const t = e.target;
   const typing = t instanceof HTMLElement && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
   if (e.key === 'Escape') {
@@ -1522,12 +1939,16 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
+    if (menu.opts) { closeMenu(); return; }
+    if (state.showMore) { state.showMore = false; drawAll(); return; }
     if (picker.opts) { closePicker(); return; }
     if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(); return; }
-    if (state.sel) { state.sel = null; drawAll(); }
+    if (state.sel) { deselect(); drawAll(); }
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  // Inside a menu the arrows move between its items and no page shortcut fires.
+  if (t instanceof Element && t.closest('.fd-menu, .fd-more-menu')) return;
   // Inside the text size menu the arrows move between sizes and no page shortcut fires.
   if (t instanceof Element && t.closest('#fd-size-menu')) {
     const items = [...$('fd-size-menu').querySelectorAll('[role^="menuitem"]')];
@@ -1547,13 +1968,178 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); }
   else if (k === '[') stepPlace(-1);
   else if (k === ']') stepPlace(1);
+  else if (k === ',' || (k === 's' && !(it && it.stage === 'draft'))) { e.preventDefault(); openSettings(); }
   else if (!it) return;
   else if (k === 'Enter' || k === 'r' || k === 'o') { e.preventDefault(); focusDraft(document.querySelector('[data-draft^="edit:"]') ? 'edit:' + it.card.id : 'detail'); }
   else if (k === 'e' && it.type === 'card' && it.stage === 'answered') done(it);
   else if (k === 's' && it.stage === 'draft') sendDraft(it);
+  else if (k === 'u' && it.unread) keepUnread(it);
   else if (k === 'x' && it.type === 'card' && it.stage !== 'done' && it.stage !== 'answered') withdraw(it);
 });
 
+
+// the settings window: every setting the page has, in tabs, with one search across them all
+
+const LOOKS = [
+  { id: 'bento', word: 'Bento', help: 'Each group is its own tile, sized by how much it needs you.' },
+  { id: 'deck', word: 'Dense deck', help: 'One column of tight tiles, so more answers fit the first screen.' },
+  { id: 'strips', word: 'Place strips', help: 'Each card head is painted in its place colour.' },
+];
+const lookNow = () => document.documentElement.dataset.look || 'bento';
+function setLook(id) {
+  if (!LOOKS.some((l) => l.id === id)) return;
+  document.documentElement.dataset.look = id;
+  try { localStorage.setItem('fd-look', id); } catch (e) { /* private mode */ }
+  drawAll();
+}
+const MODES = [{ id: 'system', word: 'System' }, { id: 'dark', word: 'Dark' }, { id: 'light', word: 'Light' }];
+function modeNow() { try { return localStorage.getItem('kit-theme') || 'system'; } catch (e) { return 'system'; } }
+// The colour mode is the kit's own: a stored choice, or the system's when none is stored.
+function setMode(mode) {
+  try { if (mode === 'system') localStorage.removeItem('kit-theme'); else localStorage.setItem('kit-theme', mode); } catch (e) { /* private mode */ }
+  const t = mode === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : mode;
+  document.documentElement.dataset.theme = t;
+  document.body.classList.toggle('light', t === 'light');
+  for (const b of document.querySelectorAll('[data-kit-theme]')) { const label = 'Switch to ' + (t === 'light' ? 'dark' : 'light') + ' theme'; b.setAttribute('aria-label', label); b.dataset.tip = label; }
+  drawAll();
+}
+const foldQuiet = () => stored('fd-fold-quiet', true) !== false;
+
+// A small drawing of each theme, in the page's own colours, so the choice is seen before it is made.
+function lookDrawing(id) {
+  const cell = (x, y, w, h, cls) => html`<rect x=${x} y=${y} width=${w} height=${h} rx="3" class=${cls}/>`;
+  const strip = (x, y, w, hue) => html`<rect x=${x} y=${y} width=${w} height="4" rx="2" style=${'fill: oklch(0.6 0.13 ' + hue + ')'}/>`;
+  const parts = id === 'bento' ? [
+    cell(6, 6, 108, 8, 'd-cap'),
+    cell(6, 18, 70, 18, 'd-tint'), cell(80, 18, 34, 18, 'd-cell'),
+    cell(6, 40, 108, 14, 'd-tint'), cell(10, 44, 100, 6, 'd-hero'),
+    cell(6, 58, 70, 10, 'd-cell'), cell(80, 58, 34, 10, 'd-cell'),
+  ] : id === 'deck' ? [
+    cell(6, 6, 108, 8, 'd-cap'),
+    ...[18, 30, 42].map((y) => [cell(6, y, 108, 10, 'd-cell'), cell(6, y, 108, 3, 'd-sub'), cell(10, y + 5, 70, 3, 'd-hero')]).flat(),
+    cell(6, 56, 34, 12, 'd-cell'), cell(43, 56, 34, 12, 'd-cell'), cell(80, 56, 34, 12, 'd-cell'),
+  ] : [
+    cell(6, 6, 108, 8, 'd-cap'),
+    ...[[18, 220], [33, 270], [48, 320]].map(([y, hue]) => [cell(6, y, 108, 12, 'd-cell'), strip(6, y, 108, hue), cell(10, y + 6, 76, 3, 'd-hero')]).flat(),
+    cell(6, 63, 108, 6, 'd-cell'),
+  ];
+  return html`<svg class="fd-look-draw" viewBox="0 0 120 74" aria-hidden="true"><rect x="0" y="0" width="120" height="74" rx="6" class="d-desk"/>${parts}</svg>`;
+}
+
+// One row of choices that act at once, like the theme switch.
+function Segments({ label, options, value, onPick }) {
+  return html`<div class="fd-segments" role="radiogroup" aria-label=${label}>${options.map((o) => html`<button type="button" role="radio" class="fd-segment" aria-checked=${String(o.id === value)} data-pick=${o.id} onClick=${() => onPick(o.id)}>${o.lead || null}<span>${o.word}</span></button>`)}</div>`;
+}
+const Switch = ({ label, on, onFlip }) => html`<button type="button" role="switch" class="fd-switch" aria-checked=${String(on)} aria-label=${label} onClick=${() => onFlip(!on)}><span class="fd-switch-knob"></span><span class="fd-switch-word">${on ? 'On' : 'Off'}</span></button>`;
+
+const SETTING_TABS = [
+  { id: 'appearance', word: 'Appearance', icon: 'size' },
+  { id: 'cards', word: 'New cards', icon: 'task' },
+  { id: 'places', word: 'Places', icon: 'folder' },
+  { id: 'keys', word: 'Keys', icon: 'keys' },
+];
+const SETTINGS = [
+  { tab: 'appearance', id: 'look', title: 'Theme', help: 'How the list is laid out and drawn.', words: 'look layout bento dense deck place strips tiles', wide: true,
+    control: () => html`<div class="fd-looks" role="radiogroup" aria-label="Theme">${LOOKS.map((l) => html`<button type="button" role="radio" class="fd-look" aria-checked=${String(lookNow() === l.id)} data-look-pick=${l.id} onClick=${() => setLook(l.id)}>${lookDrawing(l.id)}<span class="fd-look-word">${l.word}</span><span class="fd-look-help">${l.help}</span></button>`)}</div>` },
+  { tab: 'appearance', id: 'mode', title: 'Colour mode', help: 'Dark, light, or what the system uses.', words: 'dark light system night day',
+    control: () => html`<${Segments} label="Colour mode" options=${MODES} value=${modeNow()} onPick=${setMode}/>` },
+  { tab: 'appearance', id: 'size', title: 'Text size', help: 'The same three sizes as the bar.', words: 'font small medium large zoom',
+    control: () => html`<${Segments} label="Text size" options=${SIZES.map((s) => ({ id: s, word: SIZE_WORD[s][0].toUpperCase() + SIZE_WORD[s].slice(1), lead: html`<span class=${'fd-size-a is-' + s} aria-hidden="true">A</span>` }))} value=${document.documentElement.dataset.size || 'sm'} onPick=${(s) => { setSize(s); drawAll(); }}/>` },
+  { tab: 'appearance', id: 'motion', title: 'Motion', help: 'Animate changes. The system setting for less motion always wins.', words: 'animation animate reduce movement',
+    control: () => html`<${Switch} label="Motion" on=${document.documentElement.dataset.motion !== 'off'} onFlip=${(on) => { setMotion(on); drawAll(); }}/>` },
+  { tab: 'cards', id: 'lane', title: 'Default lane', help: 'The model a new card asks for, unless you pick another in the box.', words: 'model opus fable sonnet',
+    control: () => html`<${Segments} label="Default lane" options=${lanesNow().list.map((l) => ({ id: l, word: l }))} value=${defaultLane()} onPick=${(l) => { store('fd-lane', l); state.lane = null; drawAll(); }}/>` },
+  { tab: 'cards', id: 'kind', title: 'Kind of a new card', help: 'A new card starts as a Task. Type ? ! > or - first to pick another kind.', words: 'note question task steer side start default mark',
+    control: () => html`<span class="fd-setting-fact">${icon('task')}Task</span>` },
+  { tab: 'places', id: 'quiet', title: 'Fold quiet places', help: 'Places with nothing open fold under one line in the rail.', words: 'rail empty hide show',
+    control: () => html`<${Switch} label="Fold quiet places" on=${foldQuiet()} onFlip=${(on) => { store('fd-fold-quiet', on); drawAll(); }}/>` },
+  { tab: 'places', id: 'manage', title: 'Places', help: 'Add, rename or merge the places cards go to.', words: 'add rename merge folder project',
+    control: () => button('Open places', 'pencil', () => { closeSettings(false); state.showPlaces = true; state.showKeys = false; deselect(); drawAll(); }) },
+  { tab: 'places', id: 'widths', title: 'Column widths', help: 'The rail and the card pane keep the width you drag them to.', words: 'resize width rail pane reset',
+    control: () => button('Reset widths', 'close', () => { setWidth('rail', null); setWidth('detail', null); flash('Widths reset.'); }) },
+  { tab: 'keys', id: 'keys', title: 'Keyboard', help: 'Every key the page answers to.', words: KEYS.map(([k, w]) => k + ' ' + w).join(' '), wide: true,
+    control: () => html`<dl class="fd-keys">${KEYS.map(([k, what]) => [html`<dt>${k.split(' ').map((x) => kbd(x))}</dt>`, html`<dd>${what}</dd>`])}</dl>` },
+];
+// Every word of the search has to appear somewhere in the setting: its name, help, tab or hidden words.
+const tabWord = (id) => SETTING_TABS.find((t) => t.id === id).word;
+function settingHits(it, q) {
+  const hay = (it.title + ' ' + it.help + ' ' + it.words + ' ' + tabWord(it.tab)).toLowerCase();
+  return q.split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
+// The matched words are marked where they show.
+function marked(text, q) {
+  const words = q.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!words.length) return text;
+  return text.split(new RegExp('(' + words.join('|') + ')', 'ig')).map((part, i) => i % 2 ? html`<mark>${part}</mark>` : part);
+}
+let settingsFrom = null;
+function openSettings() {
+  if (state.settings) return;
+  settingsFrom = document.activeElement;
+  closeMenu(false);
+  closePicker();
+  sizeMenu(false);
+  state.settings = { tab: 'appearance', query: '' };
+  drawAll();
+  const find = $('fd-settings-find');
+  if (find) find.focus();
+}
+function closeSettings(back = true) {
+  if (!state.settings) return;
+  state.settings = null;
+  drawAll();
+  if (back && settingsFrom && document.contains(settingsFrom)) settingsFrom.focus({ preventScroll: true });
+}
+function Settings() {
+  const s = state.settings;
+  if (!s) return null;
+  const q = s.query.trim().toLowerCase();
+  const list = q ? SETTINGS.filter((it) => settingHits(it, q)) : SETTINGS.filter((it) => it.tab === s.tab);
+  const count = (tab) => SETTINGS.filter((it) => it.tab === tab && settingHits(it, q)).length;
+  const pick = (tab) => { state.settings = { tab, query: '' }; drawAll(); const b = document.querySelector('.fd-settings-tab[data-tab="' + tab + '"]'); if (b) b.focus(); };
+  const step = (dir) => { const i = SETTING_TABS.findIndex((t) => t.id === s.tab); pick(SETTING_TABS[(i + dir + SETTING_TABS.length) % SETTING_TABS.length].id); };
+  const keys = (e) => {
+    e.stopPropagation();
+    const t = e.target;
+    const typing = t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA');
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      // Esc clears the search first; a second Esc closes the window.
+      if (s.query) { state.settings = { ...s, query: '' }; drawAll(); $('fd-settings-find').focus(); } else closeSettings();
+    } else if ((e.metaKey || e.ctrlKey) && e.key === 'f') { e.preventDefault(); $('fd-settings-find').focus(); }
+    else if (!typing && (e.key === '[' || e.key === ']')) { e.preventDefault(); step(e.key === ']' ? 1 : -1); }
+    else if (t instanceof Element && t.closest('[role="tablist"]') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
+    else if (e.key === 'Tab') {
+      // Focus stays inside the window while it is open.
+      const all = [...e.currentTarget.querySelectorAll('button:not([disabled]), input, [tabindex="0"]')].filter((x) => x.offsetParent);
+      if (!all.length) return;
+      if (e.shiftKey && document.activeElement === all[0]) { e.preventDefault(); all[all.length - 1].focus(); }
+      else if (!e.shiftKey && document.activeElement === all[all.length - 1]) { e.preventDefault(); all[0].focus(); }
+    }
+  };
+  const head = q ? (list.length ? (list.length === 1 ? '1 setting' : list.length + ' settings') : 'No setting matches') : tabWord(s.tab);
+  return html`<div class="fd-modal-scrim" onPointerDown=${(e) => { if (e.target === e.currentTarget) closeSettings(); }}>
+    <div class="fd-settings" role="dialog" aria-modal="true" aria-labelledby="fd-settings-title" onKeyDown=${keys}>
+      <aside class="fd-settings-side">
+        <h2 id="fd-settings-title">${icon('gear')}<span>Settings</span></h2>
+        <label class="fd-settings-find">${icon('search')}<input id="fd-settings-find" type="search" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off" value=${s.query} onInput=${(e) => { state.settings = { ...state.settings, query: e.currentTarget.value }; drawAll(); }}/></label>
+        <div class="fd-settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Setting groups">${SETTING_TABS.map((t) => {
+          const n = q ? count(t.id) : 0;
+          return html`<button type="button" role="tab" class="fd-settings-tab" data-tab=${t.id} aria-selected=${String(!q && s.tab === t.id)} tabindex=${!q && s.tab !== t.id ? '-1' : '0'} onClick=${() => pick(t.id)}>${icon(t.icon)}<span>${t.word}</span>${q ? html`<span class=${'fd-count' + (n ? ' is-hit' : '')} data-tip=${n ? SETTINGS.filter((it) => it.tab === t.id && settingHits(it, q)).map((it) => it.title).join(', ') : null} aria-label=${n + ' matching'}>${String(n)}</span>` : null}</button>`;
+        })}</div>
+        <p class="fd-settings-legend">${kbd('[')}${kbd(']')}<span>Tabs</span>${kbd('Esc')}<span>Close</span></p>
+      </aside>
+      <section class="fd-settings-main" aria-label=${head}>
+        <header class="fd-settings-head"><h3>${q ? head : html`${icon(SETTING_TABS.find((t) => t.id === s.tab).icon)}${head}`}</h3>${quick('Close settings', 'close', () => closeSettings(), 'Esc')}</header>
+        ${q && !list.length ? html`<p class="fd-empty">${'Nothing matches “' + s.query.trim() + '”.'}</p>` : null}
+        <div class="fd-settings-list">${list.map((it) => html`<div class=${'fd-setting' + (it.wide ? ' is-wide' : '')} data-setting=${it.id} key=${it.id}>
+          <div class="fd-setting-text"><p class="fd-setting-title">${marked(it.title, q)}${q ? html`<span class="fd-setting-tab">${tabWord(it.tab)}</span>` : null}</p><p class="fd-setting-help">${marked(it.help, q)}</p></div>
+          <div class="fd-setting-control">${it.control()}</div>
+        </div>`)}</div>
+      </section>
+    </div>
+  </div>`;
+}
 // start
 
 const SIZES = ['sm', 'md', 'lg'];
@@ -1564,6 +2150,14 @@ function syncSize() {
   $('fd-size').dataset.tip = tip;
   $('fd-size').setAttribute('aria-label', tip + '. Press to choose.');
   for (const b of $('fd-size-menu').querySelectorAll('[data-size]')) b.setAttribute('aria-checked', String(b.dataset.size === now));
+}
+// The text size, chosen from the bar's menu or from settings; both read the same value.
+function setSize(size) {
+  if (!SIZES.includes(size)) return;
+  document.documentElement.dataset.size = size;
+  try { localStorage.setItem('fd-size', size); } catch (err) { /* private mode */ }
+  syncSize();
+  markClipped(document);
 }
 // Text size opens a small menu of the three sizes, so the choice is seen, not cycled blind.
 function sizeMenu(open) {
@@ -1576,12 +2170,9 @@ $('fd-size').addEventListener('click', () => sizeMenu($('fd-size-menu').hidden))
 $('fd-size-menu').addEventListener('click', (e) => {
   const b = e.target instanceof Element ? e.target.closest('[data-size]') : null;
   if (!b || !SIZES.includes(b.dataset.size)) return;
-  document.documentElement.dataset.size = b.dataset.size;
-  try { localStorage.setItem('fd-size', b.dataset.size); } catch (err) { /* private mode */ }
-  syncSize();
+  setSize(b.dataset.size);
   sizeMenu(false);
   $('fd-size').focus();
-  markClipped(document);
 });
 // Motion can be switched off for this browser; the OS reduced-motion setting turns it off on its own.
 function syncMotion() {
@@ -1589,12 +2180,12 @@ function syncMotion() {
   $('fd-motion').setAttribute('aria-checked', String(on));
   $('fd-motion-state').textContent = on ? 'On' : 'Off';
 }
-$('fd-motion').addEventListener('click', () => {
-  const off = document.documentElement.dataset.motion !== 'off';
-  if (off) document.documentElement.dataset.motion = 'off'; else delete document.documentElement.dataset.motion;
-  try { localStorage.setItem('fd-motion', off ? 'off' : 'on'); } catch (err) { /* private mode */ }
+function setMotion(on) {
+  if (on) delete document.documentElement.dataset.motion; else document.documentElement.dataset.motion = 'off';
+  try { localStorage.setItem('fd-motion', on ? 'on' : 'off'); } catch (err) { /* private mode */ }
   syncMotion();
-});
+}
+$('fd-motion').addEventListener('click', () => setMotion(document.documentElement.dataset.motion === 'off'));
 try { if (localStorage.getItem('fd-motion') === 'off') document.documentElement.dataset.motion = 'off'; } catch (err) { /* private mode */ }
 syncMotion();
 document.addEventListener('pointerdown', (e) => { if (!$('fd-size-menu').hidden && e.target instanceof Element && !e.target.closest('.fd-size-wrap')) sizeMenu(false); });
@@ -1611,6 +2202,7 @@ $('fd-search-close').addEventListener('click', () => {
   $('fd-find').focus();
 });
 $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(); });
+$('fd-settings-btn').addEventListener('click', openSettings);
 // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
 const motionOn = () => document.documentElement.dataset.motion !== 'off' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 function moveIn(el, dx) {
@@ -1641,6 +2233,7 @@ function Hover() {
   return html`<div ref=${(el) => { hoverEl = el; }} class="fd-hover" role="tooltip" hidden=${!it}>${it ? hoverCard(it) : null}</div>`;
 }
 function showHover(row) {
+  if (state.sel || state.showKeys || state.showPlaces) return;
   const it = findItem(row.dataset.sel);
   if (!it) return;
   hover.key = row.dataset.sel;
@@ -1658,7 +2251,8 @@ function hideHover() { clearTimeout(hover.timer); if (hover.key === null) return
 $('fd-view').addEventListener('pointerover', (e) => {
   if (!matchMedia('(hover: hover)').matches || !(e.target instanceof Element)) return;
   const row = e.target.closest('.fd-lane .fd-row, .fd-row:has(.fd-clip.is-long), .fd-tr');
-  if (!row) return;
+  // The hover card never covers an open card, nor the row that was just pressed.
+  if (!row || state.sel || state.showKeys || state.showPlaces || hover.quiet === row.dataset.sel) return;
   if (hover.key === row.dataset.sel) return;
   clearTimeout(hover.timer);
   hover.timer = setTimeout(() => showHover(row), hover.key !== null ? 60 : 380);
@@ -1667,9 +2261,11 @@ $('fd-view').addEventListener('pointerout', (e) => {
   const to = e.relatedTarget;
   const row = e.target instanceof Element ? e.target.closest('[data-sel]') : null;
   if (row && to instanceof Node && row.contains(to)) return;
+  if (row && hover.quiet === row.dataset.sel) hover.quiet = null;
   hideHover();
 });
 $('fd-view').addEventListener('scroll', hideHover, true);
+$('fd-view').addEventListener('pointerdown', (e) => { const row = e.target instanceof Element ? e.target.closest('[data-sel]') : null; if (row) hover.quiet = row.dataset.sel; hideHover(); });
 addEventListener('keydown', hideHover);
 
 // The rail and the card pane can be dragged wider or narrower, or moved with the arrow keys; a double click puts one back.
@@ -1719,7 +2315,7 @@ function Handles() {
 
 // Everything that floats over the page: the toast, the pane handles, the place picker and the hover card.
 function Float() {
-  return [html`<${Toast} key="toast"/>`, html`<${Handles} key="handles"/>`, html`<${Picker} key="picker"/>`, html`<${Hover} key="hover"/>`];
+  return [html`<${Toast} key="toast"/>`, html`<${Handles} key="handles"/>`, html`<${Picker} key="picker"/>`, html`<${Menu} key="menu"/>`, html`<${Hover} key="hover"/>`];
 }
 const drawFloat = () => render(html`<${Float}/>`, $('fd-float'));
 
@@ -1756,7 +2352,7 @@ const drawFloat = () => render(html`<${Float}/>`, $('fd-float'));
   }, { passive: false });
 })();
 
-const closePane = () => { state.sel = null; state.showKeys = false; state.showPlaces = false; drawAll(); };
+const closePane = () => { deselect(); state.showKeys = false; state.showPlaces = false; drawAll(); };
 $('fd-scrim').addEventListener('click', closePane);
 // On a phone the card sheet follows a pull on its head, and closes when pulled far enough.
 (() => {
