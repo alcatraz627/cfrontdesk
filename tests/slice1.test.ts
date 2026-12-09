@@ -184,6 +184,16 @@ describe("recent", () => {
     expect(r.map((x: any) => x.kind).sort()).toEqual(["created", "reply", "sent"]);
     expect(r.every((x: any) => x.card.id === "h1")).toBe(true);
   });
+
+  test("a note frontdesk wrote says whether it filed a goal row or a proposal, and other notes say neither", async () => {
+    await rig.post("/api/cards", { id: "h2", verb: "task", text: "x" });
+    const at = Math.floor(Date.now() / 1000);
+    rig.app.store.addEntry({ cardId: "h2", msgId: "goal-h2", kind: "notice", from: "frontdesk", body: "Filed as a row on goal abc.", ts: at });
+    rig.app.store.addEntry({ cardId: "h2", msgId: "proposal:prop-1:1", kind: "notice", from: "frontdesk", body: "Filed as gcc proposal prop-1.", ts: at });
+    rig.app.store.addEntry({ cardId: "h2", msgId: "m-ipc", kind: "notice", from: "ipc", body: "NO REPLY YET", ts: at });
+    const notes = (await rig.get("/api/recent")).json.recent.filter((x: any) => x.kind === "notice");
+    expect(notes.map((x: any) => [x.from, x.about]).sort()).toEqual([["frontdesk", "goal"], ["frontdesk", "proposal"], ["ipc", null]]);
+  });
 });
 
 describe("sorting an unsorted card", () => {

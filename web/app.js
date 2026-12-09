@@ -579,6 +579,8 @@
     picker.el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
     if (below >= 260 || below >= r.top) { picker.el.style.top = (r.bottom + 6) + 'px'; picker.el.style.bottom = ''; }
     else { picker.el.style.top = ''; picker.el.style.bottom = (innerHeight - r.top + 6) + 'px'; }
+    // Names are measured for their fade only once the panel has its final width.
+    markClipped(picker.list);
   }
   function closePicker() {
     if (!picker.opts) return;
@@ -805,10 +807,16 @@
   }
 
   const HAPPENED = { created: ['pencil', 'You wrote'], sent: ['send', 'Went out'], reply: ['reply', 'answered'], progress: ['work', 'said'], notice: ['clock', 'Reminder'] };
+  // The words a Recent row shows: the card for what you wrote or a goal filing, the receipt for a proposal, plain words for a broker reminder.
+  function eventWords(e) {
+    if (e.kind === 'sent' || e.kind === 'created' || e.about === 'goal') return e.card.text;
+    if (e.kind === 'notice' && e.about !== 'proposal') return 'Still not answered';
+    return e.body;
+  }
   function recentView() {
     const all = (state.data && state.data.recent) || [];
     const q = state.query.trim().toLowerCase();
-    const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || (e.body + ' ' + e.card.text + ' ' + e.from).toLowerCase().includes(q)));
+    const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || (eventWords(e) + ' ' + e.card.text + ' ' + e.from).toLowerCase().includes(q)));
     state.order = [...new Set(list.map((e) => 'card:' + e.card.id))];
     if (!list.length) return [empty('Nothing has happened yet. Cards and answers are listed here as they come.')];
     const out = [];
@@ -816,13 +824,13 @@
     for (const e of list) {
       const d = dayWord(e.ts);
       if (d !== day) { day = d; out.push(h('h2', { class: 'fd-day' }, d)); }
-      const [ic, word] = e.kind === 'notice' && e.from === 'frontdesk' ? ['goal', 'Filed on the goal'] : HAPPENED[e.kind] || HAPPENED.sent;
+      const [ic, word] = e.about === 'goal' ? ['goal', 'Filed on the goal'] : e.about === 'proposal' ? ['goal', 'Filed as a proposal'] : HAPPENED[e.kind] || HAPPENED.sent;
       const key = 'card:' + e.card.id;
       const lead = e.kind === 'reply' || e.kind === 'progress' ? e.from + ' ' + word : word;
       out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },
         h('span', { class: 'fd-event-icon' }, icon(ic)),
         h('p', { class: 'fd-meta' }, h('span', { class: 'fd-event-lead' }, lead), h('span', { class: 'fd-kindmark' }, icon(kindOf(e.card.verb).icon), kindOf(e.card.verb).word), e.card.project ? h('span', { class: 'fd-where-chip' }, tile(e.card.project, 'is-small'), baseName(e.card.project)) : null, h('span', { class: 'fd-time' }, clock(new Date(e.ts * 1000)))),
-        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(e.kind === 'sent' || e.kind === 'created' || (e.kind === 'notice' && e.from === 'frontdesk') ? e.card.text : e.kind === 'notice' ? 'Still not answered' : e.body))));
+        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(eventWords(e)))));
     }
     return out;
   }

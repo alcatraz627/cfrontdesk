@@ -147,6 +147,8 @@ export interface Happening {
   from: string;
   body: string;
   ts: number;
+  /** For a note frontdesk wrote itself: whether it filed a goal row or a gcc proposal. */
+  about: "goal" | "proposal" | null;
 }
 
 export class CardError extends Error {
@@ -532,14 +534,17 @@ export class CardStore {
   recent(limit = 60): Happening[] {
     const rows = this.db
       .query(
-        `SELECT card_id, kind, from_alias, body, ts FROM entries
-         UNION ALL SELECT id, 'created', 'user', text, created FROM cards
+        `SELECT card_id, kind, from_alias, body, ts, msg_id FROM entries
+         UNION ALL SELECT id, 'created', 'user', text, created, NULL FROM cards
          ORDER BY ts DESC LIMIT ?`,
       )
-      .all(limit) as { card_id: string; kind: string; from_alias: string; body: string; ts: number }[];
+      .all(limit) as { card_id: string; kind: string; from_alias: string; body: string; ts: number; msg_id: string | null }[];
+    // Frontdesk names its own notes by what they record: goal-<card> for a goal row, proposal:<id>:<time> for a filed proposal.
+    const about = (r: { kind: string; from_alias: string; msg_id: string | null }): Happening["about"] =>
+      r.kind !== "notice" || r.from_alias !== "frontdesk" || !r.msg_id ? null : r.msg_id.startsWith("goal-") ? "goal" : r.msg_id.startsWith("proposal:") ? "proposal" : null;
     return rows.flatMap((r) => {
       const card = this.find(r.card_id);
-      return card ? [{ card, kind: r.kind as Happening["kind"], from: r.from_alias, body: r.body, ts: r.ts }] : [];
+      return card ? [{ card, kind: r.kind as Happening["kind"], from: r.from_alias, body: r.body, ts: r.ts, about: about(r) }] : [];
     });
   }
 

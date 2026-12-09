@@ -68,7 +68,9 @@ FULL = dict(
                         # A reminder exactly as the ipc broker writes it, message id and routing word included.
                         dict(card=REPLY, kind="notice", **{"from": "ipc"}, body='NO REPLY YET \u2014 msg-02572b191db24cac to "proj:/Users/someone/Code/alpha" has had no reply for 30m.', ts=NOW - 290),
                         # The goal-row notice exactly as frontdesk writes it, goal id included.
-                        dict(card=REPLY, kind="notice", **{"from": "frontdesk"}, body="Filed as a row on goal ca34a3fee86e.", ts=NOW - 300),
+                        dict(card=REPLY, kind="notice", **{"from": "frontdesk"}, body="Filed as a row on goal ca34a3fee86e.", ts=NOW - 300, about="goal"),
+                        # A filed proposal, as the desk records it: the receipt is the point, so it shows as written.
+                        dict(card=REPLY, kind="notice", **{"from": "frontdesk"}, body="Filed as gcc proposal prop-20261209-120000-ab.", ts=NOW - 305, about="proposal"),
                         dict(card=REPLY, kind="sent", **{"from": "user"}, body=REPLY["text"], ts=NOW - 320),
                         dict(card=CLOSED, kind="created", **{"from": "user"}, body=CLOSED["text"], ts=NOW - 90000)]),
 )
@@ -667,6 +669,15 @@ def main(url, browser):
     rtext = page.locator("#fd-view").inner_text()
     row("a broker reminder in Recent reads as words, with no message id or routing word", "Still not answered" in rtext and "msg-" not in rtext and "proj:" not in rtext and "NO REPLY" not in rtext, rtext[:200])
     row("a goal filing in Recent shows the card's words, not the goal's id", "Filed on the goal" in rtext and "ca34a3fee86e" not in rtext, rtext[:300])
+    row("a filed proposal in Recent says so and keeps its receipt", "Filed as a proposal" in rtext and "prop-20261209-120000-ab" in rtext, rtext[:400])
+    page.keyboard.press("/")
+    page.keyboard.type("Still not answered")
+    page.wait_for_timeout(150)
+    found = page.locator("#fd-view").inner_text()
+    row("searching Recent for the words a row shows finds that row", "Still not answered" in found and "Reminder" in found, found[:200])
+    page.locator("#fd-search").fill("")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
     row("4 shows what happened, newest first, under a day", page.locator(".fd-day").first.inner_text() == "Today" and "worker-7c answered" in page.locator(".fd-event").first.inner_text())
     shot(page, "recent-dark-1440")
     page.keyboard.press("1")
