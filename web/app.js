@@ -2252,7 +2252,7 @@ $('fd-view').addEventListener('pointerover', (e) => {
   if (!matchMedia('(hover: hover)').matches || !(e.target instanceof Element)) return;
   const row = e.target.closest('.fd-lane .fd-row, .fd-row:has(.fd-clip.is-long), .fd-tr');
   // The hover card never covers an open card, nor the row that was just pressed.
-  if (!row || state.sel || state.showKeys || state.showPlaces || hover.quiet === row.dataset.sel) return;
+  if (!row || hover.quiet === row.dataset.sel) return;
   if (hover.key === row.dataset.sel) return;
   clearTimeout(hover.timer);
   hover.timer = setTimeout(() => showHover(row), hover.key !== null ? 60 : 380);

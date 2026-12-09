@@ -995,3 +995,5 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-pane-acts .kit-btn { padding: 0 7px; }
 #fd-detail .fd-newest.fd-back { padding: 12px 14px; }
 #fd-detail .fd-newest .fd-back-who { margin-bottom: 6px; }
+.fd-earlier-head .fd-turn-who { min-width: 0; overflow: hidden; flex-wrap: nowrap; white-space: nowrap; }
+.fd-earlier-head > .fd-chev { flex: none; }

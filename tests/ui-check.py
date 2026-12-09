@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, themes) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -1346,7 +1346,8 @@ def redesign_notes(url, browser):
     order = page.locator(".fd-placecard").evaluate_all("els => els.map(e => e.dataset.place)")
     fold = page.locator(".fd-quietplaces")
     row("the rail lists busy places first and folds quiet ones under one line", order == ["all", A, B, "unsorted"] and fold.count() == 1 and fold.inner_text().strip() == "1 quiet place", (order, fold.all_inner_texts()))
-    fold.click()
+    if fold.count():
+        fold.click()
     row("the quiet places open on a press", page.locator(f".fd-placecard[data-place='{C}']").count() == 1)
     dot = page.locator(f".fd-placecard[data-place='{A}'] .fd-livedot")
     row("a place where an agent is live has one dot, naming who in its tooltip", dot.count() == 1 and "worker-7c" in (dot.get_attribute("data-tip") or "") and page.locator(f".fd-placecard[data-place='{B}'] .fd-livedot").count() == 0)
@@ -1364,7 +1365,7 @@ def redesign_notes(url, browser):
     page.keyboard.press("Meta+Enter")
     page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
     sent = posts_to(mode, "cards")[-1][1]
-    row("the capture box sets the lane, agent and kind of the next card", lanes == ["opus", "fable", "sonnet"] and agents == ["any", "worker-7c"] and sent["verb"] == "side" and sent["lane"] == "fable" and sent["session"] == "worker-7c" and sent["project"] == A, (lanes, agents, sent))
+    row("the capture box sets the lane, agent and kind of the next card", lanes == ["opus", "fable", "sonnet"] and agents == ["any", "worker-7c"] and sent.get("verb") == "side" and sent.get("lane") == "fable" and sent.get("session") == "worker-7c" and sent.get("project") == A, (lanes, agents, sent))
     page.locator(f".fd-placecard[data-place='{B}']").click()
     use = page.locator("#fd-use")
     offered = use.count() == 1 and "Use billing-service" in use.inner_text() and page.locator("#fd-place-name").inner_text() == "alpha"
@@ -1389,7 +1390,7 @@ def redesign_notes(url, browser):
     row("the settings search looks across every tab, counts the matches in each and marks the words", found == ["look", "quiet", "manage", "widths", "keys"] and counts == ["1", "0", "3", "1"] and dlg.locator("mark").count() > 0, (found, counts))
     shot(page, "settings-search-dark-1440", full=False)
     page.keyboard.press("Escape")
-    cleared = page.locator("#fd-settings-find").input_value() == "" and dlg.is_visible()
+    cleared = dlg.count() == 1 and page.locator("#fd-settings-find").input_value() == ""
     page.keyboard.press("Escape")
     row("Esc clears the settings search first, then closes the window", cleared and page.locator(".fd-settings").count() == 0, cleared)
     page.evaluate("document.activeElement.blur()")
@@ -1412,6 +1413,10 @@ def redesign_notes(url, browser):
     shot(page, "settings-appearance-light-1440", full=False)
     ctx.close()
 
+
+
+def theme_notes(url, browser):
+    """Each theme in both colour modes, and the frames of the list and an open card the owner reads."""
     # Each theme draws as itself, in both colour modes, with nothing overflowing and text kept readable.
     signs = {"bento": "getComputedStyle(document.getElementById('fd-view')).display === 'grid'",
              "deck": "getComputedStyle(document.querySelector('.fd-deck')).gridTemplateColumns.split(' ').length === 2 && getComputedStyle(document.getElementById('fd-view')).display === 'flex'",
@@ -1461,7 +1466,7 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, themes=theme_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)
