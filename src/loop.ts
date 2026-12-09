@@ -248,9 +248,12 @@ export class Loop {
     return closed;
   }
 
-  /** A close the broker could not finish is reported, so the owner can close again to retry it. */
+  /**
+   * A take-back the broker refused is noted for the log, not raised: a note asks nothing and an
+   * answered question is already closed, and the broker refuses both. Closing again retries.
+   */
   private async untold(cardId: string, failed: number): Promise<void> {
-    if (failed) throw new Error(`card ${cardId} is closed, but ${failed} question(s) could not be taken back from the agent; close it again to retry`);
+    if (failed) this.lastError = `card ${cardId}: ${failed} message(s) not taken back on close; closing again retries`;
   }
 
   /**
@@ -352,16 +355,21 @@ export class Loop {
       const from = card.routedMsg ? sent.findIndex((e) => e.msgId === card.routedMsg) : 0;
       const sentIds = sent.slice(Math.max(0, from)).map((e) => e.msgId);
       if (!sentIds.length) return;
-      const states = (await Promise.all(sentIds.map((id) => this.bus.deliveries(id).catch(() => [] as string[])))).flat();
-      if (states.includes("accepted") && card.state !== "claimed") {
+      const each = await Promise.all(sentIds.map((id) => this.bus.deliveries(id).catch(() => [] as string[])));
+      const states = each.flat();
+      const newest = each.at(-1) ?? [];
+      // The card's state follows the newest message, so a follow-up the agent has not opened is not shown as seen.
+      // Whether the card may be pulled back looks at all of them: an agent that saw any of them has the card.
+      const seen = (list: string[]) => list.some((s) => s === "delivered" || s === "surfaced" || s === "consumed");
+      if (newest.includes("accepted") && card.state !== "claimed") {
         this.store.move(card.id, "claimed");
         return;
       }
-      const shown = states.some((s) => s === "delivered" || s === "surfaced" || s === "consumed");
-      if (card.state === "routed" && shown) {
+      if (card.state === "routed" && seen(newest)) {
         this.store.move(card.id, "delivered");
         return;
       }
+      if (seen(states) || states.includes("accepted")) return;
       // Only a card no session has seen is pulled back. Once an agent has it, a quiet
       // session is still working, and sending the card again would hand it the task twice.
       // A card an agent has already replied on waits for that agent: pulling it back would send the original task again.

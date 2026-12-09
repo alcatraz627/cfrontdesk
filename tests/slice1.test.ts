@@ -288,7 +288,8 @@ describe("follow-ups while the card moves", () => {
     withAgent(store, "c9");
     store.addEntry({ cardId: "c9", msgId: "q2", kind: "sent", from: "user", body: "include videos", ts: 2 });
     await loop.tick();
-    expect(store.get("c9").state).toBe("delivered");
+    // Not pulled back, and not shown as seen: the agent has not opened the newest message.
+    expect(store.get("c9").state).toBe("routed");
   });
 
   test("a reminder that repeats the card's words does not hide that the agent saw the card", async () => {
@@ -298,17 +299,17 @@ describe("follow-ups while the card moves", () => {
     withAgent(store, "c11");
     store.addEntry({ cardId: "c11", msgId: "q2", kind: "sent", from: "user", body: "back up the photos", ts: 2 });
     await loop.tick();
-    expect(store.get("c11").state).toBe("delivered");
+    expect(store.get("c11").state).toBe("routed");
   });
 
-  test("a close the broker could not finish says so, and closing again retries it", async () => {
+  test("a close the broker could not finish still closes, is noted, and closing again retries it", async () => {
     const store = new CardStore(":memory:");
     let away = true;
     const { bus, cancels } = gatedBus(true, Promise.resolve(), () => [], null, () => away);
     const loop = new Loop(store, bus);
     withAgent(store, "c12");
-    await expect(loop.close("c12")).rejects.toThrow("could not be taken back");
-    expect(store.get("c12").state).toBe("closed");
+    expect((await loop.close("c12")).state).toBe("closed");
+    expect(loop.lastError).toContain("not taken back");
     away = false;
     await loop.close("c12");
     expect(cancels).toContain("m-c12");
