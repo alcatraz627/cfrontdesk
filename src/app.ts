@@ -45,7 +45,6 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       files,
       pi: () => ({ on: !!cfg.pi.url, error: puller?.lastError ?? null }),
       clerk: () => (clerk ? { state: clerk.state(), spentTodayUsd: clerk.spentToday(), dailyUsd: cfg.clerk.dailyUsd, note: clerk.lastNote } : { state: "off", spentTodayUsd: 0, dailyUsd: cfg.clerk.dailyUsd, note: null }),
-      stopsDir: join(cfg.home, "stops"),
       journal: opts.journal ?? liveSources(cfg.gs),
       store,
       loop,

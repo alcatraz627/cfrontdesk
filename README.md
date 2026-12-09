@@ -46,7 +46,6 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Built and tested | A puller that collects cards held on an always-on machine while this one was asleep. Off until `FRONTDESK_PI_URL` is set |
 | Built and tested | A task card an agent takes is filed as a row on the project's goal, when `FRONTDESK_GOAL_LINK=1` and a goal tool is installed |
 | Built, off by default | The clerk: one small-model call that suggests a place for a card you left unsorted. It only suggests, and you apply it with one press. It makes no call when the usage gate says to wait. Turn it on with `FRONTDESK_CLERK=1` |
-| Built, not armed | A stop for a session: `POST /api/stops` leaves a file, and `hooks/frontdesk-stop.py` is a Claude Code PreToolUse hook that blocks the next tool call and shows your words. Nothing registers the hook for you |
 | Needs claude-ipc | Showing a signed card to the session as the owner's own message. That check lives in claude-ipc; until it is deployed there, a signed task card still draws the "unproven owner claim" note |
 | Elsewhere | The phone app screen that writes and signs cards is built in the csync app, not here |
 
@@ -126,8 +125,6 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `POST /api/files` | Store a file. The body is the raw bytes, with `content-type` and `x-filename` headers. Returns `{ file, markdown }`, where `markdown` is the text to put in a card. Up to 20 MB |
 | `GET /api/files/:sha` | The file. A picture comes inline, anything else as a download |
 | `GET /api/ipc/peers`, `asks`, `projects`, `history`, `message/:id`, `inbox/:alias` | A read-only look at the broker. Needs the header `x-fd-auth: <key>.<unix seconds>.<signature>`, signed over `fd-request-v1\nGET\n<path and query>\n<unix seconds>` |
-| `POST /api/stops` | Leave a stop for a live session. Body: `{ session, text }`. It lasts an hour. Needs the owner's signature in `x-fd-auth` (method POST, as for `/api/ipc`). Does nothing unless the stop hook is registered |
-| `POST /api/stops/:session/clear` | Remove that stop. Signed the same way |
 | `GET /api/health` | `{ ok, broker, brokerError, held, version }`, where `broker` is `up` or `down` |
 
 Errors come back as `{ "error": { "code", "message" } }`. | Status | When |

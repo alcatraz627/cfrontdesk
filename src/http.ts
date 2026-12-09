@@ -6,7 +6,7 @@
  * the browser asking first, so a stray page cannot post cards on the owner's behalf.
  */
 
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb, type Writer } from "./cards.ts";
@@ -39,8 +39,6 @@ export interface Deps {
   pi?: () => { on: boolean; error: string | null };
   /** The clerk's lifecycle state and what it has spent today, for the health check. */
   clerk?: () => { state: string; spentTodayUsd: number; dailyUsd: number; note: string | null };
-  /** Folder where a stop for a session is left for that session's tool-call hook to find. */
-  stopsDir: string;
   /** Folder of the owner's public keys, one `<key name>.pem` each. */
   ownerKeys: string;
   /** Where a project's journal reads its commits and goal rows. */
@@ -388,33 +386,6 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       const exact = short ? d.store.byRef(Number(short[1])) : null;
       const rest = d.store.search(q).filter((c) => c.id !== exact?.id);
       return json({ cards: exact ? [exact, ...rest] : rest });
-    }
-
-    // Stopping a session halts someone's work, so only the owner may do it: the request must
-    // carry the owner's signature, as the broker view does. A local program cannot.
-    if (seg[1] === "stops" && write) {
-      const signed = verifyRequest(req.headers.get("x-fd-auth"), "POST", path + url.search, d.ownerKeys, Math.floor(Date.now() / 1000));
-      if (!signed.ok) throw new HttpError(401, "unsigned", signed.why);
-    }
-
-    if (path === "/api/stops" && write) {
-      const b = (await body(req)) as Record<string, unknown>;
-      const text = typeof b?.text === "string" && b.text.trim() ? b.text.trim().slice(0, 500) : "Stop what you are doing and wait for me.";
-      const peer = (await d.bus.peers()).find((p) => p.alias === b?.session && p.live);
-      if (!peer) throw new HttpError(404, "not_found", "no live session by that name");
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(peer.sessionId)) throw new HttpError(400, "bad_session", "that session cannot be stopped from here");
-      mkdirSync(d.stopsDir, { recursive: true });
-      const until = Math.floor(Date.now() / 1000) + 3600;
-      writeFileSync(join(d.stopsDir, `${peer.sessionId}.json`), JSON.stringify({ session: peer.alias, text, until }));
-      return json({ stopped: peer.alias, until });
-    }
-
-    if (seg[1] === "stops" && seg[2] && seg[3] === "clear" && write) {
-      const peer = (await d.bus.peers()).find((p) => p.alias === seg[2]);
-      const file = peer && /^[A-Za-z0-9_-]{1,128}$/.test(peer.sessionId) ? join(d.stopsDir, `${peer.sessionId}.json`) : null;
-      const had = !!file && existsSync(file);
-      if (had) unlinkSync(file as string);
-      return json({ cleared: had });
     }
 
     if (path === "/api/cards" && req.method === "GET") {
