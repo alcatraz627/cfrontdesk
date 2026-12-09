@@ -467,6 +467,11 @@ export class CardStore {
    * Only a waiting card can be re-aimed: once an agent has it, changing where it
    * points would leave the thread disagreeing with the card.
    */
+  /** Remember the broker's conversation for a card that has none yet, so later messages join it. */
+  keepConversation(id: string, conversationId: string | null): void {
+    if (conversationId) this.db.query("UPDATE cards SET conversation_id = ? WHERE id = ? AND conversation_id IS NULL").run(conversationId, id);
+  }
+
   retarget(id: string, to: { project?: string | null; session?: string | null }): Card {
     const card = this.get(id);
     if (card.state !== "captured" && card.state !== "held") {

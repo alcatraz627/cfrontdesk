@@ -179,7 +179,7 @@ describe("lanes", () => {
 
 describe("follow-ups while the card moves", () => {
   // A stand-in broker whose sends wait on a gate, so a reply or a close can land while one is out.
-  function gatedBus(live = true, cancelGate: Promise<void> = Promise.resolve()) {
+  function gatedBus(live = true, cancelGate: Promise<void> = Promise.resolve(), seen: (id: string) => string[] = () => [], conv: string | null = null) {
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const cancels: string[] = [];
@@ -188,10 +188,10 @@ describe("follow-ups while the card moves", () => {
       ready: async () => {},
       peers: async () => [{ alias: "w", sessionId: "s", cwd: A, live, status: live ? "live" : "offline" }],
       ownerMail: async () => [],
-      deliveries: async () => [],
+      deliveries: async (id: string) => seen(id),
       reply: async () => {},
       cancel: async (id: string) => { await cancelGate; cancels.push(id); },
-      send: async () => { await gate; n += 1; return { msgId: `f${n}`, conversationId: null }; },
+      send: async () => { await gate; n += 1; return { msgId: `f${n}`, conversationId: conv }; },
     };
     return { bus, cancels, release };
   }
@@ -262,6 +262,42 @@ describe("follow-ups while the card moves", () => {
     const after = await asking;
     expect(after.state).toBe("delivered");
     expect(after.needsOwner?.why).toBe("choose the backup bucket");
+  });
+
+  test("a need whose reason changed during the send stays, and the broker's conversation is kept", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, release } = gatedBus(true, Promise.resolve(), () => [], "conv-9");
+    const loop = new Loop(store, bus);
+    withAgent(store, "c8");
+    store.move("c8", "delivered");
+    store.setNeedsOwner("c8", { why: "choose a region", by: "w" });
+    const asking = loop.followUp("c8", "use us-east");
+    await Bun.sleep(10);
+    store.setNeedsOwner("c8", { why: "choose a backup bucket", by: "w" });
+    release();
+    const after = await asking;
+    expect(after.needsOwner?.why).toBe("choose a backup bucket");
+    expect(after.conversationId).toBe("conv-9");
+  });
+
+  test("an agent that saw the task but not a later follow-up keeps the card", async () => {
+    const store = new CardStore(":memory:");
+    const { bus } = gatedBus(false, Promise.resolve(), (id) => (id === "m-c9" ? ["delivered"] : []));
+    const loop = new Loop(store, bus);
+    withAgent(store, "c9");
+    store.addEntry({ cardId: "c9", msgId: "q2", kind: "sent", from: "user", body: "include videos", ts: 2 });
+    await loop.tick();
+    expect(store.get("c9").state).toBe("delivered");
+  });
+
+  test("closing a card again withdraws its questions again", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, cancels } = gatedBus();
+    const loop = new Loop(store, bus);
+    withAgent(store, "c10");
+    store.move("c10", "closed");
+    await loop.close("c10");
+    expect(cancels).toContain("m-c10");
   });
 
   test("closing an answered card withdraws a follow-up the agent never answered", async () => {

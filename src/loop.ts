@@ -232,7 +232,11 @@ export class Loop {
   async close(cardId: string): Promise<Card> {
     const card = this.store.get(cardId);
     // Closing twice is not a mistake: a phone that lost the first reply resends it, and the card is already where it asked.
-    if (card.state === "closed") return card;
+    // Its questions are withdrawn again all the same: a restart may have cut the first close off before it finished.
+    if (card.state === "closed") {
+      await this.recall(cardId);
+      return card;
+    }
     if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     // Closed first, then every question withdrawn, answered or not. A follow-up that finishes sending
     // in between then finds the card closed and takes itself back.
@@ -265,7 +269,9 @@ export class Loop {
       return now;
     }
     // The owner has acted on the mark they saw; a new one an agent raised during the send stays.
-    if (card.needsOwner && now.needsOwner?.since === card.needsOwner.since) this.store.setNeedsOwner(cardId, null);
+    if (card.needsOwner && now.needsOwner?.since === card.needsOwner.since && now.needsOwner.why === card.needsOwner.why) this.store.setNeedsOwner(cardId, null);
+    this.store.keepConversation(cardId, sent.conversationId);
+
     // Only an answered card goes back to being with the agent. An answer that landed during the send stays the
     // answer, and a card still delivered or being worked on keeps its state, so it is never pulled back and resent.
     const replyNow = [...this.store.thread(cardId)].reverse().find((e) => e.kind === "reply")?.msgId;
@@ -318,9 +324,13 @@ export class Loop {
   private async follow(peers: Peer[]): Promise<void> {
     const inFlight = [...this.store.list({ state: "routed" }), ...this.store.list({ state: "delivered" }), ...this.store.list({ state: "claimed" })];
     await this.each(inFlight, async (card) => {
-      const lastSent = [...this.store.thread(card.id)].reverse().find((e) => e.kind === "sent");
-      if (!lastSent) return;
-      const states = await this.bus.deliveries(lastSent.msgId).catch(() => [] as string[]);
+      // Every message since the card was last sent counts: an agent that saw the task but not a later follow-up has
+      // still seen the card. Copies sent before a pull-back are left out, since the broker reports a withdrawn message as consumed.
+      const sent = this.store.thread(card.id).filter((e) => e.kind === "sent");
+      const lastOriginal = sent.map((e) => e.body).lastIndexOf(card.text);
+      const sentIds = sent.slice(Math.max(0, lastOriginal)).map((e) => e.msgId);
+      if (!sentIds.length) return;
+      const states = (await Promise.all(sentIds.map((id) => this.bus.deliveries(id).catch(() => [] as string[])))).flat();
       if (states.includes("accepted") && card.state !== "claimed") {
         this.store.move(card.id, "claimed");
         return;
