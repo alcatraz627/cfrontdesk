@@ -315,7 +315,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/health" && req.method === "GET") {
-      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, version: VERSION });
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, version: VERSION });
     }
 
     if (path === "/api/cards" && write) {
@@ -336,12 +336,16 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       }
     }
 
+    // Opening a Mac file for the owner's phone. Files can hold anything, so each request must be
+    // signed by one of the owner's keys, like the broker view below.
     if ((path === "/api/open" || path === "/api/open/raw") && req.method === "GET") {
       if (!d.openRules) throw new HttpError(404, "not_found", "opening files is off");
+      const signed = verifyRequest(req.headers.get("x-fd-auth"), "GET", path + url.search, d.ownerKeys, Math.floor(Date.now() / 1000));
+      if (!signed.ok) throw new HttpError(401, "unsigned", signed.why);
       const { rules } = loadRules(d.openRules);
       let opened: Opened;
       try {
-        opened = openPath(url.searchParams.get("path") ?? "", rules);
+        opened = openPath(url.searchParams.get("path") ?? "", rules, homedir(), { bytes: path === "/api/open/raw" });
       } catch (e) {
         if (!(e instanceof OpenError)) throw e;
         const status = { not_found: 404, outside: 403, secret: 403, too_large: 413, bad_path: 400 }[e.code];
@@ -349,13 +353,17 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       }
       if (path === "/api/open") return json(opened);
       if (opened.kind === "folder") throw new HttpError(400, "bad_path", "a folder has no bytes; open it as a list");
+      const bytes = opened.kind === "text" ? Buffer.from(opened.text, "utf8") : (opened.data as Buffer);
       const type = opened.kind === "bytes" ? opened.type : "text/plain";
-      const inline = INLINE.has(type);
-      return new Response(Bun.file(opened.path), {
+      // Pictures and PDFs open in place; a PDF gets a sandbox so nothing in it can run as this page.
+      const inline = INLINE.has(type) || type === "application/pdf";
+      const ascii = opened.name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+      return new Response(new Uint8Array(bytes), {
         headers: {
           "content-type": inline ? type : "application/octet-stream",
-          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${opened.name.replace(/["\\\r\n]/g, "")}"`,
+          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
           "x-content-type-options": "nosniff",
+          "content-security-policy": "sandbox",
           "cache-control": "private, no-store",
         },
       });

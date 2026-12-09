@@ -7,7 +7,7 @@
  * it is read on every request, so a change works on the next tap.
  */
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, openSync, opendirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { looksSecret, typeOf } from "./files.ts";
@@ -53,8 +53,14 @@ export class OpenError extends Error {
 
 export type Opened =
   | { kind: "text"; name: string; path: string; lang: string; text: string; modified: number }
-  | { kind: "folder"; name: string; path: string; entries: { name: string; folder: boolean; size: number }[]; total: number; modified: number }
-  | { kind: "bytes"; name: string; path: string; type: string; size: number; modified: number };
+  | { kind: "folder"; name: string; path: string; entries: { name: string; folder: boolean; size: number }[]; total: number; more: boolean; modified: number }
+  | { kind: "bytes"; name: string; path: string; type: string; size: number; modified: number; raw: string; data?: Buffer };
+
+/** Most names read from one folder; a folder with more says so instead of being read whole. */
+const FOLDER_READ_CAP = 5000;
+
+/** Where a screen fetches a file's bytes, relative to the desk. */
+const rawUrl = (real: string): string => `/api/open/raw?path=${encodeURIComponent(real)}`;
 
 // Endings shown as text, with the language a screen can use to colour it.
 const TEXT: Record<string, string> = {
@@ -65,7 +71,10 @@ const TEXT: Record<string, string> = {
   ".diff": "diff", ".patch": "diff", ".ini": "ini", ".conf": "ini", ".gradle": "groovy", ".c": "c", ".h": "c", ".cpp": "cpp",
 };
 
-/** The owner's rules, read fresh each time. A missing file is written with the defaults; a broken one falls back to them. */
+/**
+ * The owner's rules, read fresh each time. A missing file is written with the defaults.
+ * A broken file, or a list of the wrong shape, opens nothing until it is fixed, and says why.
+ */
 export function loadRules(file: string): { rules: OpenRules; problem: string | null } {
   if (!existsSync(file)) {
     try {
@@ -75,30 +84,37 @@ export function loadRules(file: string): { rules: OpenRules; problem: string | n
     }
     return { rules: DEFAULT_RULES, problem: null };
   }
+  const closed = (why: string) => ({ rules: { ...DEFAULT_RULES, roots: [] }, problem: `the phone can open no files until the rules file is fixed: ${why}` });
   try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<OpenRules>;
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
-    const list = (v: unknown, d: string[]) => (Array.isArray(v) && v.every((r) => typeof r === "string" && r.length > 0) ? (v as string[]) : d);
-    const roots = list(raw.roots, DEFAULT_RULES.roots);
+    const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every((r) => typeof r === "string" && r.length > 0);
+    if (raw.roots !== undefined && !isList(raw.roots)) return closed("roots must be a list of folders");
+    if (raw.deny !== undefined && !isList(raw.deny)) return closed("deny must be a list of folders or files");
+    const roots = (raw.roots as string[] | undefined) ?? DEFAULT_RULES.roots;
     // The built-in protected list always applies; the file can only add to it.
-    const deny = [...new Set([...DEFAULT_RULES.deny, ...list(raw.deny, [])])];
+    const deny = [...new Set([...DEFAULT_RULES.deny, ...((raw.deny as string[] | undefined) ?? [])])];
     return {
       rules: { roots, deny, maxTextBytes: num(raw.maxTextBytes, DEFAULT_RULES.maxTextBytes), maxFileBytes: num(raw.maxFileBytes, DEFAULT_RULES.maxFileBytes), maxEntries: num(raw.maxEntries, DEFAULT_RULES.maxEntries) },
       problem: null,
     };
   } catch (e) {
-    return { rules: DEFAULT_RULES, problem: `the open rules file could not be read, so the defaults are used: ${e instanceof Error ? e.message : String(e)}` };
+    return closed(e instanceof Error ? e.message : String(e));
   }
 }
 
-const expand = (p: string, home: string): string => (p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p);
+// Plain joining, so `..` is left for the real-path step to resolve after links are followed.
+const expand = (p: string, home: string): string => (p === "~" ? home : p.startsWith("~/") ? `${home}/${p.slice(2)}` : p);
 
 /** A path as typed in a card (`file:///…`, `/Users/…` or `~/…`) turned into an absolute path, or null when it is not one. */
 export function pathFrom(link: string, home = homedir()): string | null {
   let p = link.trim();
   if (p.startsWith("file://")) {
     try {
-      p = decodeURIComponent(new URL(p).pathname);
+      const u = new URL(p);
+      // A link to a file on another machine is not a file on this one.
+      if (u.host && u.host !== "localhost") return null;
+      p = decodeURIComponent(u.pathname);
     } catch {
       return null;
     }
@@ -108,7 +124,7 @@ export function pathFrom(link: string, home = homedir()): string | null {
 }
 
 /** Look at one path under the rules and say what it is, without reading more than the rules allow. */
-export function openPath(link: string, rules: OpenRules, home = homedir()): Opened {
+export function openPath(link: string, rules: OpenRules, home = homedir(), opts: { bytes?: boolean } = {}): Opened {
   const named = pathFrom(link, home);
   if (!named) throw new OpenError("bad_path", "that is not a path on this Mac");
   if (!existsSync(named)) throw new OpenError("not_found", "that file is not on this Mac any more");
@@ -119,31 +135,72 @@ export function openPath(link: string, rules: OpenRules, home = homedir()): Open
   const denyPaths = rules.deny.map((r) => expand(r, home)).flatMap((d) => (existsSync(d) ? [d, realpathSync(d)] : [d]));
   const denied = (p: string) => denyPaths.some((d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`) || p.startsWith(`${d}.`));
   if (looksSecret(named) || looksSecret(real) || denied(named) || denied(real)) throw new OpenError("secret", "that looks like it holds a secret, so it is not shown");
-  const st = statSync(real);
   const name = basename(real);
+  const st = lstatSync(real);
   if (st.isDirectory()) {
-    const all = readdirSync(real, { withFileTypes: true })
+    // Read at most a few thousand names, so a huge generated folder cannot stall the desk.
+    const dir = opendirSync(real);
+    const seen: Dirent[] = [];
+    let more = false;
+    try {
+      for (let d = dir.readSync(); d; d = dir.readSync()) {
+        if (seen.length >= FOLDER_READ_CAP) {
+          more = true;
+          break;
+        }
+        seen.push(d);
+      }
+    } finally {
+      dir.closeSync();
+    }
+    const shown = seen
       // Hidden entries and secret-looking ones are left out of a listing, as they would be refused when opened.
       .filter((d) => !d.name.startsWith(".") && !looksSecret(join(real, d.name)) && !denied(join(real, d.name)))
-      .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-    const entries = all.slice(0, rules.maxEntries).map((d) => {
+      .sort((x, y) => Number(y.isDirectory()) - Number(x.isDirectory()) || x.name.localeCompare(y.name));
+    const entries = shown.slice(0, rules.maxEntries).map((d) => {
       let size = 0;
       try {
-        size = d.isDirectory() ? 0 : statSync(join(real, d.name)).size;
+        // A link is not followed for its size, so a listing never measures a file it would refuse to open.
+        size = d.isFile() ? lstatSync(join(real, d.name)).size : 0;
       } catch {
         // An entry that vanished or cannot be read is listed with no size.
       }
       return { name: d.name, folder: d.isDirectory(), size };
     });
-    return { kind: "folder", name, path: real, entries, total: all.length, modified: Math.floor(st.mtimeMs / 1000) };
+    return { kind: "folder", name, path: real, entries, total: shown.length, more, modified: Math.floor(st.mtimeMs / 1000) };
   }
-  if (!st.isFile()) throw new OpenError("bad_path", "that is not a file or a folder");
-  if (st.size > rules.maxFileBytes) throw new OpenError("too_large", "that file is too large to send to the phone");
-  const lang = TEXT[extname(real).toLowerCase()];
-  if (lang && st.size <= rules.maxTextBytes) {
-    const bytes = readFileSync(real);
-    // A file named like text that holds binary is offered as a download instead.
-    if (!bytes.includes(0)) return { kind: "text", name, path: real, lang, text: bytes.toString("utf8"), modified: Math.floor(st.mtimeMs / 1000) };
+  // The checked path is opened without following a link, and size and type are read from the open file,
+  // so a file swapped for a link after the checks, or grown past the cap, is never sent.
+  let fd: number;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new OpenError("bad_path", "that is not a file or a folder");
   }
-  return { kind: "bytes", name, path: real, type: typeOf(name), size: st.size, modified: Math.floor(st.mtimeMs / 1000) };
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) throw new OpenError("bad_path", "that is not a file or a folder");
+    if (fst.size > rules.maxFileBytes) throw new OpenError("too_large", "that file is too large to send to the phone");
+    const modified = Math.floor(fst.mtimeMs / 1000);
+    const lang = TEXT[extname(real).toLowerCase()];
+    const wantText = !!lang && fst.size <= rules.maxTextBytes;
+    if (!wantText && !opts.bytes) return { kind: "bytes", name, path: real, type: typeOf(name), size: fst.size, modified, raw: rawUrl(real) };
+    const cap = wantText ? rules.maxTextBytes : rules.maxFileBytes;
+    const buf = Buffer.alloc(Math.min(fst.size, cap) + 1);
+    let got = 0;
+    for (let n = 1; n > 0 && got < buf.length; got += n) n = readSync(fd, buf, got, buf.length - got, got);
+    if (got > cap) throw new OpenError("too_large", "that file is too large to send to the phone");
+    const data = buf.subarray(0, got);
+    if (wantText) {
+      try {
+        // A file named like text that is not valid text is offered as a download instead.
+        if (!data.includes(0)) return { kind: "text", name, path: real, lang: lang as string, text: new TextDecoder("utf-8", { fatal: true }).decode(data), modified };
+      } catch {
+        // Not valid UTF-8.
+      }
+    }
+    return { kind: "bytes", name, path: real, type: typeOf(name), size: got, modified, raw: rawUrl(real), ...(opts.bytes ? { data } : {}) };
+  } finally {
+    closeSync(fd);
+  }
 }

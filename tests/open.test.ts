@@ -1,10 +1,12 @@
 // Opening a Mac file or folder from the phone: what is shown, what is refused, and why.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createSign, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_RULES, loadRules, OpenError, openPath, pathFrom, type OpenRules } from "../src/open.ts";
+import { requestBytes } from "../src/sign.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 let root: string;
@@ -78,17 +80,30 @@ describe("opening a path", () => {
     expect(openPath(join(root, "Code/proj/fake.md"), rules, root).kind).toBe("bytes");
   });
 
+  test("text that is not valid UTF-8 becomes a download, and a big folder is cut off and says so", () => {
+    writeFileSync(join(root, "Code", "proj", "photo.md"), Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+    expect(openPath(join(root, "Code/proj/photo.md"), rules, root).kind).toBe("bytes");
+    mkdirSync(join(root, "Code", "proj", "gen"));
+    for (let i = 0; i < 5005; i++) writeFileSync(join(root, "Code", "proj", "gen", `f${i}.txt`), "");
+    const big = openPath(join(root, "Code/proj/gen"), rules, root);
+    expect(big.kind === "folder" && [big.more, big.entries.length]).toEqual([true, DEFAULT_RULES.maxEntries]);
+  });
+
   test("the path forms a card may hold are read, and anything else is not a path", () => {
+    expect(pathFrom("file://other-mac/Users/me/a.md", "/Users/me")).toBeNull();
+    expect(pathFrom("file://localhost/Users/me/a.md", "/Users/me")).toBe("/Users/me/a.md");
     expect(pathFrom("file:///Users/me/a%20b.md", "/Users/me")).toBe("/Users/me/a b.md");
     expect(pathFrom("~/x.md", "/Users/me")).toBe("/Users/me/x.md");
     expect(pathFrom("relative/x.md", "/Users/me")).toBeNull();
   });
 
-  test("the rules file is written with defaults when missing, and a broken one falls back with a reason", () => {
+  test("the rules file is written with defaults when missing, and a broken one opens nothing and says why", () => {
     const file = join(root, "open-rules.json");
     expect(loadRules(file)).toEqual({ rules: DEFAULT_RULES, problem: null });
     writeFileSync(file, "{ broken");
-    expect(loadRules(file).problem).toContain("defaults are used");
+    expect(loadRules(file)).toMatchObject({ rules: { roots: [] }, problem: expect.stringContaining("until the rules file is fixed") });
+    writeFileSync(file, JSON.stringify({ roots: "~/Code/one-project" }));
+    expect(loadRules(file).rules.roots).toEqual([]);
     writeFileSync(file, JSON.stringify({ roots: ["~/Elsewhere"], maxEntries: -1 }));
     expect(loadRules(file).rules).toMatchObject({ roots: ["~/Elsewhere"], maxEntries: DEFAULT_RULES.maxEntries });
   });
@@ -98,15 +113,33 @@ describe("the open routes", () => {
   let rig: Rig;
   afterEach(() => rig.stop());
 
-  test("open answers with the file, raw sends only pictures in place, and a refusal carries its reason", async () => {
+  test("only a request signed by the owner is answered; pictures and PDFs open in place, pages download", async () => {
     rig = makeRig();
+    const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const keys = join(rig.home, "frontdesk", "owner-keys");
+    mkdirSync(keys, { recursive: true });
+    writeFileSync(join(keys, "day.pem"), pair.publicKey.export({ type: "spki", format: "pem" }));
+    const get = async (route: string, signed = true) => {
+      const ts = Math.floor(Date.now() / 1000);
+      const header = `day.${ts}.${createSign("SHA256").update(requestBytes("GET", route, ts), "utf8").sign(pair.privateKey).toString("base64url")}`;
+      return fetch(rig.app.url + route, { headers: signed ? { "x-fd-auth": header } : {} });
+    };
+    const q = (p: string, raw = false) => `/api/open${raw ? "/raw" : ""}?path=${encodeURIComponent(join(root, "Code/proj", p))}`;
     writeFileSync(join(rig.home, "frontdesk", "open-rules.json"), JSON.stringify({ roots: [join(root, "Code")] }));
     writeFileSync(join(root, "Code", "proj", "page.html"), "<script>alert(1)</script>");
-    const opened = await rig.get(`/api/open?path=${encodeURIComponent(join(root, "Code/proj/page.html"))}`);
-    expect([opened.status, opened.json.kind, opened.json.lang]).toEqual([200, "text", "html"]);
-    const raw = await fetch(`${rig.app.url}/api/open/raw?path=${encodeURIComponent(join(root, "Code/proj/page.html"))}`);
-    expect([raw.headers.get("content-type"), raw.headers.get("content-disposition")?.startsWith("attachment")]).toEqual(["application/octet-stream", true]);
-    const outside = await rig.get(`/api/open?path=${encodeURIComponent("/etc/hosts")}`);
-    expect([outside.status, outside.json.error?.code ?? outside.json.code]).toEqual([403, "outside"]);
+    writeFileSync(join(root, "Code", "proj", "report.pdf"), "%PDF-1.4");
+    writeFileSync(join(root, "Code", "proj", "東京.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    expect((await get(q("page.html"), false)).status).toBe(401);
+    const opened = await get(q("page.html"));
+    expect([opened.status, ((await opened.json()) as any).lang]).toEqual([200, "html"]);
+    const page = await get(q("page.html", true));
+    expect([page.headers.get("content-type"), page.headers.get("content-disposition")?.startsWith("attachment")]).toEqual(["application/octet-stream", true]);
+    const pdf = await get(q("report.pdf", true));
+    expect([pdf.headers.get("content-type"), pdf.headers.get("content-security-policy")]).toEqual(["application/pdf", "sandbox"]);
+    const png = await get(q("東京.png", true));
+    expect([png.status, png.headers.get("content-disposition")]).toEqual([200, `inline; filename="__.png"; filename*=UTF-8''${encodeURIComponent("東京.png")}`]);
+    const outside = await get(`/api/open?path=${encodeURIComponent("/etc/hosts")}`);
+    expect(outside.status).toBe(403);
   });
 });
