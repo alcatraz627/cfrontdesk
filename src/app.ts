@@ -59,9 +59,9 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
   puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
   // Tests pass their own inbox; only a running desk reaches for the real zterminal.
-  // Questions count as known only while the mailbox has been read in the last minute; a broker outage freezes them.
+  // Questions count as known only while the mailbox was read within three ticks (at least a minute); a broker outage freezes them.
   const inbox = opts.inbox !== undefined ? opts.inbox : opts.autoTick !== false ? zterminalRunner() : null;
-  const bridge = cfg.bridge.enabled && inbox ? new Bridge(store, inbox, { afterS: cfg.bridge.afterH * 3600, deskUrl: `http://${cfg.host}:${server.port}`, ready: () => loop.mailReadAt !== null && Date.now() - loop.mailReadAt < 60000 }) : null;
+  const bridge = cfg.bridge.enabled && inbox ? new Bridge(store, inbox, { afterS: cfg.bridge.afterH * 3600, deskUrl: `http://${cfg.host}:${server.port}`, ready: () => loop.mailReadAt !== null && Date.now() - loop.mailReadAt < Math.max(60000, 3 * cfg.tickMs) }) : null;
   if (opts.autoTick !== false) {
     loop.start(cfg.tickMs);
     puller.start(cfg.pi.everyMs);
