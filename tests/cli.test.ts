@@ -31,8 +31,11 @@ interface Ran {
 
 /** Run desk against the rig with no terminal to ask on, unless the test hands it an answers file. */
 async function desk(args: string[], opts: { stdin?: string; tty?: string; url?: string; bin?: string; env?: Record<string, string> } = {}): Promise<Ran> {
+  const env = { ...process.env };
+  delete env.CLAUDECODE;
+  delete env.CODEX_THREAD_ID;
   const proc = Bun.spawn([opts.bin ?? DESK, ...args], {
-    env: { ...process.env, FRONTDESK_URL: opts.url ?? rig.app.url, DESK_TTY: opts.tty ?? "/nonexistent", NO_COLOR: "1", ...opts.env },
+    env: { ...env, FRONTDESK_URL: opts.url ?? rig.app.url, DESK_TTY: opts.tty ?? "/nonexistent", NO_COLOR: "1", ...opts.env },
     stdin: opts.stdin === undefined ? "ignore" : new TextEncoder().encode(opts.stdin),
     stdout: "pipe",
     stderr: "pipe",
@@ -118,6 +121,62 @@ describe("writing and reading cards", () => {
 });
 
 describe("changing cards", () => {
+  test("agents write attributed drafts and can edit only their own", async () => {
+    const env = { CLAUDECODE: "" };
+    await desk(["add", "--draft", "owner words"]);
+    const owner = (await cards())[0];
+    for (const [flags, by] of [[[], "agent"], [["--as", "worker", "--draft"], "worker"]] as const) {
+      const r = await desk(["add", ...flags, "--json", "agent words"], { env });
+      expect([r.code, r.err.trim().split("\n")]).toEqual([0, [expect.stringContaining("draft")]]);
+      const draft = JSON.parse(r.out);
+      expect(draft).toMatchObject({ state: "draft", writtenBy: { by } });
+      expect(Object.keys(draft).sort()).toEqual(Object.keys(owner).filter(k => k !== "stage").sort());
+    }
+    const rows = await cards();
+    expect(rows).toHaveLength(3);
+    const own = rows.find(c => c.writtenBy.by === "worker");
+    for (const foreign of rows.filter(c => c.id !== own.id)) {
+      const r = await desk(["--as", "worker", "edit", String(foreign.ref), "changed"]);
+      expect([r.code, r.err.trim().split("\n").length]).toEqual([1, 1]);
+      expect((await cards()).find(c => c.id === foreign.id)).toEqual(foreign);
+    }
+    expect((await desk(["edit", "--as", "worker", String(own.ref), "revised"])).code).toBe(0);
+    expect((await cards()).find(c => c.id === own.id)).toMatchObject({ text: "revised", writtenBy: { by: "worker" } });
+    expect((await desk(["send", String(own.ref), "-y"])).code).toBe(0);
+    expect((await desk(["--as", "worker", "edit", String(own.ref), "too late"])).code).toBe(1);
+    for (const args of [["list", "--json"], ["show", String(own.ref), "--json"]]) {
+      expect(await desk(args, { env })).toEqual(await desk(args));
+    }
+  });
+
+  test("agent write refusals leave the card and thread unchanged, including send -y", async () => {
+    const env = { CODEX_THREAD_ID: "" };
+    const draft = JSON.parse((await desk(["add", "--json", "held"], { env })).out);
+    const ref = String(draft.ref);
+    const before = await desk(["show", ref, "--json"]);
+    for (const args of [["send", ref, "-y"], ["close", ref, "-y"], ["reply", ref, "yes"], ["assign", ref, "--project", "/work/alpha"]]) {
+      const r = await desk(args, { env });
+      expect([r.code, r.err.trim().split("\n")]).toEqual([1, [expect.stringContaining("owner")]]);
+      expect(await desk(["show", ref, "--json"])).toEqual(before);
+    }
+    for (const args of [["--__new"], ["--__edit", ref], ["--__reply", ref], ["--__flow", "close", ref], ["--__flow", "send", ref]]) {
+      expect((await desk(args, { env })).code).toBe(1);
+    }
+    expect(await desk(["show", ref, "--json"])).toEqual(before);
+  });
+
+  test("invalid aliases and owner impersonation stop before writing", async () => {
+    for (const name of ["", "a".repeat(65), "two\nlines", "OwNeR", "desk", " desk", "worker ", "🐈".repeat(33)]) {
+      const r = await desk(["--as", name, "add", "nothing"], { env: { CODEX_THREAD_ID: "test" } });
+      expect([r.code, r.err.trim().split("\n").length]).toEqual([2, 1]);
+    }
+    expect(await cards()).toHaveLength(0);
+    const name = "a".repeat(64);
+    const valid = await desk(["--as", name, "add", "--json", "boundary"]);
+    expect(valid.code).toBe(0);
+    expect(JSON.parse(valid.out).writtenBy.by).toBe(name);
+  });
+
   test("only an unsent draft can be rewritten, and its words change", async () => {
     await desk(["add", "--draft", "first words"]);
     const mine = (await cards())[0];
@@ -231,12 +290,18 @@ describe("changing cards", () => {
 describe("how it fails and how it is installed", () => {
   test("a desk that is not running gives one plain line, not a trace", async () => {
     const r = await desk(["list"], { url: "http://127.0.0.1:1" });
+    expect(await desk(["--as", "worker", "list"], { url: "http://127.0.0.1:1" })).toEqual(r);
     expect([r.code, r.err.trim().split("\n").length, r.err]).toEqual([1, 1, expect.stringContaining("frontdesk is not answering")]);
   });
 
   test("it works through a link in another folder, which is how it is installed", async () => {
     const bin = join(mkdtempSync(join(tmpdir(), "desk-link-")), "bin");
     mkdirSync(bin);
+    symlinkSync(DESK, join(bin, "zdesk"));
+    const linked = { bin: join(bin, "zdesk") };
+    expect(await desk(["-V"], linked)).toEqual({ code: 0, out: "zdesk 0.1.0\n", err: "" });
+    expect((await desk(["help"], linked)).out).toContain("zdesk list");
+    expect((await desk(["list", "--bogus"], linked)).err).toStartWith("zdesk:");
     symlinkSync(DESK, join(bin, "desk"));
     await rig.post("/api/cards", { id: "l1", verb: "note", text: "seen through a link" });
     const r = await desk(["list"], { bin: join(bin, "desk") });
@@ -247,7 +312,8 @@ describe("how it fails and how it is installed", () => {
     const cmd = await desk(["frobnicate"]);
     expect([cmd.code, cmd.err]).toEqual([2, expect.stringContaining("desk help")]);
     const flag = await desk(["list", "--bogus"]);
-    expect(flag.code).toBe(2);
+    expect([flag.code, flag.err.trim().split("\n").length]).toEqual([2, 1]);
+    expect(flag.err).not.toContain("usage:");
     expect((await desk(["help"])).out).toContain("COMMANDS");
     expect((await desk(["-V"])).out).toMatch(/^desk \d/);
   });

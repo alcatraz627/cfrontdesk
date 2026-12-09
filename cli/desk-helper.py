@@ -32,13 +32,18 @@ import urllib.request
 
 VERSION = "0.1.0"
 BASE = os.environ.get("FRONTDESK_URL", "http://127.0.0.1:5127").rstrip("/")
-BY = "desk"
+PROGRAM = os.environ.get("DESK_PROGRAM", "desk")
+# These markers prevent honest mistakes. They are not a security boundary.
+AGENT = any(key in os.environ for key in ("CLAUDECODE", "CODEX_THREAD_ID", "DESK_SCREEN_AS"))
+BY = os.environ.get("DESK_SCREEN_AS", "agent") if AGENT else "desk"
 # Where questions are asked. Only a terminal or a FIFO counts; a test feeds answers through a FIFO.
 TTY = os.environ.get("DESK_TTY", "/dev/tty")
 # The shared screen-drawing library, loaded from this fixed place whatever folder desk is run from.
 TUI = os.path.join(os.path.expanduser("~"), ".claude", "scripts", "tui")
 
+# z-handroll: plain commands also run without the screen library.
 GREEN, AMBER, CYAN, RED = "\033[32m", "\033[33m", "\033[36m", "\033[31m"
+HEADING_COLOR = "\033[1;37m"
 DIM, BOLD, PLAIN = "\033[2m", "\033[1m", "\033[0m"
 
 # Set once in main: colour on for a terminal (both streams) or a screen, off for a pipe.
@@ -196,11 +201,11 @@ def whereabouts(card):
     who = "" if route.startswith("proj:") else route
     if s == "draft":
         w = card.get("writtenBy") or {}
-        if w.get("via") == "api" and w.get("by") != BY:
+        if w.get("via") == "api" and w.get("by") != "desk":
             return "Written by %s, not you" % (w.get("by") or "a program")
         return "Unsent draft"
     if s == "unsorted":
-        return "No place yet; desk assign sets one"
+        return f"No place yet; {PROGRAM} assign sets one"
     if s == "waiting":
         return "No agent in %s yet" % (base(card.get("project")) or "its place")
     if s == "pulled":
@@ -265,7 +270,7 @@ def view(data, full, width=58):
         lines += _section("thread")
         shown = thread if full else thread[-5:]
         if len(shown) < len(thread):
-            lines.append(paint(DIM, "(%d earlier lines: desk show FD-%d)" % (len(thread) - len(shown), card["ref"])))
+            lines.append(paint(DIM, f"(%d earlier lines: {PROGRAM} show FD-%d)" % (len(thread) - len(shown), card["ref"])))
         for e in shown:
             label = {"sent": "you sent", "reply": "reply from %s" % e["from"], "progress": "progress from %s" % e["from"]}.get(e["kind"], e["kind"])
             lines.append(paint(DIM, "%s  " % time.strftime("%b %d %H:%M", time.localtime(e["ts"]))) + paint(CYAN, label))
@@ -423,8 +428,8 @@ def text_from(args, seed, name):
 def unchanged(card, what, outcome):
     """Stop if someone else changed the card since `card` was read, so a yes or an edit never lands on words the owner did not see."""
     now = fetch_card("FD-%d" % card["ref"])["card"]
-    if (now["text"], now["updated"], now["state"]) != (card["text"], card["updated"], card["state"]):
-        raise DeskError("FD-%d was changed by someone else while you were %s, so nothing was %s. Look at it again: desk show FD-%d" % (card["ref"], what, outcome, card["ref"]))
+    if any(now.get(field) != card.get(field) for field in ("text", "updated", "state", "writtenBy")):
+        raise DeskError(f"FD-%d was changed by someone else while you were %s, so nothing was %s. Look at it again: {PROGRAM} show FD-%d" % (card["ref"], what, outcome, card["ref"]))
 
 
 def verb_of(word):
@@ -439,7 +444,7 @@ def cmd_add(args):
         raise DeskError("nothing written, so no card was made")
 
     def save():
-        body = {"verb": verb_of(args.verb), "text": words.text, "by": BY, "draft": bool(args.draft)}
+        body = {"verb": verb_of(args.verb), "text": words.text, "by": BY, "draft": AGENT or args.draft}
         if args.project:
             body["project"] = place_of(args.project)
         if args.session:
@@ -450,13 +455,17 @@ def cmd_add(args):
     if made is None:
         return
     card = made["card"]
+    if AGENT:
+        print("Saved FD-%d as a draft for the owner." % card["ref"], file=sys.stderr)
     print(json.dumps(card, indent=2) if args.json else "%s\n%s" % (row_text(card), paint(DIM, whereabouts(card))))
 
 
 def cmd_edit(args):
     card = fetch_card(args.card)["card"]
+    if AGENT and (card["state"] != "draft" or (card.get("writtenBy") or {}).get("by") != BY):
+        raise DeskError("You can edit only a draft written by %s." % BY)
     if card["state"] != "draft":
-        raise DeskError("FD-%d is %s, not an unsent draft, so its words cannot be rewritten. `desk reply FD-%d` adds more." % (card["ref"], WORDS[stage(card)].lower(), card["ref"]))
+        raise DeskError(f"FD-%d is %s, not an unsent draft, so its words cannot be rewritten. `{PROGRAM} reply FD-%d` adds more." % (card["ref"], WORDS[stage(card)].lower(), card["ref"]))
     body = {"by": BY}
     if args.verb:
         body["verb"] = verb_of(args.verb)
@@ -493,6 +502,8 @@ def tty_ask(prompt):
     The terminal is DESK_TTY, or /dev/tty. Only a terminal or a FIFO counts: a plain file of answers
     could approve every close and send it is asked about. A FIFO has no screen, so the prompt goes to stderr.
     """
+    if not sys.stdin.isatty() and "DESK_TTY" not in os.environ:
+        return None
     try:
         mode = os.stat(TTY).st_mode
     except OSError:
@@ -587,64 +598,69 @@ def cmd_assign(args):
 # help
 
 SUMMARY = [
-    ("desk", "browse the board on one screen"),
-    ("desk list", "open cards as plain lines (--all --json)"),
-    ("desk show FD-12", "one card with its whole thread"),
-    ("desk add [text]", "write a card; no text opens $EDITOR"),
-    ("desk edit FD-12 [text]", "rewrite an unsent draft"),
-    ("desk send FD-12", "send a draft"),
-    ("desk reply FD-12 [text]", "add words to a card an agent has"),
-    ("desk close FD-12", "mark a card done"),
-    ("desk assign FD-12", "put a card in a place"),
-    ("desk search words", "find cards by what they say"),
-    ("desk projects", "the places cards can go"),
+    (PROGRAM, "browse the board on one screen"),
+    (f"{PROGRAM} list", "open cards as plain lines (--all --json)"),
+    (f"{PROGRAM} show FD-12", "one card with its whole thread (or just FD-12)"),
+    (f"{PROGRAM} add [text]", "write a card; no text opens $EDITOR"),
+    (f"{PROGRAM} edit FD-12 [text]", "rewrite an unsent draft"),
+    (f"{PROGRAM} send FD-12", "send a draft"),
+    (f"{PROGRAM} reply FD-12 [text]", "add words to a card an agent has"),
+    (f"{PROGRAM} close FD-12", "mark a card done"),
+    (f"{PROGRAM} assign FD-12", "put a card in a place"),
+    (f"{PROGRAM} search words", "find cards by what they say"),
+    (f"{PROGRAM} projects", "the places cards can go"),
 ]
 
 VERB_HELP = {
-    "list": ("desk list [--project P] [--state S] [--all] [--json]", "Open cards, the ones that need you first. Without --all, finished cards are left out.",
-             ["desk list", "desk list --project frontdesk", "desk list --state draft", "desk list --all --json"]),
-    "show": ("desk show FD-12 [--json]", "One card: its place, its words and the whole thread. 12 and FD-12 both work.",
-             ["desk show FD-12", "desk show 12 --json"]),
-    "add": ("desk add [--project P] [--session S] [--verb V] [--draft] [text...]", "Write a card. V is note (default), ask, task or steer. It is sent at once unless --draft keeps it back. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
-            ["desk add --project frontdesk --verb task 'fix the search box'", "desk add --draft 'think about the journal'", "echo 'check the logs' | desk add --verb ask -", "desk add"]),
-    "edit": ("desk edit FD-12 [--verb V] [--project P] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
-             ["desk edit FD-12", "desk edit FD-12 'better words'", "desk edit FD-12 --project frontdesk"]),
-    "send": ("desk send FD-12 [-y] [--dry-run]", "Send a draft. Asks first; -y answers yes when there is no terminal.", ["desk send FD-12", "desk send FD-12 -y"]),
-    "reply": ("desk reply FD-12 [text...]", "Send a follow-up on a card an agent has answered or holds. With no text, $EDITOR opens.",
-              ["desk reply FD-12 'yes, go ahead'", "desk reply 12"]),
-    "close": ("desk close FD-12 [-y] [--dry-run]", "Mark a card done. Asks first; -y answers yes when there is no terminal.", ["desk close FD-12", "desk close FD-12 -y"]),
-    "assign": ("desk assign FD-12 [--project P] [--session S]", "Put a card in a place. P is a project name from `desk projects`, or a folder.",
-               ["desk assign FD-12 --project frontdesk", "desk assign FD-12 --session worker"]),
-    "search": ("desk search words... [--json]", "Cards whose words or thread mention these words. FD-12 finds that card first.", ["desk search importer", "desk search FD-12"]),
-    "projects": ("desk projects [--json]", "The places a card can go, with how many are open in each.", ["desk projects"]),
+    "list": (f"{PROGRAM} list [--project P] [--state S] [--all] [--json | --plain]", "Open cards, the ones that need you first. Without --all, finished cards are left out.",
+             [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
+    "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work.",
+             [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
+    "add": (f"{PROGRAM} add [--project P] [--session S] [--verb V] [--draft] [--json] [--dry-run] [text...]", "Write a card. V is note (default), ask, task or steer. Agents always save drafts. Owners send at once unless they pass --draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
+            [f"{PROGRAM} add --project frontdesk --verb task 'fix the search box'", f"{PROGRAM} add --draft 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add --verb ask -", f"{PROGRAM} add"]),
+    "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
+             [f"{PROGRAM} edit FD-12", f"{PROGRAM} edit FD-12 'better words'", f"{PROGRAM} edit FD-12 --project frontdesk"]),
+    "send": (f"{PROGRAM} send FD-12 [-y] [--dry-run]", "Send a draft. Asks first; -y answers yes when there is no terminal.", [f"{PROGRAM} send FD-12", f"{PROGRAM} send FD-12 -y"]),
+    "reply": (f"{PROGRAM} reply FD-12 [--dry-run] [text...]", "Send a follow-up on a card an agent has answered or holds. With no text, $EDITOR opens.",
+              [f"{PROGRAM} reply FD-12 'yes, go ahead'", f"{PROGRAM} reply 12"]),
+    "close": (f"{PROGRAM} close FD-12 [-y] [--dry-run]", "Mark a card done. Asks first; -y answers yes when there is no terminal.", [f"{PROGRAM} close FD-12", f"{PROGRAM} close FD-12 -y"]),
+    "assign": (f"{PROGRAM} assign FD-12 [--project P] [--session S] [--dry-run]", f"Put a card in a place. P is a project name from `{PROGRAM} projects`, or a folder.",
+               [f"{PROGRAM} assign FD-12 --project frontdesk", f"{PROGRAM} assign FD-12 --session worker"]),
+    "search": (f"{PROGRAM} search words... [--json | --plain]", "Cards whose words or thread mention these words. FD-12 finds that card first.", [f"{PROGRAM} search importer", f"{PROGRAM} search FD-12"]),
+    "projects": (f"{PROGRAM} projects [--json | --plain]", "The places a card can go, with how many are open in each.", [f"{PROGRAM} projects"]),
 }
 
 
 def cmd_help(args):
     verb = (args.verb or "").strip()
-    c = STATE["color"]
+
+    if verb in ("examples", "help"):
+        print(f"{PROGRAM} {verb}" + (" [command]" if verb == "help" else ""))
+        return
     if verb in VERB_HELP:
         use, what, ex = VERB_HELP[verb]
-        print("%s\n\n%s\n\n%s\n%s" % (paint(BOLD, use), textwrap.fill(what, 78), paint(BOLD, "EXAMPLES"), "\n".join("  " + paint(CYAN, e) for e in ex)))
+        print("%s\n\n%s\n\n%s\n%s" % (paint(BOLD, use), textwrap.fill(what, 78), paint(HEADING_COLOR, "EXAMPLES"), "\n".join("  " + paint(CYAN, e) for e in ex)))
         return
     if verb and verb != "all":
-        raise DeskError("no command %s. Try: desk help" % verb)
-    print("%s  %s" % (paint(BOLD, "desk"), "browse the frontdesk board and write, reply to and close its cards"))
-    print("\n%s\n  desk [--all] [--project P]   desk <command> [options]\n" % paint(BOLD, "USAGE"))
-    print(paint(BOLD, "COMMANDS"))
+        raise BadArgument("unknown command")
+    print("%s %s" % (paint(BOLD, PROGRAM + ":"), "browse the frontdesk board and write, reply to and close its cards"))
+    print(f"\n%s\n  {PROGRAM} [--all] [--project P]   {PROGRAM} [--as NAME] <command> [options]\n" % paint(HEADING_COLOR, "USAGE"))
+    print(paint(HEADING_COLOR, "EXAMPLES"))
+    for cmd, what in (("list --json", "read open cards"), ("add --draft idea", "leave a draft"), ("show 12", "read card 12")):
+        print("  %-24s %s" % (PROGRAM + " " + cmd, what))
+    print("\n" + paint(HEADING_COLOR, "COMMANDS"))
     for cmd, what in SUMMARY:
         print("  %s %s" % (paint(CYAN, "%-24s" % cmd), paint(DIM, what)))
-    print("\n%s" % paint(BOLD, "OPTIONS"))
-    for flag, what in (("-h, --help", "help; `desk help <command>` for one"), ("-V, --version", "print the version"), ("-y", "answer yes to send and close"),
-                       ("--json", "structured output (list, show, add)"), ("--dry-run", "show what a change would send")):
+    print("\n%s" % paint(HEADING_COLOR, "OPTIONS"))
+    for flag, what in (("--as NAME", "read as an agent and write your own drafts"), ("-h, --help", f"help; `{PROGRAM} help <command>` for one"), ("-V, --version", "print the version"), ("-y", "answer yes to send and close"),
+                       ("--plain", "read without colour"), ("--json", "structured output (list, show, add, search, projects)"), ("--dry-run", "show what a change would send")):
         print("  %s %s" % (paint(GREEN, "%-24s" % flag), paint(DIM, what)))
-    print("\n%s\n  FRONTDESK_URL   where frontdesk answers (default %s)\n  VISUAL, EDITOR  used when a card is written with no text" % (paint(BOLD, "CONFIGURATION"), BASE))
-    print("\n`desk examples` shows worked commands.")
-    del c
+    print("\n%s\n  FRONTDESK_URL   where frontdesk answers (default %s)\n  VISUAL, EDITOR  used when a card is written with no text" % (paint(HEADING_COLOR, "CONFIGURATION"), BASE))
+    print(f"\n`{PROGRAM} examples` shows worked commands.")
 
 
 def cmd_examples(_args):
-    print(paint(BOLD, "desk examples: every line can be pasted as it is"))
+    print(paint(BOLD, f"{PROGRAM} examples: every line can be pasted as it is"))
     for verb in ("list", "show", "add", "edit", "send", "reply", "close", "assign", "search"):
         print("\n%s" % paint(DIM, "# " + VERB_HELP[verb][1].split(". ")[0].rstrip(".")))
         for e in VERB_HELP[verb][2][:2]:
@@ -667,7 +683,7 @@ def scope():
 def ui_rows():
     cards = cards_for(scope())
     if not cards:
-        return ["%snone\t%s" % (HEADING, paint(DIM, "  Nothing on the desk. ctrl-n writes a card."))]
+        return ["%snone\t%s" % (HEADING, paint(DIM, "  Nothing on the desk." if AGENT else "  Nothing on the desk. ctrl-n writes a card."))]
     out, last = [], None
     for c in cards:
         g = rank(c)[0]
@@ -694,6 +710,8 @@ def ui_header():
 
 def ui_keys():
     legend = load_tuikit().legend
+    if AGENT:
+        return legend([[("enter", "read", CYAN)]]) + "\nUnavailable to agents:\nctrl-r  ctrl-n  ctrl-e  ctrl-s  ctrl-x"
     return legend([[("enter", "read", CYAN), ("ctrl-r", "reply", GREEN), ("ctrl-n", "new card", GREEN)],
                    [("ctrl-e", "edit draft", CYAN), ("ctrl-s", "send draft", GREEN), ("ctrl-x", "mark done", AMBER)]], key_width=6, words_width=11)
 
@@ -746,7 +764,7 @@ def ui_flow(step, key):
             if card["state"] != "draft":
                 kit.notice("Not a draft", ["%s is %s." % (label, WORDS[stage(card)].lower()), "Only an unsent draft can be sent."])
             elif len(lines) > BOX_LINES:
-                kit.notice("Too long to show here", ["%s runs to %d lines." % (label, len(lines)), "Read it with enter, or run: desk send %s" % label])
+                kit.notice("Too long to show here", ["%s runs to %d lines." % (label, len(lines)), f"Read it with enter, or run: {PROGRAM} send %s" % label])
             elif kit.dialog("Send %s?" % label, lines, kit.choice(("y", "send", GREEN), ("n", "keep it", CYAN))) in ("y", "Y"):
                 unchanged(card, "deciding", "sent")
                 call("POST", id_path(card, "/send"), {})
@@ -803,13 +821,32 @@ def ui_reply(key):
 
 # dispatch
 
+class BadArgument(ValueError):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise BadArgument(message)
+
+
+def refusal(verb):
+    if verb == "send":
+        return "The draft waits for the owner to send."
+    if verb in ("add", "edit"):
+        return f"Read-only screen. Use {PROGRAM} {verb} for your draft."
+    return f"Only the owner can {verb}. Use {PROGRAM} add."
+
+
 def parsers():
     """One argument parser per command. Each reads options before or after its words (`edit FD-12 --verb task better`)."""
     p = {}
 
     def verb(name, fn, *flags, text=False, card=False):
-        s = argparse.ArgumentParser(prog="desk " + name, add_help=False)
+        s = Parser(prog=PROGRAM + " " + name, add_help=False, allow_abbrev=False)
         p[name] = s
+        if name in ("list", "projects", "show", "search"):
+            s.add_argument("--plain", action="store_true")
         if card:
             s.add_argument("card")
         if text:
@@ -846,8 +883,25 @@ def main(argv):
           "ui-detail": lambda: ui_detail(rest[0]), "ui-page": lambda: ui_page(rest[0]), "ui-flow": lambda: [ui_flow(rest[0], rest[1] if len(rest) > 1 else "")]}
     ui_act = {"ui-edit": on_card(ui_edit), "ui-reply": on_card(ui_reply)}
     try:
+        if AGENT and (not BY.isprintable() or not 1 <= len(BY) <= 64):
+            raise BadArgument("--as needs 1 to 64 printable characters")
+        if AGENT and BY == "desk":
+            raise BadArgument("desk is the owner's writer name. Choose another name")
+        if AGENT and (BY != BY.strip() or len(BY.encode("utf-16-le")) > 128):
+            raise BadArgument("use a name the desk can store: no outer spaces and at most 64 UTF-16 units")
+        if AGENT and BY.casefold() == "owner":
+            raise BadArgument("agents cannot use --as owner")
+        if word == "ui-refusal":
+            print(ui_keys())
+            print(f"{PROGRAM}: {refusal(rest[0])}")
+            return 0
+        screen_write = {"ui-edit": "edit", "ui-reply": "reply", "ui-new": "add"}
+        if AGENT and (word in screen_write or word == "ui-flow"):
+            raise DeskError(refusal(rest[0] if word == "ui-flow" else screen_write[word]))
         if word == "version":
-            print(VERSION)
+            if rest:
+                raise BadArgument("unexpected argument")
+            print(PROGRAM, VERSION)
             return 0
         if word in ui:
             print("\n".join(ui[word]()))
@@ -859,34 +913,49 @@ def main(argv):
             ui_new()
             return 0
         STATE["color"] = want_color()
+        if word == "help" and rest in (["-h"], ["--help"]):
+            rest = []
         if word == "help":
+            if len(rest) > 1:
+                raise BadArgument("help takes one command")
             cmd_help(argparse.Namespace(verb=rest[0] if rest else ""))
             return 0
         if word == "examples":
-            cmd_examples(None)
+            if rest in (["--help"], ["-h"]):
+                cmd_help(argparse.Namespace(verb=word))
+            elif rest:
+                raise BadArgument("examples takes no arguments")
+            else:
+                cmd_examples(None)
             return 0
         cmd = parsers().get(word)
         if cmd is None:
-            print("no command %s. Try: desk help" % word, file=sys.stderr)
-            return 2
+            raise BadArgument("unknown command")
+        if rest in (["--help"], ["-h"]):
+            cmd_help(argparse.Namespace(verb=word))
+            return 0
         args = cmd.parse_intermixed_args(rest)
         if args.want_help:
             cmd_help(argparse.Namespace(verb=args.verb_name))
             return 0
+        if getattr(args, "plain", False):
+            STATE["color"] = False
         STATE["dry"] = bool(getattr(args, "dry_run", False))
+        if AGENT and word in ("send", "close", "reply", "assign"):
+            raise DeskError(refusal(word))
         args.fn(args)
         return 0
     except DeskError as e:
-        print("desk: %s" % e, file=sys.stderr)
+        print(f"{PROGRAM}: {one_line(str(e))}", file=sys.stderr)
         return 1
     except (BrokenPipeError, KeyboardInterrupt):
         return 1
-    except SystemExit as e:
-        # argparse refused the arguments; say what is accepted instead of its own usage line.
-        if e.code not in (0, None):
-            print("desk: that was not understood. Try: desk help %s" % word, file=sys.stderr)
-            return 2
-        return 0
+    except BadArgument as e:
+        print(f"{PROGRAM}: {one_line(str(e))}. Try {PROGRAM} help.", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"{PROGRAM}: {one_line(str(e))}. Check the command and try again.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

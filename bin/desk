@@ -4,13 +4,15 @@
 # This file only draws the screen and hands each command to cli/desk-helper.py, which
 # talks to frontdesk over HTTP. Run `desk help` for the commands.
 set -u
+NAME=${0##*/}
+export DESK_PROGRAM="$NAME"
 # A list command that fails must fail as a whole, or its screen opens empty.
 set -o pipefail
 
 PY=/usr/bin/python3
 case "$0" in
   */*) SELF="${DESK_SELF:-$0}" ;;
-  *)   SELF="${DESK_SELF:-$(command -v desk || printf '%s' "$0")}" ;;
+  *)   SELF="${DESK_SELF:-$(command -v "$NAME" || printf '%s' "$0")}" ;;
 esac
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 
@@ -25,40 +27,74 @@ real_dir() {
   (cd -P "$(dirname "$file")" && pwd)
 }
 HELPER="$(real_dir "$SELF")/../cli/desk-helper.py"
+if [ ! -r "$HELPER" ]; then
+  printf '%s: cannot read %s. Check the installation.\n' "$NAME" "$HELPER" >&2
+  exit 1
+fi
+
+# Preserve the screen's explicit alias when fzf calls back into the launcher.
+case "${1:-}" in --__*) ;; *) unset DESK_SCREEN_AS ;; esac
+args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --) args+=("$@"); break ;;
+    --as)
+      [ "$#" -ge 2 ] || { printf '%s: --as needs a name\n' "$NAME" >&2; exit 2; }
+      shift; export DESK_SCREEN_AS="$1" ;;
+    --as=*) export DESK_SCREEN_AS="${1#--as=}" ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+set -- ${args[@]+"${args[@]}"}
 hp() { "$PY" "$HELPER" "$@"; }
 
 # Run the command that fills the screen once before the screen opens, and say so when it fails.
 screen_ready() {
   local out
-  if out=$("$@" 2>&1) && [ -n "$out" ]; then return 0; fi
-  printf 'desk could not start.\n%s\n' "$out" >&2
-  return 1
+  local status
+  out=$("$@" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ]; then printf '%s\n' "$out" >&2; return "$status"; fi
+  [ -n "$out" ] || { printf '%s: the screen helper returned no rows. Try %s list.\n' "$NAME" "$NAME" >&2; return 1; }
 }
 
 screen() {
-  local after st
-  screen_ready "$SELF" --__rows || exit 1
-  screen_ready hp ui-keys || exit 1
+  local after
+  screen_ready hp ui-rows || exit $?
+  screen_ready hp ui-keys || exit $?
   # The binds name this program by a variable, never by its path: fzf reads parentheses, commas
   # and plus signs inside a bind, so a path holding any of them would cut the bind short.
   # The shell fzf starts for each bind expands the variable, whatever the path holds.
   DESK_SELF="$SELF"; export DESK_SELF
   # fzf drops any action chained after a reload, so the header and pane are refreshed first.
   after='transform-header("$DESK_SELF" --__header)+refresh-preview+reload("$DESK_SELF" --__rows)'
+  local binds=() key action
+  if [ "${DESK_SCREEN_AS+x}${CLAUDECODE+x}${CODEX_THREAD_ID+x}" ]; then
+    for key in ctrl-r:reply ctrl-e:edit ctrl-n:add ctrl-s:send ctrl-x:close; do
+      action=${key#*:}
+      binds+=(--bind "${key%:*}:transform-footer(\"\$DESK_SELF\" --__refusal $action)")
+    done
+  else
+    binds=(
+      --bind 'ctrl-r:execute("$DESK_SELF" --__reply {1})+'"$after"
+      --bind 'ctrl-e:execute("$DESK_SELF" --__edit {1})+'"$after"
+      --bind 'ctrl-n:execute("$DESK_SELF" --__new)+'"$after"
+      --bind 'ctrl-s:transform("$DESK_SELF" --__flow send {1})'
+      --bind 'ctrl-x:transform("$DESK_SELF" --__flow close {1})'
+    )
+  fi
   hp ui-rows | fzf --ansi --reverse --height=100% --info=inline-right --no-scrollbar --prompt='find > ' \
     --delimiter=$'\t' --with-nth=2 --sync --track --id-nth=1 \
     --header "$(hp ui-header)" --footer "$(hp ui-keys)" \
     --preview '"$DESK_SELF" --__detail {1}' --preview-window "right,58%,border-left" \
     --bind "start:pos(2)" \
     --bind 'enter:execute("$DESK_SELF" --__page {1})' \
-    --bind 'ctrl-r:execute("$DESK_SELF" --__reply {1})+'"$after" \
-    --bind 'ctrl-e:execute("$DESK_SELF" --__edit {1})+'"$after" \
-    --bind 'ctrl-n:execute("$DESK_SELF" --__new)+'"$after" \
-    --bind 'ctrl-s:transform("$DESK_SELF" --__flow send {1})' \
-    --bind 'ctrl-x:transform("$DESK_SELF" --__flow close {1})' >/dev/null
+    "${binds[@]}" >/dev/null
   # What fzf ended with is what desk ends with (130 when the owner pressed Esc).
-  st=${PIPESTATUS[1]}
-  return "$st"
+  local statuses=("${PIPESTATUS[@]}")
+  if [ "${statuses[1]}" -ne 0 ]; then return "${statuses[1]}"; fi
+  [ "${statuses[0]}" -eq 141 ] || return "${statuses[0]}"
 }
 
 # Everything after `desk` that is not a command is a screen option: --all and --project.
@@ -66,10 +102,10 @@ open_screen() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --all) export DESK_ALL=1 ;;
-      --project) [ "$#" -ge 2 ] || { printf 'desk: --project needs a name or folder\n' >&2; exit 2; }
+      --project) [ "$#" -ge 2 ] || { printf '%s: --project needs a name or folder\n' "$NAME" >&2; exit 2; }
                  # Name it once, as a folder, so every step of the screen agrees.
                  DESK_PROJECT="$2"; export DESK_PROJECT; shift ;;
-      *) printf 'desk: %s is not a command or an option. Try: desk help\n' "$1" >&2; exit 2 ;;
+      *) printf '%s: unknown option. Try %s help.\n' "$NAME" "$NAME" >&2; exit 2 ;;
     esac
     shift
   done
@@ -86,6 +122,7 @@ open_screen() {
 
 case "${1:-}" in
   --__rows)   hp ui-rows ;;
+  --__refusal) hp ui-refusal "${2:-}" ;;
   --__header) hp ui-header ;;
   --__detail) hp ui-detail "${2:-}" ;;
   --__page)
@@ -99,21 +136,21 @@ case "${1:-}" in
   --__flow)
     # A question asked in a box over the screen. The helper answers with one word,
     # which becomes what the screen does next.
-    word=$(hp ui-flow "${2:-}" "${3:-}")
+    word=$(hp ui-flow "${2:-}" "${3:-}") || exit $?
     case "$word" in
       refresh) printf '%s' 'clear-screen+transform-header("$DESK_SELF" --__header)+refresh-preview+reload("$DESK_SELF" --__rows)' ;;
       *)       printf 'clear-screen' ;;
     esac
     ;;
   ""|--all|--project) open_screen "$@" ;;
-  -h|--help) hp help ;;
-  -V|--version) printf 'desk %s\n' "$(hp version)" ;;
+  -h|--help) shift; hp help "$@" ;;
+  -V|--version) shift; hp version "$@" ;;
   help|examples|list|show|add|edit|send|close|reply|assign|search|projects) hp "$@" ;;
   *)
     # A bare card number is a look at that card.
     case "$1" in
-      [0-9]*|FD-*|fd-*) hp show "$1" ;;
-      *) printf 'desk: no command %s. Try: desk help\n' "$1" >&2; exit 2 ;;
+      [0-9]*|FD-*|fd-*) hp show "$@" ;;
+      *) hp unknown-command ;;
     esac
     ;;
 esac

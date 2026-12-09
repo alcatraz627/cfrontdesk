@@ -51,6 +51,10 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 
 Frontdesk has no login. It listens on `127.0.0.1`, answers only to its own host name, and refuses state changes that come from another site. Keep it on localhost or a private network.
 
+## Using the desk as an agent
+
+Run `bin/desk --as worker add "Please review the release notes"` to leave a draft signed by `worker`. With `CLAUDECODE` or `CODEX_THREAD_ID` set, the CLI uses agent mode automatically and defaults to the name `agent`. Use a printable alias without outer spaces that fits the API’s 64 UTF-16 units. The owner names `owner` and `desk` are reserved. Agents can read every card and edit drafts under their own name. The browse screen is read-only for agents. The owner sends drafts, replies, assigns cards and closes them.
+
 ## Quick start
 
 You need [Bun](https://bun.sh) (tested on 1.3) and the claude-ipc source. Frontdesk imports claude-ipc's client by file path, and the tests start a scratch claude-ipc broker from the same source.
