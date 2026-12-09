@@ -145,6 +145,10 @@ def serve(page, mode):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(draft=PROPOSAL)))
             if path == "places":
                 got = json.loads(req.post_data or "{}")
+                # A test can hold a new place's answer back, to act on the page while the request is out.
+                if mode.get("hold_places") and not got.get("name"):
+                    mode["held"] = (route, got)
+                    return
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(place=dict(path=got.get("path"), name=got.get("name")))))
             if path == "places/merge":
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(moved=2, into=B)))
@@ -550,6 +554,45 @@ def owner_notes(url, browser):
     cue = page.evaluate("(() => { const b = document.querySelector('.fd-board'); return b.scrollWidth <= b.clientWidth + 1 || getComputedStyle(b).maskImage.includes('gradient') || getComputedStyle(b).webkitMaskImage.includes('gradient') || !!document.querySelector('.fd-lanejump'); })()")
     row("a board wider than its box shows a cue or lane jumps, not a cut lane", cue)
     shot(page, "notes-board-open-dark-1440", full=False)
+    ctx.close()
+
+
+def review_notes(url, browser):
+    """Findings from the review of the Preact port, each as the state where it bit."""
+    # A poll that moves a card the keyboard is on into another group keeps the keyboard on that card.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator(".fd-row[data-sel='card:f2']").focus()
+    answered = json.loads(json.dumps(FULL))
+    f2 = next(c for c in answered["cards"]["cards"] if c["id"] == "f2")
+    f2["state"] = "answered"
+    said = [entry("f2", "m40", "sent", "user", f2["text"], 200), entry("f2", "m41", "reply", "worker-7c", "Yes, every step checks before it writes.", 5)]
+    answered["waiting"]["replies"].append(dict(card=f2, last=said[1], thread=said))
+    mode["data"] = answered
+    page.wait_for_selector(".fd-group[data-group='you'] .fd-row[data-sel='card:f2']", timeout=9000)
+    held = page.evaluate("document.activeElement.dataset.sel || document.activeElement.tagName")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(150)
+    row("a poll that moves the focused card to Needs you keeps the keyboard on it", held == "card:f2" and page.locator("#fd-detail .fd-detail-title").inner_text().startswith("Is the migration"), held)
+    ctx.close()
+
+    # A place added from a draft lands on that draft, even if another card is opened while it is being made.
+    ctx, page, mode, errors = open_page(browser, url, hold_places=True)
+    page.locator(".fd-row[data-sel='card:dr1']").click()
+    page.locator("#fd-detail .fd-place-btn").click()
+    page.locator(".fd-pick-find").fill("delta")
+    page.keyboard.press("Enter")
+    for _ in range(40):
+        if "held" in mode:
+            break
+        page.wait_for_timeout(50)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    route, got = mode.pop("held")
+    route.fulfill(content_type="application/json", body=json.dumps(dict(place=dict(path=got.get("path"), name=None))))
+    page.wait_for_timeout(300)
+    edits = posts_to(mode, "cards/dr1/edit")
+    toast = page.locator("#fd-sent").inner_text()
+    row("a place added from a draft goes on that draft after another card is opened", edits[-1:] and edits[-1][1].get("project") == "~/Code/delta" and edits[-1][1].get("text") == DRAFT["text"] and "Added the place delta." in toast, (edits, toast))
+    row("no script errors in the review findings", not errors, errors)
     ctx.close()
 
 
@@ -1055,6 +1098,7 @@ if __name__ == "__main__":
             try:
                 main(base + "/", b)
                 owner_notes(base + "/", b)
+                review_notes(base + "/", b)
             except Exception as e:
                 row("the check ran to the end", False, repr(e)[:600])
             b.close()

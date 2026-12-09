@@ -295,9 +295,12 @@ function withdraw(it) {
 async function loadThread(id) {
   try {
     const r = await api('/api/cards/' + id);
+    const extras = { links: r.links || [], mentionedBy: r.mentionedBy || [], files: r.files || {} };
+    // Each poll reads the open card's thread again; the pane is redrawn only when it changed.
+    const same = JSON.stringify([state.threads[id], state.extras[id]]) === JSON.stringify([r.thread, extras]);
     state.threads[id] = r.thread;
-    state.extras[id] = { links: r.links || [], mentionedBy: r.mentionedBy || [], files: r.files || {} };
-    if (state.sel === 'card:' + id) paint();
+    state.extras[id] = extras;
+    if (state.sel === 'card:' + id && !same) paint();
   } catch (e) { /* shown on the next refresh */ }
 }
 
@@ -929,11 +932,12 @@ async function loadJournals(force) {
   if (state.view !== 'journal' || !state.data) return;
   if (!force && Date.now() - journalAt < 30000) return;
   journalAt = Date.now();
+  const before = JSON.stringify([state.journals, state.journalFailed]);
   await Promise.all(state.data.projects.map(async (p) => {
     try { state.journals[p.slug] = (await api('/api/projects/' + encodeURIComponent(p.slug) + '/journal')).journal; state.journalFailed[p.slug] = false; }
     catch (e) { state.journalFailed[p.slug] = true; }
   }));
-  drawAll();
+  if (JSON.stringify([state.journals, state.journalFailed]) !== before) drawAll();
 }
 
 // The middle of the page: a note when a filter hides cards, then the chosen view of them.
@@ -1047,8 +1051,13 @@ function ReplyBox({ keep, placeholder, label, send }) {
     if (blank || busy) return;
     setBusy(true);
     setErr('');
-    try { await send(area.current.value.trim()); area.current.value = ''; replies.delete(keep); setBlank(true); refresh(); }
-    catch (e) { setErr('Not sent. ' + e.message); }
+    const text = area.current.value.trim();
+    try { await send(text); }
+    catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
+    // The box may have closed while the message was out; the desk still reads the change straight away.
+    replies.delete(keep);
+    if (area.current) { area.current.value = ''; setBlank(true); }
+    refresh();
     setBusy(false);
   };
   const keys = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !blank && !busy) { e.preventDefault(); go(); } };
@@ -1120,6 +1129,9 @@ function cardTools(card) {
 function Editor({ it }) {
   const card = it.card;
   const area = useRef(null);
+  // The box is kept after this pane closes, so a save that finishes later (a place added through the
+  // picker, say) still sends this draft's own words.
+  const hold = useRef((el) => { if (el) area.current = el; }).current;
   const writer = useWriter(area);
   const save = (patch) => act(() => api('/api/cards/' + card.id + '/edit', patch));
   const sendNow = () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.current.value }); await api('/api/cards/' + card.id + '/send', {}); });
@@ -1131,7 +1143,7 @@ function Editor({ it }) {
   return [
     html`<div class="fd-kinds" role="radiogroup" aria-label="Kind of card">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === card.verb)} onClick=${() => save({ verb: k.verb, text: area.current.value })}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>`,
     html`<div class="fd-reply-box">
-      <textarea ref=${area} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-draft=${'edit:' + card.id} onInput=${writer.onInput} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
+      <textarea ref=${hold} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-draft=${'edit:' + card.id} onInput=${writer.onInput} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
       ${writer.preview}
       ${writer.tools}
     </div>`,
@@ -1345,7 +1357,12 @@ function paint() {
   now.shown = visible(now.items);
   if (state.data) $('fd-view').dataset.view = state.view;
   framePane();
+  // A row that changes group (Out with agents to Needs you) is a new element in its new group, so the
+  // keyboard is put back on the same card when the one it was on left the page.
+  const was = document.activeElement;
+  const sel = was && was.closest && was.closest('#fd-view') && was.dataset.sel;
   for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
+  if (sel && !was.isConnected) { const again = document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]'); if (again) again.focus({ preventScroll: true }); }
   markClipped(document);
 }
 
@@ -1370,6 +1387,10 @@ function health(tone, words) {
 }
 function drawAll() {
   paint();
+  showStatus();
+}
+// The connection dot and the banner at the top, from the last read.
+function showStatus() {
   const d = state.data;
   if (d) {
     state.settled = true;
@@ -1386,13 +1407,19 @@ function drawAll() {
 // loading
 
 let busy = false;
+// What the last good read returned, so a poll that brings nothing new draws nothing and measures nothing.
+let lastRead = '';
 async function refresh() {
   if (busy) return;
   busy = true;
+  let unchanged = false;
   try {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
       api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
     ]);
+    const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
+    unchanged = read === lastRead;
+    lastRead = read;
     state.data = { waiting, cards: cards.cards, projects: projects.projects, health, closed: closed.cards, recent: recent.recent };
     state.loadedAt = new Date();
     state.failed = false;
@@ -1415,7 +1442,7 @@ async function refresh() {
     return;
   }
   busy = false;
-  drawAll();
+  if (unchanged) showStatus(); else drawAll();
   loadJournals(false);
 }
 
