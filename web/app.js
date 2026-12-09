@@ -341,17 +341,18 @@ function sendReads(marks) {
     .then(() => marks.forEach(dropRead), () => { /* tried again next load */ })
     .finally(() => clearTimeout(timer));
 }
-// The read mark of the reply the open pane actually drew: the thread's newest reply, or the list's latest
-// one until the thread arrives. A reply a poll brought in that the pane has not drawn yet is not marked.
+// The reply each open pane drew in its answer block, by card key, recorded as the pane is drawn.
+// Only a reply that was drawn is ever marked read: a reply the list knows and the pane has not shown stays unread.
+const drawn = new Map();
 function shownMark(it) {
   if (it.type !== 'card') return it.mark;
-  const thread = state.threads[it.card.id];
-  const reply = thread && thread.length ? thread.findLast((e) => e.kind === 'reply') : it.reply;
-  return reply && reply.msgId ? it.key + ':' + reply.msgId : it.mark;
+  const id = drawn.get(it.key);
+  return id ? it.key + ':' + id : null;
 }
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   const mark = shownMark(it);
+  if (!mark) return;
   seen.add(mark);
   holdRead(mark);
   sendReads([mark]);
@@ -369,8 +370,8 @@ function syncReads(onDesk) {
 function leave() {
   const was = state.sel;
   if (!was) return;
-  if (state.keep.delete(was)) return;
-  markSeen(findItem(was));
+  if (!state.keep.delete(was)) markSeen(findItem(was));
+  drawn.delete(was);
 }
 function deselect() { leave(); state.sel = null; state.showMore = false; }
 function select(key, opts) {
@@ -1758,6 +1759,7 @@ function detailBody(it) {
   const lead = at >= 0 ? said[at] : said[said.length - 1];
   const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
+  if (lead.kind === 'reply' && lead.msgId) drawn.set(it.key, lead.msgId); else drawn.delete(it.key);
   const receipt = it.stage === 'answered' && lead.kind === 'reply' && lead.msgId && it.reply && lead.msgId === it.reply.msgId;
   const newest = lead.kind === 'sent'
     ? html`<div class="fd-turn-you fd-newest">${turnWho(lead)}<div class="fd-said">${md(lead.body)}</div></div>`

@@ -1325,6 +1325,27 @@ def redesign_notes(url, browser):
     row("leaving a card marks only the reply its pane drew, not a newer one", marks_sent(mode) == [r1_mark], marks_sent(mode))
     ctx.close()
 
+    # The invariant behind it: a reply never drawn in the pane is never marked, whatever the list learns while the card is open.
+    quiet_card = card("q1", "ask", "Does the export keep the column order?", "answered")
+    THREADS["q1"] = [entry("q1", "mq1", "sent", "user", quiet_card["text"], 320)]
+    unseen = copy.deepcopy(FULL)
+    unseen["cards"]["cards"].append(quiet_card)
+    ctx, page, mode, errors = open_page(browser, url, data=unseen)
+    page.wait_for_timeout(300)
+    page.locator(".fd-row[data-sel='card:q1']").click()
+    page.wait_for_timeout(300)
+    first_reply = entry("q1", "mq2", "reply", "worker-7c", "Yes, in the order of the source table.", 10)
+    polled = copy.deepcopy(unseen)
+    polled["waiting"]["replies"].append(dict(card=quiet_card, last=first_reply, thread=[*THREADS["q1"], first_reply]))
+    mode["data"] = polled
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(400)
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    page.wait_for_timeout(300)
+    q_marks = [m for m in marks_sent(mode) if m.startswith("card:q1")]
+    row("an answer the open pane never drew is not marked read when the card is left", not q_marks and page.locator(".fd-group[data-group='new'] .fd-row[data-sel='card:q1']").count() == 1, (q_marks, marks_sent(mode)))
+    ctx.close()
+
     # Enter on a focused button presses it, even while a card is open.
     ctx, page, mode, errors = open_page(browser, url)
     page.wait_for_timeout(300)
