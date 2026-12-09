@@ -17,6 +17,15 @@ export interface BridgeConfig {
   afterS: number;
   /** Where the owner opens the desk, used in a question's reminder. */
   deskUrl: string;
+  /** Whether the question list is current: false until the owner's mailbox has been read since start. */
+  ready?: () => boolean;
+}
+
+/** What the inbox holds under one key. */
+interface InboxMessage {
+  subject: string;
+  updated: number;
+  done: boolean;
 }
 
 /** Something waiting on the owner: due once it has waited long enough. */
@@ -42,11 +51,21 @@ export function zterminalRunner(): InboxRunner | null {
   if (!bin) return null;
   return async (args) => {
     const p = Bun.spawn([bin, "inbox", ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    // A command stuck on the inbox's lock would otherwise stop every later pass.
-    const timer = setTimeout(() => p.kill(), RUN_TIMEOUT_MS);
-    try {
+    const work = (async () => {
       const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
       return { ok: (await p.exited) === 0, out: out || err };
+    })();
+    // A command stuck on the inbox's lock would otherwise stop every later pass. The pass gives up on it
+    // without waiting for its pipes, which a child of the wrapper may still hold open.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<{ ok: boolean; out: string }>((resolve) => {
+      timer = setTimeout(() => {
+        p.kill();
+        resolve({ ok: false, out: `zterminal inbox ${args[0]} did not finish in ${RUN_TIMEOUT_MS / 1000}s` });
+      }, RUN_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([work, late]);
     } finally {
       clearTimeout(timer);
     }
@@ -85,11 +104,13 @@ export class Bridge {
   waiting(): Waiting[] {
     const out: Waiting[] = [];
     for (const c of this.store.list({ open: true })) {
-      // An unsorted card is the owner's own note, never a reminder.
-      if (!c.needsOwner || (c.state === "held" && c.reason === "no-target")) continue;
+      // A card with no place is the owner's own note, never a reminder.
+      if (!c.needsOwner || (!c.project && !c.session)) continue;
       const why = c.needsOwner.why || c.text;
       out.push({ key: `fd-${c.ref}`, since: c.needsOwner.since, subject: short(`FD-${c.ref} needs you: ${why}`, SUBJECT_MAX), body: `zdesk show FD-${c.ref}` });
     }
+    // Until the mailbox has been read, a question answered while the desk was down still looks open.
+    if (this.cfg.ready && !this.cfg.ready()) return out;
     for (const q of this.store.inbound(true)) {
       if (q.kind === "inform") continue;
       out.push({ key: `fd-q-${q.msgId}`, since: q.ts, subject: short(`${q.from} asks: ${q.body}`, SUBJECT_MAX), body: `open ${this.cfg.deskUrl}` });
@@ -103,56 +124,60 @@ export class Bridge {
     if (this.running) return tally;
     this.running = true;
     const problems: string[] = [];
+    const fail = (what: string, e: unknown) => problems.push(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     try {
       const passStart = this.now();
       const cutoff = passStart - this.cfg.afterS;
       const waiting = new Map(this.waiting().map((w) => [w.key, w]));
-      const raised = this.store.raised();
-      let inbox: Map<string, number> | null = null;
-      const readInbox = async (): Promise<Map<string, number>> => {
-        if (inbox) return inbox;
+      let inbox: Map<string, InboxMessage> | null = null;
+      const readInbox = async (fresh = false): Promise<Map<string, InboxMessage>> => {
+        if (inbox && !fresh) return inbox;
         const listed = await this.run(["list", "--all", "--json"]);
         if (!listed.ok) throw new Error(`could not read the inbox: ${listed.out.trim()}`);
-        const rows = JSON.parse(listed.out) as { key?: string | null; updated?: string }[];
-        inbox = new Map(rows.filter((m) => m.key).map((m) => [m.key as string, Math.floor(Date.parse(m.updated ?? "") / 1000) || 0]));
+        const rows = JSON.parse(listed.out) as { key?: string | null; subject?: string; updated?: string; done_at?: string | null }[];
+        inbox = new Map(rows.filter((m) => m.key).map((m) => [m.key as string, { subject: m.subject ?? "", updated: Math.floor(Date.parse(m.updated ?? "") / 1000) || 0, done: !!m.done_at }]));
         return inbox;
       };
+      /** Our reminder for this wait is in the inbox and open: it landed, even if the command then failed. */
+      const holds = (m: InboxMessage | undefined, w: Waiting, since = 0) => !!m && !m.done && m.subject === w.subject && m.updated >= since;
 
       // A reminder whose wait ended (answered, unmarked, closed, or ended and begun again) is taken back.
-      for (const [key, since] of raised) {
-        if (waiting.get(key)?.since === since) continue;
+      for (const [key, r] of this.store.raised()) {
+        if (waiting.get(key)?.since === r.since) continue;
         try {
-          if ((await readInbox()).has(key)) {
-            const r = await this.run(["done", key]);
-            if (!r.ok) {
-              problems.push(`could not clear ${key}: ${r.out.trim()}`);
-              continue;
-            }
+          const m = (await readInbox()).get(key);
+          if (m && !m.done) {
+            const done = await this.run(["done", key]);
+            if (!done.ok) throw new Error(done.out.trim());
           }
           this.store.forgetRaised(key);
           tally.cleared += 1;
         } catch (e) {
-          problems.push(`could not clear ${key}: ${e instanceof Error ? e.message : String(e)}`);
+          fail(`could not clear ${key}`, e);
         }
       }
 
       for (const w of waiting.values()) {
-        if (w.since > cutoff || this.store.raised().get(w.key) === w.since) continue;
+        const r = this.store.raised().get(w.key);
+        if (w.since > cutoff || (r && r.since === w.since && !r.pending)) continue;
         try {
-          // `--body=` keeps a body that starts with a dash from being read as an option.
-          const r = await this.run(["add", w.subject, `--body=${w.body}`, "--key", w.key, "--source", "frontdesk"]);
-          let landed = r.ok;
-          if (!landed) {
-            // The inbox can save the message and still fail afterwards; a fresh copy there counts as raised.
-            inbox = null;
-            landed = ((await readInbox()).get(w.key) ?? 0) >= passStart;
+          // Written before the add, so a desk that stops mid-add still knows to look for this reminder.
+          if (r?.pending && holds((await readInbox()).get(w.key), w)) {
+            this.store.markRaised(w.key, w.since);
+            continue;
           }
-          if (landed) {
+          this.store.markRaised(w.key, w.since, true);
+          // `--body=` keeps a body that starts with a dash from being read as an option.
+          const add = await this.run(["add", w.subject, `--body=${w.body}`, "--key", w.key, "--source", "frontdesk"]);
+          if (add.ok || holds((await readInbox(true)).get(w.key), w, passStart)) {
             this.store.markRaised(w.key, w.since);
             tally.raised += 1;
-          } else problems.push(`could not raise ${w.key}: ${r.out.trim()}`);
+          } else {
+            this.store.forgetRaised(w.key);
+            problems.push(`could not raise ${w.key}: ${add.out.trim()}`);
+          }
         } catch (e) {
-          problems.push(`could not raise ${w.key}: ${e instanceof Error ? e.message : String(e)}`);
+          fail(`could not raise ${w.key}`, e);
         }
       }
       this.lastError = problems.length ? problems.join("; ") : null;

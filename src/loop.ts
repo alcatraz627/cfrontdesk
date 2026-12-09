@@ -68,6 +68,8 @@ export class Loop {
   brokerError: string | null = null;
   /** The last thing that went wrong with a single card, kept for the log. */
   lastError: string | null = null;
+  /** Whether the owner's mailbox has been read since start, so the question list is current. */
+  mailRead = false;
 
   constructor(
     private store: CardStore,
@@ -244,6 +246,7 @@ export class Loop {
     const mail = await this.bus.ownerMail();
     // A question the owner dealt with somewhere else has left the mailbox, so it leaves the list too.
     this.store.settleInbound(mail.map((m) => m.id));
+    this.mailRead = true;
     for (const m of mail) {
       if (m.kind !== "response") {
         // The broker's own notices are housekeeping, not a question from an agent.

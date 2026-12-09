@@ -60,7 +60,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
   // Tests pass their own inbox; only a running desk reaches for the real zterminal.
   const inbox = opts.inbox !== undefined ? opts.inbox : opts.autoTick !== false ? zterminalRunner() : null;
-  const bridge = cfg.bridge.enabled && inbox ? new Bridge(store, inbox, { afterS: cfg.bridge.afterH * 3600, deskUrl: `http://${cfg.host}:${server.port}` }) : null;
+  const bridge = cfg.bridge.enabled && inbox ? new Bridge(store, inbox, { afterS: cfg.bridge.afterH * 3600, deskUrl: `http://${cfg.host}:${server.port}`, ready: () => loop.mailRead }) : null;
   if (opts.autoTick !== false) {
     loop.start(cfg.tickMs);
     puller.start(cfg.pi.everyMs);

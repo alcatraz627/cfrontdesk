@@ -9,15 +9,20 @@ const H = 3600;
 /** A stand-in inbox that records every call and keeps messages by key, like the real one. */
 function fakeInbox(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: string; now?: () => number } = {}) {
   const calls: string[][] = [];
-  const msgs = new Map<string, { done: boolean; updated: string }>();
+  const msgs = new Map<string, { done: boolean; updated: number; subject: string }>();
+  const ctl = { failNext: false };
+  const stamp = () => opts.now?.() ?? 0;
   const run: InboxRunner = async (args) => {
     calls.push(args);
     const [verb] = args;
     if (verb === "add") {
       const key = args[args.indexOf("--key") + 1] ?? "";
       if (opts.throwOn && key === opts.throwOn) throw new Error("spawn refused the arguments");
-      if (opts.failAdd) return { ok: false, out: "inbox is locked" };
-      msgs.set(key, { done: false, updated: new Date((opts.now?.() ?? 0) * 1000).toISOString() });
+      if (opts.failAdd || ctl.failNext) {
+        ctl.failNext = false;
+        return { ok: false, out: "inbox is locked" };
+      }
+      msgs.set(key, { done: false, updated: stamp(), subject: args[1] ?? "" });
       if (opts.landThenFail) return { ok: false, out: "saved, then the banner failed" };
       return { ok: true, out: "added" };
     }
@@ -25,21 +30,27 @@ function fakeInbox(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: 
       const m = msgs.get(args[1] ?? "");
       if (!m) return { ok: false, out: "no message" };
       m.done = true;
+      m.updated = stamp();
       return { ok: true, out: "done" };
     }
-    if (verb === "list") return { ok: true, out: JSON.stringify([...msgs].map(([key, m]) => ({ key, updated: m.updated }))) };
+    if (verb === "list") {
+      const iso = (t: number) => new Date(t * 1000).toISOString();
+      return { ok: true, out: JSON.stringify([...msgs].map(([key, m]) => ({ key, subject: m.subject, updated: iso(m.updated), done_at: m.done ? iso(m.updated) : null }))) };
+    }
     return { ok: false, out: "unknown" };
   };
-  return { run, calls, msgs, adds: () => calls.filter((c) => c[0] === "add"), dones: () => calls.filter((c) => c[0] === "done") };
+  return { run, calls, msgs, ctl, adds: () => calls.filter((c) => c[0] === "add"), dones: () => calls.filter((c) => c[0] === "done") };
 }
 
-function rig(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: string } = {}) {
+function rig(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: string; ready?: () => boolean } = {}) {
   let t = 1_000_000;
   const clock = { now: () => t, advance: (s: number) => (t += s) };
   const store = new CardStore(":memory:", clock.now);
   const inbox = fakeInbox({ ...opts, now: clock.now });
-  const bridge = new Bridge(store, inbox.run, { afterS: 2 * H, deskUrl: "http://desk" }, clock.now);
-  const card = (text = "pick the deploy window") => store.add({ id: crypto.randomUUID(), verb: "ask", text }).card;
+  const bridge = new Bridge(store, inbox.run, { afterS: 2 * H, deskUrl: "http://desk", ready: opts.ready }, clock.now);
+  // A card an agent can mark has a place; one with none is the owner's unsorted note.
+  const card = (text = "pick the deploy window", project: string | null = "/work/alpha") =>
+    store.add({ id: crypto.randomUUID(), verb: "ask", text, project }).card;
   return { store, inbox, bridge, clock, card };
 }
 
@@ -221,10 +232,59 @@ test("terminal escapes and NUL in a gate reason never reach the inbox", async ()
 
 test("an unsorted card stays out of the inbox even when marked", async () => {
   const r = rig();
-  const c = r.card();
+  const c = r.card("my own note", null);
   r.store.move(c.id, "held", { reason: "no-target" });
   r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
   r.clock.advance(3 * H);
   await r.bridge.syncOnce();
   expect(r.inbox.calls).toHaveLength(0);
+});
+
+test("a failed add after clearing the old reminder is not mistaken for a landed one", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  r.store.setNeedsOwner(c.id, null);
+  r.clock.advance(60);
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.clock.advance(3 * H);
+  r.inbox.ctl.failNext = true;
+  await r.bridge.syncOnce();
+  expect(r.store.raised().has(`fd-${c.ref}`)).toBe(false);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(3);
+  expect(r.store.raised().get(`fd-${c.ref}`)?.pending).toBe(false);
+});
+
+test("a reminder left half-written by a stopped desk is found, or written again", async () => {
+  const r = rig();
+  const a = r.card();
+  const b = r.card();
+  r.store.setNeedsOwner(a.id, { why: "x", by: "a" });
+  r.store.setNeedsOwner(b.id, { why: "y", by: "a" });
+  r.clock.advance(3 * H);
+  const [wa, wb] = r.bridge.waiting();
+  // a landed before the stop, b did not.
+  r.inbox.msgs.set(wa!.key, { done: false, updated: r.clock.now(), subject: wa!.subject });
+  r.store.markRaised(wa!.key, wa!.since, true);
+  r.store.markRaised(wb!.key, wb!.since, true);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds().map((x) => x[x.indexOf("--key") + 1])).toEqual([wb!.key]);
+  expect([...r.store.raised().values()].every((x) => !x.pending)).toBe(true);
+});
+
+test("questions wait until the mailbox has been read; marked cards do not", async () => {
+  let read = false;
+  const r = rig({ ready: () => read });
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.store.addInbound({ msgId: "m1", from: "csync", kind: "query", body: "Ship?", ts: r.clock.now() });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(1);
+  read = true;
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(2);
 });
