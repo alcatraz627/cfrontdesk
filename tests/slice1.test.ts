@@ -179,10 +179,11 @@ describe("lanes", () => {
 
 describe("follow-ups while the card moves", () => {
   // A stand-in broker whose sends wait on a gate, so a reply or a close can land while one is out.
-  function gatedBus(live = true, cancelGate: Promise<void> = Promise.resolve(), seen: (id: string) => string[] = () => [], conv: string | null = null) {
+  function gatedBus(live = true, cancelGate: Promise<void> = Promise.resolve(), seen: (id: string) => string[] = () => [], conv: string | null = null, cancelFails = () => false) {
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const cancels: string[] = [];
+    const convs: (string | null)[] = [];
     let n = 0;
     const bus = {
       ready: async () => {},
@@ -190,14 +191,14 @@ describe("follow-ups while the card moves", () => {
       ownerMail: async () => [],
       deliveries: async (id: string) => seen(id),
       reply: async () => {},
-      cancel: async (id: string) => { await cancelGate; cancels.push(id); },
-      send: async () => { await gate; n += 1; return { msgId: `f${n}`, conversationId: conv }; },
+      cancel: async (id: string) => { await cancelGate; if (cancelFails()) throw new Error("broker away"); cancels.push(id); },
+      send: async (m: any) => { convs.push(m.conversationId ?? null); await gate; n += 1; return { msgId: `f${n}`, conversationId: m.conversationId ?? conv }; },
     };
-    return { bus, cancels, release };
+    return { bus, cancels, release, convs };
   }
   function withAgent(store: CardStore, id: string): void {
     store.add({ id, verb: "task", text: "back up the photos", project: A, created: 1 });
-    store.move(id, "routed", { routedTo: "w" });
+    store.move(id, "routed", { routedTo: "w", sentMsg: `m-${id}` });
     store.addEntry({ cardId: id, msgId: `m-${id}`, kind: "sent", from: "user", body: "back up the photos", ts: 1 });
   }
 
@@ -288,6 +289,44 @@ describe("follow-ups while the card moves", () => {
     store.addEntry({ cardId: "c9", msgId: "q2", kind: "sent", from: "user", body: "include videos", ts: 2 });
     await loop.tick();
     expect(store.get("c9").state).toBe("delivered");
+  });
+
+  test("a reminder that repeats the card's words does not hide that the agent saw the card", async () => {
+    const store = new CardStore(":memory:");
+    const { bus } = gatedBus(false, Promise.resolve(), (id) => (id === "m-c11" ? ["delivered"] : []));
+    const loop = new Loop(store, bus);
+    withAgent(store, "c11");
+    store.addEntry({ cardId: "c11", msgId: "q2", kind: "sent", from: "user", body: "back up the photos", ts: 2 });
+    await loop.tick();
+    expect(store.get("c11").state).toBe("delivered");
+  });
+
+  test("a close the broker could not finish says so, and closing again retries it", async () => {
+    const store = new CardStore(":memory:");
+    let away = true;
+    const { bus, cancels } = gatedBus(true, Promise.resolve(), () => [], null, () => away);
+    const loop = new Loop(store, bus);
+    withAgent(store, "c12");
+    await expect(loop.close("c12")).rejects.toThrow("could not be taken back");
+    expect(store.get("c12").state).toBe("closed");
+    away = false;
+    await loop.close("c12");
+    expect(cancels).toContain("m-c12");
+  });
+
+  test("two follow-ups sent at once share one conversation", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, release, convs } = gatedBus(true, Promise.resolve(), () => [], "conv-A");
+    const loop = new Loop(store, bus);
+    store.add({ id: "c13", verb: "note", text: "the deploy finished", project: A, created: 1 });
+    store.move("c13", "routed", { routedTo: "w", sentMsg: "m-c13" });
+    store.move("c13", "delivered");
+    const one = loop.followUp("c13", "check photos");
+    const two = loop.followUp("c13", "check videos");
+    await Bun.sleep(10);
+    release();
+    await Promise.all([one, two]);
+    expect(convs).toEqual([null, "conv-A"]);
   });
 
   test("closing a card again withdraws its questions again", async () => {

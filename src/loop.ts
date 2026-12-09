@@ -218,14 +218,17 @@ export class Loop {
       await this.bus.cancel(sent.msgId).catch(() => {});
       return;
     }
-    this.store.move(card.id, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId, attempt: true });
+    this.store.move(card.id, "routed", { routedTo: to, conversationId: sent.conversationId ?? card.conversationId, attempt: true, sentMsg: sent.msgId });
   }
 
   /** Take back every message a card sent that nobody has answered, so no agent is chased for it. */
-  private async recall(cardId: string): Promise<void> {
+  /** Take back every question on a card. Returns how many the broker could not take back. */
+  private async recall(cardId: string): Promise<number> {
+    let failed = 0;
     for (const e of this.store.thread(cardId)) {
-      if (e.kind === "sent") await this.bus.cancel(e.msgId).catch(() => {});
+      if (e.kind === "sent") await this.bus.cancel(e.msgId).catch(() => { failed += 1; });
     }
+    return failed;
   }
 
   /** The owner is done with a card. Its open asks are withdrawn so the agent is not reminded about it. */
@@ -234,15 +237,20 @@ export class Loop {
     // Closing twice is not a mistake: a phone that lost the first reply resends it, and the card is already where it asked.
     // Its questions are withdrawn again all the same: a restart may have cut the first close off before it finished.
     if (card.state === "closed") {
-      await this.recall(cardId);
+      await this.untold(cardId, await this.recall(cardId));
       return card;
     }
     if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
     // Closed first, then every question withdrawn, answered or not. A follow-up that finishes sending
     // in between then finds the card closed and takes itself back.
     const closed = this.store.move(cardId, "closed");
-    if (card.state !== "draft") await this.recall(cardId);
+    if (card.state !== "draft") await this.untold(cardId, await this.recall(cardId));
     return closed;
+  }
+
+  /** A close the broker could not finish is reported, so the owner can close again to retry it. */
+  private async untold(cardId: string, failed: number): Promise<void> {
+    if (failed) throw new Error(`card ${cardId} is closed, but ${failed} question(s) could not be taken back from the agent; close it again to retry`);
   }
 
   /**
@@ -252,6 +260,20 @@ export class Loop {
    * same conversation, sent to whoever answered last if they are still around.
    */
   async followUp(cardId: string, text: string): Promise<Card> {
+    // One follow-up at a time per card, so the second joins the conversation the first one opened.
+    const before = this.following.get(cardId) ?? Promise.resolve();
+    const run = before.catch(() => {}).then(() => this.sendFollowUp(cardId, text));
+    this.following.set(cardId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.following.get(cardId) === run) this.following.delete(cardId);
+    }
+  }
+
+  private following = new Map<string, Promise<Card>>();
+
+  private async sendFollowUp(cardId: string, text: string): Promise<Card> {
     const card = this.store.get(cardId);
     const withAgent = card.state === "routed" || card.state === "delivered" || card.state === "claimed" || card.state === "answered";
     if (!withAgent || !card.routedTo) throw new CardError("bad_move", `card ${cardId} is ${card.state} and is not with an agent`);
@@ -327,8 +349,8 @@ export class Loop {
       // Every message since the card was last sent counts: an agent that saw the task but not a later follow-up has
       // still seen the card. Copies sent before a pull-back are left out, since the broker reports a withdrawn message as consumed.
       const sent = this.store.thread(card.id).filter((e) => e.kind === "sent");
-      const lastOriginal = sent.map((e) => e.body).lastIndexOf(card.text);
-      const sentIds = sent.slice(Math.max(0, lastOriginal)).map((e) => e.msgId);
+      const from = card.routedMsg ? sent.findIndex((e) => e.msgId === card.routedMsg) : 0;
+      const sentIds = sent.slice(Math.max(0, from)).map((e) => e.msgId);
       if (!sentIds.length) return;
       const states = (await Promise.all(sentIds.map((id) => this.bus.deliveries(id).catch(() => [] as string[])))).flat();
       if (states.includes("accepted") && card.state !== "claimed") {

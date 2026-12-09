@@ -606,6 +606,8 @@ def cmd_send(args):
 def cmd_close(args):
     card = fetch_card(args.card)["card"]
     if card["state"] in ("closed", "expired"):
+        # The desk takes the card's questions back again, in case an earlier close could not.
+        post(id_path(card, "/close"), {})
         print("FD-%d is already done." % card["ref"])
         return
     if not confirm("Mark FD-%d done (%s)?" % (card["ref"], clip(one_line(card["text"]), 50)), args.yes):

@@ -71,6 +71,8 @@ export interface Card {
   writtenBy: (Writer & { ts: number }) | null;
   /** Which kind of model the owner wants on it, such as opus or fable. Null on cards from before lanes existed. */
   lane: string | null;
+  /** The message that last sent the card itself, as against a follow-up. */
+  routedMsg: string | null;
 }
 
 /**
@@ -188,6 +190,7 @@ interface CardRow {
   written_by: string | null;
   written_ts: number | null;
   lane: string | null;
+  routed_msg: string | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -211,6 +214,7 @@ function toCard(r: CardRow): Card {
     needsOwner: r.needs_since ? { why: r.needs_why ?? "", by: r.needs_by ?? "", since: r.needs_since } : null,
     writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
     lane: r.lane ?? null,
+    routedMsg: r.routed_msg ?? null,
   };
 }
 
@@ -266,6 +270,7 @@ export class CardStore {
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
     if (!cols.some((c) => c.name === "lane")) this.db.exec("ALTER TABLE cards ADD COLUMN lane TEXT");
+    if (!cols.some((c) => c.name === "routed_msg")) this.db.exec("ALTER TABLE cards ADD COLUMN routed_msg TEXT");
     const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
     // Each column is added on its own, so a restart partway through still ends with all three.
     for (const [name, type] of [["model", "TEXT"], ["effort", "TEXT"], ["cost_usd", "REAL"]]) {
@@ -439,7 +444,7 @@ export class CardStore {
   }
 
   /** Move a card to a new state, refusing any move the state machine does not list. */
-  move(id: string, to: State, patch: { reason?: HoldReason | null; routedTo?: string | null; conversationId?: string | null; attempt?: boolean } = {}): Card {
+  move(id: string, to: State, patch: { reason?: HoldReason | null; routedTo?: string | null; conversationId?: string | null; attempt?: boolean; sentMsg?: string } = {}): Card {
     const card = this.get(id);
     if (!MOVES[card.state].includes(to)) {
       throw new CardError("bad_move", `card ${id} cannot go from ${card.state} to ${to}`);
@@ -458,6 +463,7 @@ export class CardStore {
         this.now(),
         id,
       );
+    if (patch.sentMsg) this.db.query("UPDATE cards SET routed_msg = ? WHERE id = ?").run(patch.sentMsg, id);
     return this.get(id);
   }
 
