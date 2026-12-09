@@ -189,15 +189,18 @@ describe("a receipt that is not an answer", () => {
     const receipt = (await rig.get("/api/cards/r1")).json.thread.at(-1).msgId;
     expect((await rig.post("/api/cards/r1/not-answer", {})).status).toBe(400);
     const back = await rig.post("/api/cards/r1/not-answer", { msgId: receipt });
-    expect(back.json.card.state).toBe("claimed");
-    expect((await rig.get("/api/cards/r1")).json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress"]);
+    expect(back.json.card.state).toBe("routed");
+    expect((await rig.get("/api/cards/r1")).json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "sent"]);
+    // The agent is asked again, so the broker holds the ask open until the real answer.
+    const asked = (await inbox("worker")).at(-1);
+    expect([asked.kind, asked.body]).toEqual(["query", expect.stringContaining("That was a receipt, not the answer.")]);
     expect((await rig.get("/api/waiting")).json.replies.map((r: any) => r.card.id)).not.toContain("r1");
 
-    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Done: 412 photos backed up.", terminal: true });
+    await rig.peer.reply({ from: "worker", corrId: asked.id, body: "Done: 412 photos backed up.", terminal: true });
     await rig.app.loop.tick();
     const done = await rig.get("/api/cards/r1");
     expect(done.json.card.state).toBe("answered");
-    expect(done.json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "reply"]);
+    expect(done.json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "sent", "reply"]);
   });
 
   test("is refused on a card that has no answer", async () => {

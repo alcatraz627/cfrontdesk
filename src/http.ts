@@ -563,7 +563,13 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (seg[1] === "cards" && seg[2] && seg[3] === "not-answer" && write) {
       const b = (await body(req)) as Record<string, unknown>;
       if (typeof b.msgId !== "string" || !b.msgId) throw new HttpError(400, "bad_card", "msgId must name the reply that was not an answer");
-      return json({ card: d.store.notAnswer(seg[2], b.msgId) });
+      const card = d.store.notAnswer(seg[2], b.msgId);
+      // The agent took its receipt as the end of the job, so it is asked again; this also reopens the ask on the broker.
+      try {
+        return json({ card: await d.loop.followUp(card.id, "That was a receipt, not the answer. Send the result as your final reply when it is ready.") });
+      } catch (e) {
+        throw new HttpError(503, "not_told", `set aside, but the agent could not be asked again: ${e instanceof Error ? e.message : String(e)}. Send a follow-up on the card.`);
+      }
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
