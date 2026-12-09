@@ -822,7 +822,7 @@
       out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },
         h('span', { class: 'fd-event-icon' }, icon(ic)),
         h('p', { class: 'fd-meta' }, h('span', { class: 'fd-event-lead' }, lead), h('span', { class: 'fd-kindmark' }, icon(kindOf(e.card.verb).icon), kindOf(e.card.verb).word), e.card.project ? h('span', { class: 'fd-where-chip' }, tile(e.card.project, 'is-small'), baseName(e.card.project)) : null, h('span', { class: 'fd-time' }, clock(new Date(e.ts * 1000)))),
-        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(e.kind === 'sent' || e.kind === 'created' ? e.card.text : e.kind === 'notice' && e.from !== 'frontdesk' ? 'Still not answered' : e.body))));
+        h('p', { class: (e.kind === 'reply' || e.kind === 'progress' ? 'fd-back-body' : 'fd-said') + ' fd-clip' }, plain(e.kind === 'sent' || e.kind === 'created' || (e.kind === 'notice' && e.from === 'frontdesk') ? e.card.text : e.kind === 'notice' ? 'Still not answered' : e.body))));
     }
     return out;
   }
