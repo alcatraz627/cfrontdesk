@@ -55,10 +55,11 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       kit: { "colors.css": cfg.kit.colors, "kit.css": cfg.kit.css, "kit.js": cfg.kit.js },
       proposals: { bin: cfg.clerk.bin, usageGate: cfg.clerk.usageGate, cwd: cfg.home, ...cfg.proposals },
       openRules: join(cfg.home, "open-rules.json"),
+      lanes: cfg.lanes,
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
-  puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
+  puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys, lanes: cfg.lanes }, raw));
   // Tests pass their own inbox; only a running desk reaches for the real zterminal.
   // Questions count as known only while the mailbox was read within three ticks (at least a minute); a broker outage freezes them.
   const inbox = opts.inbox !== undefined ? opts.inbox : opts.autoTick !== false ? zterminalRunner() : null;

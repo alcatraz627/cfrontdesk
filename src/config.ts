@@ -38,6 +38,25 @@ export interface Config {
   bridge: { enabled: boolean; afterH: number; everyMs: number };
   /** Drafting a gcc proposal from a card: the models the owner may pick, the effort, and the script that files it. */
   proposals: { models: string[]; effort: string; propose: string };
+  /** The kinds of model a card can ask for, and the one a new card gets when none is picked. */
+  lanes: Lanes;
+}
+
+export interface Lanes {
+  list: string[];
+  fallback: string;
+}
+
+export const DEFAULT_LANES: Lanes = { list: ["opus", "fable", "sonnet"], fallback: "opus" };
+
+const LANE = /^[a-z0-9][a-z0-9.-]{0,31}$/;
+
+/** The lanes from the environment. A list with no usable name, or a default not in the list, falls back. */
+function lanesFrom(env: Record<string, string | undefined>): Lanes {
+  const list = (env.FRONTDESK_LANES ?? "").split(",").map((l) => l.trim()).filter((l) => LANE.test(l));
+  const use = list.length ? list : DEFAULT_LANES.list;
+  const want = env.FRONTDESK_DEFAULT_LANE?.trim();
+  return { list: use, fallback: want && use.includes(want) ? want : (use.includes(DEFAULT_LANES.fallback) ? DEFAULT_LANES.fallback : (use[0] as string)) };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -76,6 +95,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       effort: env.FRONTDESK_PROPOSAL_EFFORT ?? "medium",
       propose: env.FRONTDESK_PROPOSE ?? join(homedir(), ".claude/scripts/propose.sh"),
     },
+    lanes: lanesFrom(env),
     kit: {
       colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),
       css: env.FRONTDESK_KIT_CSS ?? join(homedir(), ".claude/scripts/pages/kit.css"),

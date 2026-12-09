@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb, type Writer } from "./cards.ts";
+import { DEFAULT_LANES, type Lanes } from "./config.ts";
 import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
@@ -48,6 +49,8 @@ export interface Deps {
   proposals?: ProposalConfig;
   /** The rules file that says which Mac folders the phone may open. Unset means opening files is off. */
   openRules?: string;
+  /** The kinds of model a card may ask for. Unset means the built-in list. */
+  lanes?: Lanes;
 }
 
 export class HttpError extends Error {
@@ -66,7 +69,14 @@ function json(body: unknown, status = 200): Response {
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-function parseCard(raw: unknown): NewCard {
+/** A lane the owner asked for, checked against the list; undefined when none was given. */
+function parseLane(v: unknown, lanes: Lanes): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string" || !lanes.list.includes(v)) throw new HttpError(400, "bad_lane", `lane must be one of ${lanes.list.join(", ")}`);
+  return v;
+}
+
+function parseCard(raw: unknown, lanes: Lanes): NewCard {
   if (typeof raw !== "object" || raw === null) throw new HttpError(400, "bad_card", "the body must be a JSON object");
   const b = raw as Record<string, unknown>;
   const id = b.id === undefined ? crypto.randomUUID() : b.id;
@@ -115,13 +125,17 @@ function parseCard(raw: unknown): NewCard {
     nonce: typeof b.nonce === "string" ? b.nonce : null,
     sig: (b.sig as NewCard["sig"]) ?? null,
     draft: b.draft === true,
+    // The lane is kept as asked, so changing the default later does not change cards already written.
+    lane: parseLane(b.lane, lanes) ?? lanes.fallback,
   };
 }
 
 /** The fields of an edit, each checked the same way a new card's are. */
-function parseEdit(raw: unknown): { text?: string; verb?: Verb; project?: string | null; session?: string | null } {
+function parseEdit(raw: unknown, lanes: Lanes): { text?: string; verb?: Verb; project?: string | null; session?: string | null; lane?: string } {
   const b = (raw ?? {}) as Record<string, unknown>;
-  const out: { text?: string; verb?: Verb; project?: string | null; session?: string | null } = {};
+  const out: { text?: string; verb?: Verb; project?: string | null; session?: string | null; lane?: string } = {};
+  const lane = parseLane(b.lane, lanes);
+  if (lane) out.lane = lane;
   if (b.text !== undefined) {
     if (typeof b.text !== "string" || b.text.trim() === "" || b.text.length > 8000) throw new HttpError(400, "bad_card", "text must be 1 to 8000 characters");
     out.text = b.text.trim();
@@ -212,8 +226,8 @@ function projects(cards: Card[], peers: Peer[], named: { path: string; name: str
  * Take one card in, whoever brought it: the dashboard, the phone, or the puller that
  * collects what the Pi held. A signed card is checked here; a card seen before is handed back.
  */
-export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys">, raw: unknown, writer?: Writer): Promise<{ card: Card; created: boolean }> {
-  const incoming = { ...parseCard(raw), writer };
+export async function takeCard(d: Pick<Deps, "store" | "loop" | "ownerKeys" | "lanes">, raw: unknown, writer?: Writer): Promise<{ card: Card; created: boolean }> {
+  const incoming = { ...parseCard(raw, d.lanes ?? DEFAULT_LANES), writer };
   if (incoming.sig) {
     const fields = { id: incoming.id, verb: incoming.verb, project: incoming.project ?? null, session: incoming.session ?? null, text: incoming.text, created: incoming.created as number, expires: incoming.expires as number, nonce: incoming.nonce as string };
     const checked = verifySignature(fields, incoming.sig, d.ownerKeys);
@@ -315,7 +329,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/health" && req.method === "GET") {
-      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, version: VERSION });
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, lanes: d.lanes ?? DEFAULT_LANES, version: VERSION });
     }
 
     if (path === "/api/cards" && write) {
@@ -472,7 +486,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // A signature covers the card as it was written, so a signed card is sent as it is or withdrawn.
       if (d.store.get(seg[2]).sig) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
       const b = await body(req);
-      const card = d.store.edit(seg[2], parseEdit(b), writerOf(req, d.hosts, b));
+      const card = d.store.edit(seg[2], parseEdit(b, d.lanes ?? DEFAULT_LANES), writerOf(req, d.hosts, b));
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });
     }
@@ -537,6 +551,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ card: d.store.get(seg[2]) });
     }
 
+    // The agent's last reply was only a receipt: the card goes back to being with the agent.
+    if (seg[1] === "cards" && seg[2] && seg[3] === "not-answer" && write) {
+      return json({ card: d.store.notAnswer(seg[2]) });
+    }
+
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
       return json({ card: await d.loop.close(seg[2]) });
     }
@@ -584,7 +603,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (path === "/api/projects" && req.method === "GET") {
       const peers = oneNameEach(await d.bus.peers().catch(() => [] as Peer[]));
-      return json({ projects: projects(d.store.list(), peers, d.store.places()), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
+      return json({ lanes: d.lanes ?? DEFAULT_LANES, projects: projects(d.store.list(), peers, d.store.places()), sessions: peers.filter((p) => p.live).map((p) => ({ alias: p.alias, cwd: p.cwd, status: p.status })) });
     }
 
     if (seg[1] === "projects" && seg[2] && seg[3] === "journal" && req.method === "GET") {

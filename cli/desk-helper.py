@@ -143,7 +143,7 @@ def place_of(word):
 WORDS = {"draft": "Draft", "unsorted": "Unsorted", "waiting": "Waiting", "pulled": "Pulled back", "blocked": "Blocked",
          "sent": "Sent", "seen": "Seen", "working": "Working", "gated": "Waiting on you", "answered": "Answered", "done": "Done"}
 TONE = {"gated": AMBER, "answered": GREEN, "unsorted": AMBER, "pulled": AMBER, "blocked": RED, "draft": DIM, "done": DIM}
-KINDS = {"note": "Note", "ask": "Question", "task": "Task", "steer": "Steer"}
+KINDS = {"note": "Note", "ask": "Question", "task": "Task", "steer": "Steer", "side": "Side task"}
 # What the owner has to act on, shown first and in this order.
 NEEDS_YOU = ("gated", "answered", "unsorted")
 
@@ -502,6 +502,8 @@ def cmd_add(args):
             body["project"] = place_of(args.project)
         if args.session:
             body["session"] = args.session
+        if args.lane:
+            body["lane"] = args.lane
         return post("/api/cards", body)
 
     made = saving(words, save)
@@ -524,6 +526,8 @@ def cmd_edit(args):
         body["verb"] = verb_of(args.verb)
     if args.project:
         body["project"] = place_of(args.project)
+    if args.lane:
+        body["lane"] = args.lane
     typed = " ".join(args.text).strip()
     if typed == "-":
         words = Words(sys.stdin.read().strip())
@@ -667,9 +671,9 @@ VERB_HELP = {
              [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
     "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work. Reading it marks its answer read on every screen; --json, the form scripts use, does not.",
              [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
-    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is task (default), note, ask or steer. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
+    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-l LANE] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is task (default), note, ask, steer or side (a side task the agent hands to a helper). LANE is the kind of model to use, such as opus or fable; the desk's default when left out. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
             [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add"]),
-    "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
+    "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--lane L] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
              [f"{PROGRAM} edit FD-12", f"{PROGRAM} edit FD-12 'better words'", f"{PROGRAM} edit FD-12 --project frontdesk"]),
     "send": (f"{PROGRAM} send FD-12 [-y] [--dry-run]", "Send a draft. Asks first; -y answers yes when there is no terminal.", [f"{PROGRAM} send FD-12", f"{PROGRAM} send FD-12 -y"]),
     "reply": (f"{PROGRAM} reply FD-12 [--dry-run] [text...]", "Send a follow-up on a card an agent has answered or holds. With no text, $EDITOR opens.",
@@ -905,7 +909,7 @@ def literal_word(word):
 
 
 # Short forms for the options typed most. -V stays the version.
-SHORT = {"--project": "-p", "--session": "-s", "--verb": "-v", "--draft": "-d"}
+SHORT = {"--project": "-p", "--session": "-s", "--verb": "-v", "--draft": "-d", "--lane": "-l"}
 
 
 def parsers():
@@ -935,8 +939,8 @@ def parsers():
 
     verb("list", cmd_list, "--project", "--state", "--all", "--json")
     verb("show", cmd_show, "--json", card=True)
-    verb("add", cmd_add, "--project", "--session", "--verb", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="task")
-    verb("edit", cmd_edit, "--verb", "--project", "--dry-run", text=True, card=True)
+    verb("add", cmd_add, "--project", "--session", "--verb", "--lane", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="task")
+    verb("edit", cmd_edit, "--verb", "--project", "--lane", "--dry-run", text=True, card=True)
     verb("send", cmd_send, "-y", "--dry-run", card=True)
     verb("close", cmd_close, "-y", "--dry-run", card=True)
     verb("reply", cmd_reply, "--dry-run", text=True, card=True)

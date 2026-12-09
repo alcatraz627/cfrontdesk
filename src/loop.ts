@@ -19,6 +19,7 @@ const KIND: Record<Verb, "inform" | "query" | "request"> = {
   ask: "query",
   task: "request",
   steer: "request",
+  side: "request",
 };
 
 /** A card that keeps bouncing is left held for the owner instead of being sent again. */
@@ -53,7 +54,7 @@ export function cardBody(card: Card): string {
 }
 
 function stamp(card: Card): Record<string, unknown> {
-  const base = { id: card.id, verb: card.verb, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
+  const base = { id: card.id, verb: card.verb, lane: card.lane, created: card.created, expires: card.expires, nonce: card.nonce, sig: card.sig };
   // A signed card carries everything its signature covers, so the receiving side can check it again.
   // A follow-up is typed later and is not signed, so it goes out with the signature left off.
   return card.sig ? { ...base, project: card.project, session: card.session, text: card.text } : base;

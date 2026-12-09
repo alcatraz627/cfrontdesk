@@ -114,6 +114,14 @@ describe("writing and reading cards", () => {
     expect(all.find((c) => c.text === "fix the importer").project).toBe("/work/alpha");
   });
 
+  test("a side task and a lane can be picked, and a lane the desk does not know is refused", async () => {
+    expect((await desk(["add", "-d", "-v", "side", "-l", "fable", "summarise the video"])).code).toBe(0);
+    const card = (await cards()).find((c) => c.text === "summarise the video");
+    expect([card.verb, card.lane]).toEqual(["side", "fable"]);
+    const bad = await desk(["add", "-d", "-l", "gpt-9", "x"]);
+    expect([bad.code, bad.err]).toEqual([1, expect.stringContaining("lane must be one of opus, fable, sonnet")]);
+  });
+
   test("alias flags after the verb belong to the words", async () => {
     using observer = recordPosts();
     for (const words of [["note", "about", "the", "--as", "flag"], ["--as=worker"], ["--", "--draft", "--as", "--help", "--"]]) {

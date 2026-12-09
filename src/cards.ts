@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-export const VERBS = ["note", "ask", "task", "steer"] as const;
+export const VERBS = ["note", "ask", "task", "steer", "side"] as const;
 export type Verb = (typeof VERBS)[number];
 
 export const STATES = [
@@ -36,7 +36,7 @@ const MOVES: Record<State, readonly State[]> = {
   routed: ["delivered", "claimed", "answered", "held", "closed", "expired"],
   delivered: ["claimed", "answered", "held", "routed", "closed"],
   claimed: ["answered", "held", "routed", "closed"],
-  answered: ["routed", "closed"],
+  answered: ["routed", "claimed", "closed"],
   closed: [],
   expired: ["closed"],
 };
@@ -69,6 +69,8 @@ export interface Card {
   needsOwner: { why: string; by: string; since: number } | null;
   /** Who last wrote a draft's words, so a draft the owner did not write is never sent as theirs unread. */
   writtenBy: (Writer & { ts: number }) | null;
+  /** Which kind of model the owner wants on it, such as opus or fable. Null on cards from before lanes existed. */
+  lane: string | null;
 }
 
 /**
@@ -138,6 +140,7 @@ export interface NewCard {
   draft?: boolean;
   /** Who wrote it; kept only for a draft. */
   writer?: Writer;
+  lane?: string | null;
 }
 
 /** One thing that happened to a card, for the "recent" view. */
@@ -184,6 +187,7 @@ interface CardRow {
   written_via: string | null;
   written_by: string | null;
   written_ts: number | null;
+  lane: string | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -206,6 +210,7 @@ function toCard(r: CardRow): Card {
     ref: r.ref,
     needsOwner: r.needs_since ? { why: r.needs_why ?? "", by: r.needs_by ?? "", since: r.needs_since } : null,
     writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
+    lane: r.lane ?? null,
   };
 }
 
@@ -260,6 +265,7 @@ export class CardStore {
     // An agent can mark a card as waiting on the owner: why, who said so, and since when.
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
+    if (!cols.some((c) => c.name === "lane")) this.db.exec("ALTER TABLE cards ADD COLUMN lane TEXT");
     const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
     // Each column is added on its own, so a restart partway through still ends with all three.
     for (const [name, type] of [["model", "TEXT"], ["effort", "TEXT"], ["cost_usd", "REAL"]]) {
@@ -382,8 +388,8 @@ export class CardStore {
     const w = c.draft && c.writer ? c.writer : null;
     this.db
       .query(
-        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, written_via, written_by, written_ts, ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
+        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, written_via, written_by, written_ts, lane, ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
       )
       .run(
         c.id,
@@ -400,6 +406,7 @@ export class CardStore {
         w?.via ?? null,
         w?.by ?? null,
         w ? t : null,
+        c.lane ?? null,
       );
     return { card: this.get(c.id), created: true };
   }
@@ -519,7 +526,7 @@ export class CardStore {
    * for the first time. Once a card has been sent, its words are what the agent
    * read, and changing them here would make the thread untrue.
    */
-  edit(id: string, to: { text?: string; verb?: Verb; project?: string | null; session?: string | null }, writer?: Writer): Card {
+  edit(id: string, to: { text?: string; verb?: Verb; project?: string | null; session?: string | null; lane?: string }, writer?: Writer): Card {
     const card = this.get(id);
     const unsent = card.state === "draft" || ((card.state === "captured" || card.state === "held") && card.attempts === 0);
     if (!unsent) throw new CardError("bad_move", `card ${id} has already gone out and cannot be edited`);
@@ -528,15 +535,33 @@ export class CardStore {
       this.db.query("UPDATE cards SET written_via = ?, written_by = ?, written_ts = ? WHERE id = ?").run(writer.via, writer.by, this.now(), id);
     }
     this.db
-      .query("UPDATE cards SET text = ?, verb = ?, project = ?, session = ?, updated = ? WHERE id = ?")
+      .query("UPDATE cards SET text = ?, verb = ?, project = ?, session = ?, lane = ?, updated = ? WHERE id = ?")
       .run(
         to.text ?? card.text,
         to.verb ?? card.verb,
         to.project === undefined ? card.project : to.project,
         to.session === undefined ? card.session : to.session,
+        to.lane ?? card.lane,
         this.now(),
         id,
       );
+    return this.get(id);
+  }
+
+  /**
+   * The owner says the agent's last reply was only a receipt ("on it"), not the answer.
+   *
+   * That reply is kept in the thread as progress, and the card goes back to being with the
+   * agent, so the next real reply answers it.
+   */
+  notAnswer(id: string): Card {
+    const card = this.get(id);
+    if (card.state !== "answered") throw new CardError("bad_move", `card ${id} is ${card.state}, not answered`);
+    const last = this.db.query("SELECT msg_id FROM entries WHERE card_id = ? AND kind = 'reply' ORDER BY ts DESC, rowid DESC LIMIT 1").get(id) as { msg_id: string } | null;
+    this.db.transaction(() => {
+      if (last) this.db.query("UPDATE entries SET kind = 'progress' WHERE msg_id = ?").run(last.msg_id);
+      this.move(id, "claimed");
+    })();
     return this.get(id);
   }
 

@@ -91,6 +91,61 @@ describe("verbs", () => {
     const note = mail.find((m: any) => m.contextPtr.card.id === "n");
     expect((await rig.peer.status(note.id, "user")).awaiting).toBeNull();
   });
+
+  test("a side task is a request, headed as a side task", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "sd", verb: "side", text: "summarise the latest video", session: "worker" });
+    const [m] = await inbox("worker");
+    expect(m.kind).toBe("request");
+    expect(m.body).toStartWith("Owner card sd (side)");
+  });
+});
+
+describe("lanes", () => {
+  test("a card gets the default lane unless one is picked, and the agent is told which", async () => {
+    await rig.session("worker", A);
+    expect((await rig.post("/api/cards", { id: "l1", verb: "task", text: "plain", session: "worker" })).json.card.lane).toBe("opus");
+    expect((await rig.post("/api/cards", { id: "l2", verb: "task", text: "hard one", session: "worker", lane: "fable" })).json.card.lane).toBe("fable");
+    const mail = await inbox("worker");
+    expect(mail.find((m: any) => m.contextPtr.card.id === "l2").contextPtr.card.lane).toBe("fable");
+    expect((await rig.get("/api/health")).json.lanes).toEqual({ list: ["opus", "fable", "sonnet"], fallback: "opus" });
+  });
+
+  test("a lane not on the list is refused, and a draft's lane can be changed", async () => {
+    const bad = await rig.post("/api/cards", { id: "l3", verb: "task", text: "x", lane: "gpt-9" });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error.code).toBe("bad_lane");
+    await rig.post("/api/cards", { id: "l4", verb: "task", text: "x", draft: true });
+    expect((await rig.post("/api/cards/l4/edit", { lane: "sonnet" })).json.card.lane).toBe("sonnet");
+    expect((await rig.post("/api/cards/l4/edit", { lane: "gpt-9" })).status).toBe(400);
+  });
+});
+
+describe("a receipt that is not an answer", () => {
+  test("goes back to the agent as progress, and the next reply answers the card", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "r1", verb: "task", text: "back up the photos", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "On it.", terminal: true });
+    await rig.app.loop.tick();
+    expect((await rig.get("/api/cards/r1")).json.card.state).toBe("answered");
+
+    const back = await rig.post("/api/cards/r1/not-answer", {});
+    expect(back.json.card.state).toBe("claimed");
+    expect((await rig.get("/api/cards/r1")).json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress"]);
+    expect((await rig.get("/api/waiting")).json.replies.map((r: any) => r.card.id)).not.toContain("r1");
+
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Done: 412 photos backed up.", terminal: true });
+    await rig.app.loop.tick();
+    const done = await rig.get("/api/cards/r1");
+    expect(done.json.card.state).toBe("answered");
+    expect(done.json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "reply"]);
+  });
+
+  test("is refused on a card that has no answer", async () => {
+    await rig.post("/api/cards", { id: "r2", verb: "task", text: "x" });
+    expect((await rig.post("/api/cards/r2/not-answer", {})).status).toBe(409);
+  });
 });
 
 describe("a card for a project", () => {
@@ -532,7 +587,7 @@ describe("guards the review asked for", () => {
   });
 
   test("the page's script and the library it imports are served as JavaScript", async () => {
-    for (const [path, word] of [["/app.js", "import"], ["/vendor/preact-htm.js", "export"]]) {
+    for (const [path, word] of [["/app.js", "import"], ["/vendor/preact-htm.js", "export"]] as const) {
       const r = await fetch(rig.app.url + path);
       expect(r.status).toBe(200);
       expect(r.headers.get("content-type")).toStartWith("text/javascript");
