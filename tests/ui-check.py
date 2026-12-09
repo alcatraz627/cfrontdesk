@@ -1291,6 +1291,14 @@ def redesign_notes(url, browser):
     row("Close all armed in one place does not stay armed for another place", "Confirm closing" in armed_here and shown == "Close all 1" and not closed, (armed_here, shown, closed))
     ctx.close()
 
+    # An answer can land between the two snapshots: the card is answered but the waiting list has no reply for it yet.
+    lagging = copy.deepcopy(FULL)
+    lagging["waiting"]["replies"] = []
+    ctx, page, mode, errors = open_page(browser, url, data=lagging)
+    tile_r1 = page.locator(".fd-group[data-group='new'] .fd-row[data-sel='card:r1']")
+    row("an answered card with no reply in the waiting list still draws as a new answer", tile_r1.count() == 1 and not errors and "Which port" in tile_r1.inner_text(), (errors, tile_r1.all_inner_texts()))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")
