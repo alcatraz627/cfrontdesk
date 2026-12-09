@@ -1141,7 +1141,13 @@ function listView(items) {
       ${body}
     </section>`;
   };
-  const more = (g) => by[g].length > FOLD ? html`<button type="button" class="kit-btn fd-morerows" aria-expanded=${String(!!state.more[g])} onClick=${() => { state.more[g] = !state.more[g]; drawAll(); }}>${icon('chevron', 'fd-chev')}${state.more[g] ? 'Show fewer' : (by[g].length - FOLD) + ' more'}</button>` : null;
+  // Folding a list while its picked card is in the hidden part first moves the pick to the last row still shown, or the list would open again.
+  const toggleMore = (g) => {
+    if (state.more[g] && by[g].slice(FOLD).some((it) => it.key === state.sel)) { state.more[g] = false; select(by[g][FOLD - 1].key); return; }
+    state.more[g] = !state.more[g];
+    drawAll();
+  };
+  const more = (g) => by[g].length > FOLD ? html`<button type="button" class="kit-btn fd-morerows" aria-expanded=${String(!!state.more[g])} onClick=${() => toggleMore(g)}>${icon('chevron', 'fd-chev')}${state.more[g] ? 'Show fewer' : (by[g].length - FOLD) + ' more'}</button>` : null;
   const tiles = (list) => list.map((it) => html`<${TileRow} key=${it.key} it=${it}/>`);
   const lines = (list, inHeld) => list.map((it) => html`<${LineRow} key=${it.key} it=${it} inHeld=${inHeld}/>`);
   const gact = (label, glyph, fn, o = {}) => html`<button type="button" class=${'kit-btn fd-gact' + (o.armed ? ' is-armed' : '')} data-act=${o.act} onClick=${fn}>${icon(glyph)}<span>${label}</span></button>`;

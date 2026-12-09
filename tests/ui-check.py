@@ -1423,6 +1423,23 @@ def redesign_notes(url, browser):
     shot(page, "capture-long-alias-dark-1024", full=False)
     ctx.close()
 
+    # Show fewer folds a list even while one of its hidden rows is the picked card.
+    many = copy.deepcopy(FULL)
+    for n in range(8):
+        many["cards"]["cards"].append(card(f"w{n}", "task", f"Working card {n}", "claimed", project=A, routedTo="ledger-2a", updated=NOW - 1000 - n * 10))
+    ctx, page, mode, errors = open_page(browser, url, data=many)
+    page.wait_for_timeout(300)
+    agents_rows = page.locator(".fd-group[data-group='agents'] .fd-row")
+    toggle = page.locator(".fd-group[data-group='agents'] .fd-morerows")
+    toggle.click()
+    opened = agents_rows.count()
+    agents_rows.nth(6).click()
+    toggle.click()
+    page.wait_for_timeout(200)
+    folded = page.locator(".fd-group[data-group='agents'] .fd-morerows").get_attribute("aria-expanded")
+    row("Show fewer folds a list while its seventh row is picked, and the pick moves to a visible row", opened > 6 and folded == "false" and agents_rows.count() == 6 and page.locator(".fd-group[data-group='agents'] .fd-row.is-sel").count() == 1, (opened, folded, agents_rows.count()))
+    ctx.close()
+
     # At Large text the open card's action row keeps every button inside the pane, in every theme and colour mode.
     for width in (390, 1024):
         for look in ("bento", "deck", "strips"):
