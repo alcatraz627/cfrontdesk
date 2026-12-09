@@ -78,11 +78,13 @@ const TEXT: Record<string, string> = {
 export function loadRules(file: string): { rules: OpenRules; problem: string | null } {
   if (!existsSync(file)) {
     try {
-      writeFileSync(file, JSON.stringify(DEFAULT_RULES, null, 2) + "\n", { mode: 0o600 });
-    } catch {
-      // A read-only home still opens files with the defaults.
+      // Written only if no file appeared meanwhile, so an owner's rules saved at the same moment are never replaced.
+      writeFileSync(file, JSON.stringify(DEFAULT_RULES, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+      return { rules: DEFAULT_RULES, problem: null };
+    } catch (e) {
+      // A read-only home opens files with the defaults; a file that just appeared is read below.
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") return { rules: DEFAULT_RULES, problem: null };
     }
-    return { rules: DEFAULT_RULES, problem: null };
   }
   const closed = (why: string) => ({ rules: { ...DEFAULT_RULES, roots: [] }, problem: `the phone can open no files until the rules file is fixed: ${why}` });
   try {
@@ -155,6 +157,12 @@ export function openPath(link: string, rules: OpenRules, home = homedir(), opts:
     } finally {
       dir.closeSync();
     }
+    // The folder read must still be the one checked: one swapped for a link meanwhile is refused.
+    try {
+      if (realpathSync(named) !== real || lstatSync(real).ino !== st.ino) throw new Error("moved");
+    } catch {
+      throw new OpenError("not_found", "that folder changed while it was being read; try again");
+    }
     const shown = seen
       // Hidden entries and secret-looking ones are left out of a listing, as they would be refused when opened.
       .filter((d) => !d.name.startsWith(".") && !looksSecret(join(real, d.name)) && !denied(join(real, d.name)))
@@ -201,7 +209,8 @@ export function openPath(link: string, rules: OpenRules, home = homedir(), opts:
     const wantText = !!lang && fst.size <= rules.maxTextBytes && !opts.bytes;
     if (!wantText && !opts.bytes) return { kind: "bytes", name, path: real, type: typeOf(name), size: fst.size, modified, raw: rawUrl(real) };
     const cap = wantText ? rules.maxTextBytes : rules.maxFileBytes;
-    const buf = Buffer.alloc(Math.min(fst.size, cap) + 1);
+    // Room for a file that grows while it is read, up to the cap, plus one byte to notice going over it.
+    const buf = Buffer.alloc(Math.min(cap, fst.size + 1024 * 1024) + 1);
     let got = 0;
     for (let n = 1; n > 0 && got < buf.length; got += n) n = readSync(fd, buf, got, buf.length - got, got);
     if (got > cap) throw new OpenError("too_large", "that file is too large to send to the phone");

@@ -94,6 +94,8 @@ describe("opening a path", () => {
     expect(refused(join(root, "Code/proj/pipe.txt"))).toBe("bad_path");
     writeFileSync(join(root, "Code", "proj", "terraform.tfstate"), "{}");
     expect(refused(join(root, "Code/proj/terraform.tfstate"))).toBe("secret");
+    writeFileSync(join(root, "Code", "proj", "terraform.tfvars.json"), "{}");
+    expect(refused(join(root, "Code/proj/terraform.tfvars.json"))).toBe("secret");
     const few = openPath(join(root, "Code/proj"), { ...rules, maxEntries: 1 }, root);
     expect(few.kind === "folder" && few.more).toBe(true);
   });
@@ -118,6 +120,8 @@ describe("opening a path", () => {
     expect(loadRules(file)).toEqual({ rules: DEFAULT_RULES, problem: null });
     writeFileSync(file, "{ broken");
     expect(loadRules(file)).toMatchObject({ rules: { roots: [] }, problem: expect.stringContaining("until the rules file is fixed") });
+    writeFileSync(file, JSON.stringify({ roots: ["~/Code/one"] }));
+    expect(loadRules(file).rules.roots).toEqual(["~/Code/one"]);
     writeFileSync(file, "[]");
     expect(loadRules(file).rules.roots).toEqual([]);
     writeFileSync(file, JSON.stringify({ roots: "~/Code/one-project" }));

@@ -29,7 +29,7 @@ const within = (child: string, parent: string): boolean => child === parent || c
 // Files that hold keys or passwords are never copied, even inside the project: a reply naming
 // one would otherwise put it on the owner's phone. Both the path as named and the real path are
 // checked, so a link named `.env`, or a project inside `.aws`, is refused too.
-const SECRET_NAME = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore|jks)|id_[a-z0-9]+(\.pub)?|\.npmrc|\.netrc|\.pypirc|\.mcp\.json|settings\.local\.json|\.git-credentials|\.pgpass|\.my\.cnf|\.s3cfg|\.vault-token|gradle\.properties|.*\.tfstate(\.backup)?|.*\.tfvars|(.*[-_.])?(secrets?|tokens?|credentials?|passwords?)([-_.].*)?)$/i;
+const SECRET_NAME = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore|jks)|id_[a-z0-9]+(\.pub)?|\.npmrc|\.netrc|\.pypirc|\.mcp\.json|settings\.local\.json|\.git-credentials|\.pgpass|\.my\.cnf|\.s3cfg|\.vault-token|gradle\.properties|.*\.tfstate(\.backup)?|.*\.tfvars(\.json)?|(.*[-_.])?(secrets?|tokens?|credentials?|passwords?)([-_.].*)?)$/i;
 // Folders: the dot-folders tools keep keys in, and folders named for secrets or credentials as a whole word.
 // "tokens" is left out here, since folders such as design-tokens are ordinary.
 const SECRET_DIR = /^(\.ssh|\.aws|\.gnupg|\.git|(.*[-_.])?(secrets?|credentials?)([-_.].*)?)$/i;
