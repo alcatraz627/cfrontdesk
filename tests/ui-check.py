@@ -1299,6 +1299,19 @@ def redesign_notes(url, browser):
     row("an answered card with no reply in the waiting list still draws as a new answer", tile_r1.count() == 1 and not errors and "Which port" in tile_r1.inner_text(), (errors, tile_r1.all_inner_texts()))
     ctx.close()
 
+    # Leaving a card marks the reply the pane drew, not a newer one a poll brought in that the pane has not drawn.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    newer = copy.deepcopy(FULL)
+    newer["waiting"]["replies"][0]["last"] = entry("r1", "m10", "reply", "worker-7c", "A newer answer the pane has not drawn.", 10)
+    mode["data"] = newer
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(400)
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    page.wait_for_timeout(300)
+    row("leaving a card marks only the reply its pane drew, not a newer one", marks_sent(mode) == [r1_mark], marks_sent(mode))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")

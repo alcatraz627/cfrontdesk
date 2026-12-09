@@ -341,11 +341,20 @@ function sendReads(marks) {
     .then(() => marks.forEach(dropRead), () => { /* tried again next load */ })
     .finally(() => clearTimeout(timer));
 }
+// The read mark of the reply the open pane actually drew: the thread's newest reply, or the list's latest
+// one until the thread arrives. A reply a poll brought in that the pane has not drawn yet is not marked.
+function shownMark(it) {
+  if (it.type !== 'card') return it.mark;
+  const thread = state.threads[it.card.id];
+  const reply = thread && thread.length ? thread.findLast((e) => e.kind === 'reply') : it.reply;
+  return reply && reply.msgId ? it.key + ':' + reply.msgId : it.mark;
+}
 const markSeen = (it) => {
   if (!it || !it.unread) return;
-  seen.add(it.mark);
-  holdRead(it.mark);
-  sendReads([it.mark]);
+  const mark = shownMark(it);
+  seen.add(mark);
+  holdRead(mark);
+  sendReads([mark]);
 };
 let syncing = false;
 function syncReads(onDesk) {
