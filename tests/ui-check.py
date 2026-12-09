@@ -1382,6 +1382,7 @@ def redesign_notes(url, browser):
     dlg = page.locator(".fd-settings[role=dialog]")
     tabs = dlg.locator("[role=tab]").all_inner_texts()
     row("the settings window opens from the bar with Appearance first and the search ready", dlg.is_visible() and tabs[0].strip().startswith("Appearance") and page.evaluate("document.activeElement.id") == "fd-settings-find", tabs)
+    page.wait_for_timeout(300)  # let the window finish fading in
     shot(page, "settings-appearance-dark-1440", full=False)
     page.keyboard.type("place")
     page.wait_for_timeout(100)
@@ -1410,6 +1411,7 @@ def redesign_notes(url, browser):
     ctx, page, mode, errors = open_page(browser, url, scheme="light")
     page.locator("#fd-settings-btn").click()
     row("text contrast holds in the settings window (light)", not (bad := page.evaluate(CONTRAST)), bad)
+    page.wait_for_timeout(300)  # let the window finish fading in
     shot(page, "settings-appearance-light-1440", full=False)
     ctx.close()
 
@@ -1428,6 +1430,9 @@ def theme_notes(url, browser):
             ok = page.evaluate(signs[look])
             bad = page.evaluate(CONTRAST)
             row(f"the {look} theme draws as itself, overflows nothing and keeps text readable ({scheme})", ok and over["page"] <= 0 and not over["controls"] and not bad, (ok, over, bad))
+            hidden = page.evaluate("""[...document.querySelectorAll('.fd-linetop > .fd-pip, .fd-linetop > .fd-with')]
+                .filter((e) => e.scrollWidth <= e.clientWidth + 1 && getComputedStyle(e).maskImage !== 'none').map((e) => e.textContent.trim())""")
+            row(f"row-head labels that fit are shown whole, not faded ({look}, {scheme})", not hidden, hidden)
             shot(page, f"theme-{look}-{scheme}-1440", full=False)
             shot(page, f"theme-{look}-{scheme}-1440-full", full=True)
             ctx.close()

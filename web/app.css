@@ -731,7 +731,8 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 #fd-view .fd-line:hover { background: var(--surface); }
 .fd-linetop { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; font-size: var(--fd-micro); color: var(--text-2); white-space: nowrap; }
 .fd-linetop > * { flex: none; }
-.fd-linetop > :is(.fd-pip, .fd-with) { flex: 0 1 auto; min-width: 0; overflow: hidden; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); }
+.fd-linetop > :is(.fd-pip, .fd-with) { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.fd-linetop > :is(.fd-pip, .fd-with).is-long { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); }
 .fd-linetop .fd-time { margin-left: auto; }
 .fd-linetop .fd-pip, .fd-linetop .fd-with { white-space: nowrap; }
 #fd-view .fd-line .fd-said { margin: 0; font: 400 calc(13px * var(--t))/1.45 var(--kit-sans); color: var(--text); white-space: normal; }
