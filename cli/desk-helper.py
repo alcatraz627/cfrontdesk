@@ -350,6 +350,13 @@ def cmd_show(args):
         print(json.dumps(data, indent=2))
         return
     print("\n".join(view(data, True, min(term_width(), 96) - 2 if sys.stdout.isatty() else 96)))
+    if not AGENT:
+        # The owner has now read this card's newest answer, on every screen. The mark matches the page's own.
+        last = next((e["msgId"] for e in reversed(data.get("thread") or []) if e.get("kind") == "reply"), "")
+        try:
+            post("/api/reads", {"marks": ["card:%s:%s" % (data["card"]["id"], last)]})
+        except DeskError:
+            pass
 
 
 def cmd_projects(args):
@@ -660,7 +667,7 @@ VERB_HELP = {
              [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
     "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work.",
              [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
-    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is note (default), ask, task or steer. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
+    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is task (default), note, ask or steer. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
             [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add"]),
     "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
              [f"{PROGRAM} edit FD-12", f"{PROGRAM} edit FD-12 'better words'", f"{PROGRAM} edit FD-12 --project frontdesk"]),
@@ -928,7 +935,7 @@ def parsers():
 
     verb("list", cmd_list, "--project", "--state", "--all", "--json")
     verb("show", cmd_show, "--json", card=True)
-    verb("add", cmd_add, "--project", "--session", "--verb", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="note")
+    verb("add", cmd_add, "--project", "--session", "--verb", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="task")
     verb("edit", cmd_edit, "--verb", "--project", "--dry-run", text=True, card=True)
     verb("send", cmd_send, "-y", "--dry-run", card=True)
     verb("close", cmd_close, "-y", "--dry-run", card=True)

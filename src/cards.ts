@@ -250,6 +250,9 @@ export class CardStore {
       CREATE TABLE IF NOT EXISTS places (
         path TEXT PRIMARY KEY, name TEXT, created INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS reads (
+        mark TEXT PRIMARY KEY, ts INTEGER NOT NULL
+      );
     `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
@@ -600,6 +603,21 @@ export class CardStore {
     for (const i of this.inbound(true)) {
       if (!keep.has(i.msgId)) this.db.query("UPDATE inbound SET answered = 1 WHERE msg_id = ?").run(i.msgId);
     }
+  }
+
+  /**
+   * What the owner has read, on any device: one mark per answer or question they opened.
+   * A mark names the card and its newest reply, so a newer reply is unread again.
+   */
+  reads(): string[] {
+    return (this.db.query("SELECT mark FROM reads ORDER BY ts, mark").all() as { mark: string }[]).map((r) => r.mark);
+  }
+
+  markRead(marks: string[]): void {
+    const add = this.db.query("INSERT OR IGNORE INTO reads (mark, ts) VALUES (?, ?)");
+    this.db.transaction(() => {
+      for (const m of marks) add.run(m, this.now());
+    })();
   }
 
   markInboundAnswered(msgId: string): void {

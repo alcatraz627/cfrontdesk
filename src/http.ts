@@ -505,6 +505,16 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ card: await d.loop.close(seg[2]) });
     }
 
+    if (path === "/api/reads" && req.method === "GET") return json({ reads: d.store.reads() });
+    if (path === "/api/reads" && write) {
+      const marks = ((await body(req)) as { marks?: unknown } | null)?.marks;
+      // A mark is the page's own short key (card:<id>:<reply id> or ask:<msg id>); anything else is refused whole.
+      if (!Array.isArray(marks) || marks.length === 0 || marks.length > 500 || !marks.every((m) => typeof m === "string" && m.length > 0 && m.length < 200 && m.isWellFormed()))
+        throw new HttpError(400, "bad_reads", "marks must be 1 to 500 short strings");
+      d.store.markRead(marks);
+      return json({ ok: true });
+    }
+
     if (path === "/api/waiting" && req.method === "GET") {
       const cards = d.store.list({ open: true });
       return json({
@@ -520,6 +530,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         gates: cards.filter((c) => c.needsOwner).sort((a, b) => (a.needsOwner?.since ?? 0) - (b.needsOwner?.since ?? 0)),
         // Where the clerk would put an unsorted card. Only shown; the owner applies it.
         hints: Object.fromEntries([...d.store.hints()].filter(([, hint]) => hint.project)),
+        // What the owner has opened on any device, so every screen agrees on what is new.
+        reads: d.store.reads(),
       });
     }
 

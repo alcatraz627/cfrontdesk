@@ -632,3 +632,19 @@ describe("places the owner names, and cards moved, copied and merged between the
     expect((await rig.post("/api/places/merge", { from: B, into: B })).status).toBe(400);
   });
 });
+
+describe("what the owner has read", () => {
+  test("a read mark is kept on the desk and shown to every screen through the waiting list", async () => {
+    expect((await rig.post("/api/reads", { marks: ["card:c1:msg-9", "ask:msg-4"] })).status).toBe(200);
+    await rig.post("/api/reads", { marks: ["card:c1:msg-9"] });
+    expect((await rig.get("/api/reads")).json.reads).toEqual(["ask:msg-4", "card:c1:msg-9"].sort());
+    expect((await rig.get("/api/waiting")).json.reads.sort()).toEqual(["ask:msg-4", "card:c1:msg-9"]);
+  });
+
+  test("anything but a short list of short marks is refused whole", async () => {
+    for (const marks of [[], "card:c1", [1], ["x".repeat(200)], Array(501).fill("m")]) {
+      expect((await rig.post("/api/reads", { marks })).status).toBe(400);
+    }
+    expect((await rig.get("/api/reads")).json.reads).toEqual([]);
+  });
+});

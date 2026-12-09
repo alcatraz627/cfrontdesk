@@ -110,7 +110,7 @@ describe("writing and reading cards", () => {
     const draft = await desk(["add", "--draft", "think about it"]);
     expect(draft.out).toContain("Draft");
     const all = await cards();
-    expect(all.map((c) => [c.verb, c.state === "draft", c.text])).toEqual(expect.arrayContaining([["task", false, "fix the importer"], ["note", true, "think about it"]]));
+    expect(all.map((c) => [c.verb, c.state === "draft", c.text])).toEqual(expect.arrayContaining([["task", false, "fix the importer"], ["task", true, "think about it"]]));
     expect(all.find((c) => c.text === "fix the importer").project).toBe("/work/alpha");
   });
 
@@ -585,5 +585,15 @@ describe("choosing where a new card goes", () => {
       await frame("finished 0", "Leave unsorted");
     });
     expect((await cards()).find((c) => c.text === "from an agent").state).toBe("draft");
+  });
+});
+
+describe("reading marks a card read everywhere", () => {
+  test("zdesk show marks the newest answer read for the owner, never for an agent", async () => {
+    await rig.post("/api/cards", { id: "r1", verb: "task", text: "read me", project: "/work/alpha" });
+    await desk(["--as", "worker", "show", "FD-1"]);
+    expect((await rig.get("/api/reads")).json.reads).toEqual([]);
+    expect((await desk(["show", "FD-1"])).code).toBe(0);
+    expect((await rig.get("/api/reads")).json.reads).toEqual(["card:r1:"]);
   });
 });
