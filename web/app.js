@@ -352,8 +352,9 @@ function sendReads(marks) {
     .then(() => marks.forEach(dropRead), () => { /* tried again next load */ })
     .finally(() => clearTimeout(timer));
 }
-// The reply each open pane drew in its answer block, by card key, recorded as the pane is drawn.
-// Only a reply that was drawn is ever marked read: a reply the list knows and the pane has not shown stays unread.
+// The reply each open pane drew in its answer block, by card key, recorded as the pane is drawn and cleared only
+// when the card is left. Only a reply that was drawn is ever marked read: a reply the list knows and the pane
+// has not shown stays unread.
 const drawn = new Map();
 function shownMark(it) {
   if (it.type !== 'card') return it.mark;
@@ -1797,7 +1798,9 @@ function detailBody(it) {
   const lead = at >= 0 ? said[at] : said[said.length - 1];
   const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
-  if (lead.kind === 'reply' && lead.msgId) drawn.set(it.key, lead.msgId); else drawn.delete(it.key);
+  // The record keeps the newest reply this pane has drawn. A progress note or a follow-up that takes the lead
+  // does not unsee it; only leaving the card clears it.
+  if (lead.kind === 'reply' && lead.msgId) drawn.set(it.key, lead.msgId);
   const receipt = it.stage === 'answered' && lead.kind === 'reply' && lead.msgId && it.reply && lead.msgId === it.reply.msgId;
   const newest = lead.kind === 'sent'
     ? html`<div class="fd-turn-you fd-newest">${turnWho(lead)}<div class="fd-said">${md(lead.body)}</div></div>`
