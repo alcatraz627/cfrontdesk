@@ -57,6 +57,24 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 .fd-search input { width: 14ch; font: inherit; font-size: var(--fd-small); color: var(--text); background: none; border: 0; outline: none; }
 .fd-search input::placeholder { color: var(--dim); }
 .fd-find-btn { display: none; }
+/* The rarely used controls sit in the bar. When the bar runs out of room they move under one More button,
+   and then search folds to its icon, so the bar stays one row at any width or text size (the page measures it). */
+.fd-bar-low { display: contents; }
+.fd-more-btn { display: none; }
+@media (min-width: 821px) {
+  .kit-bar { z-index: 9; }
+  .fd-bar { flex-wrap: nowrap; }
+  .fd-bar > *, .fd-bar-low > * { flex: none; }
+  .fd-bar.is-low .fd-more-btn { display: inline-flex; }
+  .fd-bar.is-low .fd-more-btn[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+  .fd-bar.is-low .fd-bar-low { display: none; position: absolute; top: calc(100% + 6px); right: 16px; z-index: 2; align-items: center; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+  .fd-bar.is-low.is-low-open .fd-bar-low { display: flex; }
+  .fd-bar.is-find .fd-find-btn { display: inline-flex; }
+  .fd-bar.is-find .fd-search { display: none; }
+  .fd-bar.is-find .fd-search.is-open, .fd-bar.is-find .fd-search:focus-within { display: flex; position: absolute; left: 16px; right: 16px; top: 50%; z-index: 2; transform: translateY(-50%); background: var(--surface); box-shadow: var(--shadow-md); }
+  .fd-bar.is-find .fd-search input { width: auto; flex: 1; }
+  .fd-bar.is-find .fd-search.is-open .fd-search-close { display: inline-flex; }
+}
 .fd-health { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fd-small); color: var(--text-2); white-space: nowrap; }
 .fd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
 .fd-health.is-ok .fd-dot { background: var(--ok-line); }

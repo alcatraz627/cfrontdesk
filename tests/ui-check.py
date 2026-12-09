@@ -1568,6 +1568,39 @@ def redesign_notes(url, browser):
                     shot(page, f"pane-large-{look}-{scheme}-{width}", full=False)
                 ctx.close()
 
+    # The top bar is one row at Large text, and with a card open every control in it still takes a click: what does not
+    # fit moves under More, and search folds to its icon. Phone layout (820 and under) keeps its own tab strip row,
+    # and its open card is a full-screen sheet by design, so there the controls are checked with no card open.
+    BAR = """() => { const bar = document.querySelector('.kit-bar').getBoundingClientRect();
+      const live = [...document.querySelectorAll('.kit-bar button, .kit-bar input')].filter(e => e.offsetParent && !e.closest('.fd-views'));
+      const tops = live.map(e => Math.round(e.getBoundingClientRect().top));
+      const blocked = live.filter(e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(hit && e.contains(hit)); }).map(e => e.id || e.className.slice(0, 20));
+      const views = [...document.querySelectorAll('.kit-bar .fd-viewtab')].map(e => Math.round(e.getBoundingClientRect().top));
+      return {height: Math.round(bar.height), spread: Math.max(...tops) - Math.min(...tops), blocked, viewSpread: Math.max(...views) - Math.min(...views), page: document.documentElement.scrollWidth - document.documentElement.clientWidth}; }"""
+    LOW = """() => [document.getElementById('fd-keys'), document.getElementById('fd-size'), document.getElementById('fd-settings-btn'), document.querySelector('[data-kit-theme]')]
+      .map(e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return [e.id || 'theme', !!e.offsetParent, !!(hit && e.contains(hit))]; })"""
+    for width in (1024, 821, 820):
+        for scheme in ("dark", "light"):
+            ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg", scheme=scheme)
+            if width > 820:
+                page.locator(".fd-row[data-sel='card:r1']").click()
+                page.wait_for_timeout(450)
+            bar = page.evaluate(BAR)
+            shot(page, f"bar-large-{scheme}-{width}", full=False)
+            ok = bar["spread"] <= 4 and bar["page"] <= 0 and not bar["blocked"] and (bar["height"] <= 70 or width <= 820)
+            low = None
+            if width > 820 and page.locator("#fd-bar-more").is_visible():
+                page.locator("#fd-bar-more").click()
+                page.wait_for_timeout(100)
+                shot(page, f"bar-more-open-large-{scheme}-{width}", full=False)
+                low = page.evaluate(LOW)
+                page.locator("#fd-settings-btn").click()
+                page.wait_for_timeout(250)
+                ok = ok and all(seen and clear for _, seen, clear in low) and page.locator(".fd-settings[role=dialog]").is_visible() and page.locator("#fd-bar-more").get_attribute("aria-expanded") == "false"
+            ok = ok and (low is not None or width <= 820)
+            row(f"at Large text the top bar is one row and every control in it takes a click ({width}, {scheme})", ok, (bar, low))
+            ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")

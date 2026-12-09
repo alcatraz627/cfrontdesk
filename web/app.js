@@ -1871,6 +1871,7 @@ function paint() {
     const again = was.isConnected ? was : document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]');
     if (again) again.focus({ preventScroll: true });
   }
+  fitBar();
   markClipped(document);
 }
 
@@ -1892,6 +1893,7 @@ function health(tone, words) {
   el.setAttribute('aria-label', words);
   // A broken broker is already the banner at the top, so the bar shows only its red dot.
   $('fd-health-text').textContent = tone === 'ok' || tone === 'bad' ? '' : words;
+  fitBar();
 }
 function drawAll() {
   paint();
@@ -1982,6 +1984,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
+    if (barEl().classList.contains('is-low-open')) { lowOpen(false); $('fd-bar-more').focus(); return; }
     if (menu.opts) { closeMenu(); return; }
     if (state.showMore) { state.showMore = false; drawAll(); return; }
     if (picker.opts) { closePicker(); return; }
@@ -2246,6 +2249,31 @@ $('fd-search-close').addEventListener('click', () => {
   searchOpen(false);
   $('fd-find').focus();
 });
+// The top bar is one row at every width and text size. When its controls do not fit, the rarely used ones
+// move under one More button, and then search folds to its icon. The page measures the bar and decides.
+function barEl() { return document.querySelector('.fd-bar'); }
+function lowOpen(open) {
+  barEl().classList.toggle('is-low-open', open);
+  $('fd-bar-more').setAttribute('aria-expanded', String(open));
+}
+function fitBar() {
+  const bar = barEl();
+  bar.classList.remove('is-low', 'is-find');
+  if (matchMedia('(min-width: 821px)').matches) {
+    const over = () => bar.scrollWidth > bar.clientWidth + 1;
+    if (over()) bar.classList.add('is-low');
+    if (over()) bar.classList.add('is-find');
+  }
+  if (!bar.classList.contains('is-low')) lowOpen(false);
+}
+$('fd-bar-more').addEventListener('click', () => lowOpen(!barEl().classList.contains('is-low-open')));
+$('fd-bar-low').addEventListener('click', (e) => {
+  const b = e.target instanceof Element ? e.target.closest('button') : null;
+  if (b && b.id !== 'fd-size' && !b.closest('#fd-size-menu')) lowOpen(false);
+});
+document.addEventListener('pointerdown', (e) => { if (e.target instanceof Element && !e.target.closest('#fd-bar-low, #fd-bar-more')) lowOpen(false); });
+window.addEventListener('resize', fitBar);
+if (document.fonts) document.fonts.ready.then(fitBar);
 $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(); });
 $('fd-settings-btn').addEventListener('click', openSettings);
 // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
