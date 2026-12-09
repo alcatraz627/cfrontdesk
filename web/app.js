@@ -1089,14 +1089,19 @@ function markAllRead(list) {
   drawAll();
 }
 // Close all takes two presses: the first arms it and says how many, the second closes them.
-// The armed press belongs to the exact cards it was armed for, so a change of place or of the read set disarms it.
+// An armed press is one press sequence: a change of place, of the read set or of view, or five seconds,
+// ends it for good. Every draw checks it, so nothing can bring an old arming back by returning to the same cards.
 const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + list.map((it) => it.card.id).sort().join(',');
+const closeArmed = () => typeof state.armed === 'string' && state.armed.startsWith('close-all:');
+let armedFor = 0;
+function disarmCloseAll() { if (closeArmed()) state.armed = null; }
 function closeAll(list) {
   const scope = closeScope(list);
   if (state.armed !== scope) {
     state.armed = scope;
+    const mine = ++armedFor;
     drawAll();
-    setTimeout(() => { if (state.armed === scope) { state.armed = null; drawAll(); } }, 5000);
+    setTimeout(() => { if (armedFor === mine && state.armed === scope) { state.armed = null; drawAll(); } }, 5000);
     return;
   }
   state.armed = null;
@@ -1851,6 +1856,7 @@ const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View]
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
+  if (closeArmed() && state.armed !== closeScope(now.shown.filter((it) => groupOf(it) === 'read'))) state.armed = null;
   if (state.data) $('fd-view').dataset.view = state.view;
   framePane();
   // Reordering rows moves their elements, and a row that changes group is a new element in its new
@@ -1874,7 +1880,7 @@ function ViewTabs() {
 }
 function setView(id) {
   const dir = Math.sign(VIEWS.findIndex((v) => v.id === id) - VIEWS.findIndex((v) => v.id === state.view));
-  state.view = id; store('fd-view', id); drawAll(); loadJournals(true);
+  state.view = id; store('fd-view', id); disarmCloseAll(); drawAll(); loadJournals(true);
   if (dir) moveIn($('fd-view'), dir * 16);
 }
 

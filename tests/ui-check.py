@@ -1304,6 +1304,29 @@ def redesign_notes(url, browser):
     row("Close all armed in one place does not stay armed for another place", "Confirm closing" in armed_here and shown == "Close all 1" and not closed, (armed_here, shown, closed))
     ctx.close()
 
+    # Arming ends for good: leaving the place and coming back within the five seconds does not bring it back.
+    ctx, page, mode, errors = open_page(browser, url, data=two)
+    page.locator(".fd-group[data-group='new'] [data-act='mark-all-read']").click()
+    page.wait_for_timeout(200)
+    close_btn = lambda: page.locator(".fd-group[data-group='read'] [data-act='close-all']")
+    page.locator(f".fd-placecard[data-place='{A}']").click()
+    close_btn().click()
+    page.wait_for_timeout(100)
+    armed_a = close_btn().inner_text()
+    page.locator(f".fd-placecard[data-place='{B}']").click()
+    page.wait_for_timeout(100)
+    page.locator(f".fd-placecard[data-place='{A}']").click()
+    page.wait_for_timeout(100)
+    back_a = close_btn().inner_text()
+    close_btn().click()
+    page.wait_for_timeout(300)
+    after_one = [q[0] for q in mode["posts"] if q[0].endswith("/close")]
+    close_btn().click()
+    page.wait_for_timeout(300)
+    after_two = [q[0] for q in mode["posts"] if q[0].endswith("/close")]
+    row("Close all armed in one place, left and returned to within five seconds, needs two fresh presses", "Confirm closing" in armed_a and back_a.startswith("Close all") and not after_one and after_two == ["cards/r1/close"], (armed_a, back_a, after_one, after_two))
+    ctx.close()
+
     # An answer can land between the two snapshots: the card is answered but the waiting list has no reply for it yet.
     lagging = copy.deepcopy(FULL)
     lagging["waiting"]["replies"] = []
