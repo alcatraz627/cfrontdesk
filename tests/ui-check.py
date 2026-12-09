@@ -1267,6 +1267,30 @@ def redesign_notes(url, browser):
     row("Close all clears the read cards in two presses, the first saying how many", "Close all 2" in before and "Confirm closing 2" in armed and none_yet and closed == ["cards/md1/close", "cards/r1/close"], (before, armed, closed))
     ctx.close()
 
+    # An armed Close all belongs to the cards it was armed for: arm it in one place, look at another, and one press closes nothing.
+    bill = card("b1", "ask", "Does the invoice job retry on a timeout?", "answered", project=B)
+    bill_thread = [entry("b1", "mb1", "sent", "user", bill["text"], 320), entry("b1", "mb2", "reply", "ledger-2a", "Yes, three times with a growing wait.", 280)]
+    THREADS["b1"] = bill_thread
+    two = copy.deepcopy(FULL)
+    two["waiting"]["replies"].append(dict(card=bill, last=bill_thread[1], thread=bill_thread))
+    two["cards"]["cards"].append(bill)
+    ctx, page, mode, errors = open_page(browser, url, data=two)
+    page.locator(".fd-group[data-group='new'] [data-act='mark-all-read']").click()
+    page.wait_for_timeout(200)
+    page.locator(f".fd-placecard[data-place='{A}']").click()
+    page.locator(".fd-group[data-group='read'] [data-act='close-all']").click()
+    page.wait_for_timeout(100)
+    armed_here = page.locator(".fd-group[data-group='read'] [data-act='close-all']").inner_text()
+    page.locator(f".fd-placecard[data-place='{B}']").click()
+    page.wait_for_timeout(100)
+    other = page.locator(".fd-group[data-group='read'] [data-act='close-all']")
+    shown = other.inner_text()
+    other.click()
+    page.wait_for_timeout(300)
+    closed = [q[0] for q in mode["posts"] if q[0].endswith("/close")]
+    row("Close all armed in one place does not stay armed for another place", "Confirm closing" in armed_here and shown == "Close all 1" and not closed, (armed_here, shown, closed))
+    ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")

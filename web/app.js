@@ -1062,11 +1062,14 @@ function markAllRead(list) {
   drawAll();
 }
 // Close all takes two presses: the first arms it and says how many, the second closes them.
+// The armed press belongs to the exact cards it was armed for, so a change of place or of the read set disarms it.
+const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + list.map((it) => it.card.id).sort().join(',');
 function closeAll(list) {
-  if (state.armed !== 'close-all') {
-    state.armed = 'close-all';
+  const scope = closeScope(list);
+  if (state.armed !== scope) {
+    state.armed = scope;
     drawAll();
-    setTimeout(() => { if (state.armed === 'close-all') { state.armed = null; drawAll(); } }, 4000);
+    setTimeout(() => { if (state.armed === scope) { state.armed = null; drawAll(); } }, 5000);
     return;
   }
   state.armed = null;
@@ -1127,7 +1130,7 @@ function listView(items) {
     unread.length ? gact('Mark all read', 'eye', () => markAllRead(by.new), { act: 'mark-all-read' }) : null));
   if (by.sort.length) out.push(sec('sort', html`<div class="fd-gbody">${tiles(lists.sort)}</div>`));
   if (by.read.length) {
-    const armed = state.armed === 'close-all';
+    const armed = state.armed === closeScope(by.read);
     out.push(sec('read', html`<div class="fd-gbody fd-deck">${lines(lists.read)}${more('read')}</div>`,
       gact(armed ? 'Confirm closing ' + by.read.length : 'Close all ' + by.read.length, 'check', () => closeAll(by.read), { act: 'close-all', armed })));
   }
