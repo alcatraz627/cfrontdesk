@@ -287,7 +287,7 @@ export class CardStore {
   /** Mark a card as waiting on the owner, or pass null to clear the mark. A closed card cannot be marked. */
   setNeedsOwner(id: string, mark: { why: string; by: string } | null): Card {
     const card = this.get(id);
-    if (mark && (card.state === "closed" || card.state === "expired" || card.state === "draft")) throw new CardError("bad_move", `card ${id} is ${card.state} and cannot wait on anyone`);
+    if (mark && (card.state === "closed" || card.state === "expired" || card.state === "draft")) throw new CardError("bad_move", `cannot mark card ${id} as needing you: it is ${card.state}`);
     this.db.query("UPDATE cards SET needs_why = ?, needs_by = ?, needs_since = ?, updated = ? WHERE id = ?").run(mark?.why ?? null, mark?.by ?? null, mark ? this.now() : null, mark || card.needsOwner ? this.now() : card.updated, id);
     return this.get(id);
   }

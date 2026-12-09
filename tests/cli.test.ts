@@ -105,6 +105,16 @@ describe("writing and reading cards", () => {
     expect(JSON.parse((await desk(["show", `FD-${ref}`, "--json"])).out).card.id).toBe("s1");
     expect((await desk(["show", "FD-9999"])).code).toBe(1);
   });
+
+  test("show leaves broker reminders and goal filings out of the thread, and --json keeps them", async () => {
+    await rig.post("/api/cards", { id: "n1", verb: "note", text: "quiet thread" });
+    rig.app.store.addEntry({ cardId: "n1", msgId: "goal-n1", kind: "notice", from: "frontdesk", body: "Filed as a row on goal ca34a3fee86e.", ts: Date.now() / 1000 });
+    const ref = (await cards()).find((c) => c.id === "n1").ref;
+    const shown = (await desk(["show", `FD-${ref}`])).out;
+    expect(shown).toContain("quiet thread");
+    expect(shown).not.toContain("ca34a3fee86e");
+    expect(JSON.parse((await desk(["show", `FD-${ref}`, "--json"])).out).thread.some((e: any) => e.kind === "notice")).toBe(true);
+  });
 });
 
 describe("changing cards", () => {
@@ -196,7 +206,7 @@ describe("changing cards", () => {
     await desk(["add", "--draft", "not out yet"]);
     const ref = `FD-${(await cards())[0].ref}`;
     const none = await desk(["reply", ref, "hello"]);
-    expect([none.code, none.err]).toEqual([1, expect.stringContaining("nobody to reply to")]);
+    expect([none.code, none.err]).toEqual([1, expect.stringContaining("no agent to reply to")]);
     await desk(["add", "--verb", "ask", "--project", "/work/alpha", "who is there"]);
     const out = (await cards()).find((c) => c.text === "who is there");
     const sent = await desk(["reply", `FD-${out.ref}`, "and", "then"]);

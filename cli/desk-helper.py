@@ -190,32 +190,33 @@ def row_text(card):
 
 
 def whereabouts(card):
+    """The one extra fact about where a card is, in the same few words the web page uses."""
     s = stage(card)
-    who = card.get("routedTo") or ""
-    who = "whoever is working in %s" % base(who[5:]) if who.startswith("proj:") else who
+    route = card.get("routedTo") or ""
+    who = "" if route.startswith("proj:") else route
     if s == "draft":
         w = card.get("writtenBy") or {}
-        return "Written by %s, not by you. Read it before you send it as yours." % (w.get("by") or "a program") if w.get("via") == "api" and w.get("by") != BY else "A draft. It goes nowhere until you send it."
+        if w.get("via") == "api" and w.get("by") != BY:
+            return "Written by %s, not you" % (w.get("by") or "a program")
+        return "Unsent draft"
     if s == "unsorted":
-        return "Not sorted into a place yet. `desk assign` puts it somewhere."
+        return "No place yet; desk assign sets one"
     if s == "waiting":
-        return "Waiting for someone to open %s. It goes out as soon as an agent starts there." % (base(card.get("project")) or "its place")
+        return "No agent in %s yet" % (base(card.get("project")) or "its place")
     if s == "pulled":
-        return "The session %swent away before answering. It goes out again when someone is back." % ((card.get("session") or "") + " ")
+        return "%s left" % (card.get("session") or "The session")
     if s == "blocked":
-        return "The message broker cannot be reached. This goes out when it is back."
+        return "Broker unreachable"
     if s == "sent":
-        return "Sent to %s. Not seen yet." % who if who else "Just added."
-    if s == "seen":
-        return "Seen by %s." % who
-    if s == "working":
-        return "Being worked on by %s." % who
+        return "Not opened yet"
+    if s in ("seen", "working"):
+        return "With %s" % who if who else WORDS[s]
     if s == "gated":
         n = card["needsOwner"]
-        return "%s cannot go on without you: %s" % (n["by"], n["why"])
+        return "Needs you (%s): %s" % (n["by"], n["why"])
     if s == "answered":
-        return "An answer came back."
-    return "Ran out of time before anyone took it." if card["state"] == "expired" else "Finished."
+        return "Answered"
+    return "Expired" if card["state"] == "expired" else "Done"
 
 
 def _title(text):
@@ -245,7 +246,9 @@ def field(label, value):
 
 def view(data, full, width=58):
     """A card and its thread as lines: a fixed top, then sections. `full` keeps the whole thread; the screen's pane trims it."""
-    card, thread = data["card"], data["thread"]
+    card = data["card"]
+    # Broker reminders and goal filings are bookkeeping, so the thread shows only what people and agents said, as the web page does.
+    thread = [e for e in data["thread"] if e["kind"] != "notice"]
     s = stage(card)
     place = card.get("project") or "none"
     if card.get("session"):
@@ -551,7 +554,7 @@ def cmd_close(args):
 def need_agent(card):
     """A reply goes to the agent that has the card, so a draft, a held or a finished card has nobody to hear it."""
     if card["state"] not in ("routed", "delivered", "claimed", "answered") or not card.get("routedTo"):
-        raise DeskError("FD-%d is %s and is not with an agent, so there is nobody to reply to." % (card["ref"], WORDS[stage(card)].lower()))
+        raise DeskError("FD-%d is %s, with no agent to reply to." % (card["ref"], WORDS[stage(card)].lower()))
 
 
 def cmd_reply(args):
