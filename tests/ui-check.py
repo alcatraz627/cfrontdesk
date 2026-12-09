@@ -141,6 +141,10 @@ def serve(page, mode):
             return route.fulfill(content_type="application/json", body=json.dumps(dict(models=["haiku", "sonnet"])))
         if req.method == "POST":
             mode["posts"].append((path, json.loads(req.post_data or "{}")))
+            # A test can hold back the answer to one kind of write, to act on the page while it is out.
+            if mode.get("hold") and path.endswith(mode["hold"]):
+                mode["held"] = (route, json.loads(req.post_data or "{}"))
+                return
             if path.endswith("proposal/draft"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(draft=PROPOSAL)))
             if path == "places":
@@ -592,6 +596,28 @@ def review_notes(url, browser):
     edits = posts_to(mode, "cards/dr1/edit")
     toast = page.locator("#fd-sent").inner_text()
     row("a place added from a draft goes on that draft after another card is opened", edits[-1:] and edits[-1][1].get("project") == "~/Code/delta" and edits[-1][1].get("text") == DRAFT["text"] and "Added the place delta." in toast, (edits, toast))
+    ctx.close()
+
+    # A follow-up that comes back late clears only what it sent, never a newer message written meanwhile.
+    ctx, page, mode, errors = open_page(browser, url, hold="/followup")
+    box = "#fd-detail textarea[data-draft='detail']"
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.locator(box).fill("first thought")
+    page.locator("#fd-detail .fd-reply-foot .fd-send").click()
+    for _ in range(40):
+        if "held" in mode:
+            break
+        page.wait_for_timeout(50)
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.locator(box).fill("second thought")
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    route, _ = mode.pop("held")
+    route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True)))
+    page.wait_for_timeout(300)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    kept = page.locator(box).input_value()
+    row("a late follow-up leaves a newer unsent message in its card's box", kept == "second thought", kept)
     row("no script errors in the review findings", not errors, errors)
     ctx.close()
 

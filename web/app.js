@@ -1051,12 +1051,13 @@ function ReplyBox({ keep, placeholder, label, send }) {
     if (blank || busy) return;
     setBusy(true);
     setErr('');
-    const text = area.current.value.trim();
-    try { await send(text); }
+    const sent = area.current.value;
+    try { await send(sent.trim()); }
     catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
+    // Only what was sent is cleared: a newer message written while this one was out stays.
+    if ((replies.get(keep) || '') === sent) replies.delete(keep);
+    if (area.current && area.current.value === sent) { area.current.value = ''; setBlank(true); }
     // The box may have closed while the message was out; the desk still reads the change straight away.
-    replies.delete(keep);
-    if (area.current) { area.current.value = ''; setBlank(true); }
     refresh();
     setBusy(false);
   };
@@ -1357,12 +1358,15 @@ function paint() {
   now.shown = visible(now.items);
   if (state.data) $('fd-view').dataset.view = state.view;
   framePane();
-  // A row that changes group (Out with agents to Needs you) is a new element in its new group, so the
-  // keyboard is put back on the same card when the one it was on left the page.
+  // Reordering rows moves their elements, and a row that changes group is a new element in its new
+  // group; either way the browser drops focus, so the keyboard is put back on the same card.
   const was = document.activeElement;
   const sel = was && was.closest && was.closest('#fd-view') && was.dataset.sel;
   for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
-  if (sel && !was.isConnected) { const again = document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]'); if (again) again.focus({ preventScroll: true }); }
+  if (sel && (!document.activeElement || document.activeElement === document.body)) {
+    const again = was.isConnected ? was : document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]');
+    if (again) again.focus({ preventScroll: true });
+  }
   markClipped(document);
 }
 
