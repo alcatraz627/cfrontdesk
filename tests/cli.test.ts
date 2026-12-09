@@ -403,7 +403,7 @@ describe("how it fails and how it is installed", () => {
       const help = await desk(["help", verb]);
       expect([help.code, help.err]).toEqual([0, ""]);
       expect(help.out).toContain("desk " + (verb === "help" ? "list" : verb));
-      if (verb === "examples") expect(help.out).toContain("desk add --draft");
+      if (verb === "examples") expect(help.out).toContain("desk add -d");
       expect(help.out.trim().split("\n").length).toBeGreaterThan(3);
       expect(await desk([verb, "--help"])).toEqual(help);
     }
@@ -506,5 +506,52 @@ describe("the screen's steps", () => {
   test("an empty desk still has a row to draw, so the screen never opens blank", async () => {
     const rows = await desk(["--__rows"]);
     expect([rows.code, rows.out]).toEqual([0, expect.stringContaining("ctrl-n")]);
+  });
+});
+
+describe("choosing where a new card goes", () => {
+  test("short flags write the same card as the long ones", async () => {
+    const short = JSON.parse((await desk(["add", "--json", "-v", "task", "-p", "/work/alpha", "fix", "it"])).out);
+    expect([short.verb, short.project]).toEqual(["task", "/work/alpha"]);
+    const draft = JSON.parse((await desk(["add", "--json", "-d", "later"])).out);
+    expect(draft.state).toBe("draft");
+  });
+
+  test("help for add lists the kinds and the places the desk knows", async () => {
+    await desk(["add", "-p", "/work/alpha", "seed a place"]);
+    const help = await desk(["help", "add"]);
+    expect(help.out).toContain("note, ask, task, steer");
+    expect(help.out).toContain("PLACES (-p)");
+    expect(help.out).toContain("/work/alpha");
+  });
+
+  test("at a terminal, add with no place opens a list and sends the card where the owner picks", async () => {
+    await desk(["add", "-p", "/work/alpha", "seed a place"]);
+    await withTerminal(["sh", "-c", '"$1" add hello there; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+      await frame("Leave unsorted");
+      key("alpha");
+      key("Enter");
+      await frame("finished 0");
+    });
+    const made = (await cards()).find((c) => c.text === "hello there");
+    expect(made.project).toBe("/work/alpha");
+    expect(made.state).not.toBe("draft");
+  });
+
+  test("Esc on the list leaves the card unsorted, as before", async () => {
+    await desk(["add", "-p", "/work/alpha", "seed a place"]);
+    await withTerminal(["sh", "-c", '"$1" add just a note; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+      await frame("Leave unsorted");
+      key("Escape");
+      await frame("finished 0");
+    });
+    expect((await cards()).find((c) => c.text === "just a note").project).toBeNull();
+  });
+
+  test("an agent at a terminal never gets the list and saves a draft", async () => {
+    await withTerminal(["sh", "-c", 'CLAUDECODE=1 "$1" add from an agent; echo "finished $?"; read hold', "sh", DESK], async (_key, frame) => {
+      await frame("finished 0", "Leave unsorted");
+    });
+    expect((await cards()).find((c) => c.text === "from an agent").state).toBe("draft");
   });
 });

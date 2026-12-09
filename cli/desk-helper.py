@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -438,10 +439,43 @@ def verb_of(word):
     return word
 
 
+def pick_place():
+    """Ask the owner where a new card goes, on an fzf list of the desk's places.
+
+    Returns a folder, "draft", or None for unsorted (also what Esc means). Without fzf, or
+    when the desk cannot list its places, nothing is asked and the card goes unsorted.
+    """
+    if not shutil.which("fzf"):
+        print(paint(DIM, f"unsorted. {PROGRAM} add -p PLACE picks a place."), file=sys.stderr)
+        return None
+    try:
+        known = call("GET", "/api/projects")["projects"]
+    except DeskError:
+        return None
+    rows = ["%s\t%s\t%s" % (p["slug"], p["path"], ", ".join(x["alias"] for x in p["live"]) or "no live session") for p in known]
+    rows += ["unsorted\t\tLeave unsorted", "draft\t\tKeep as a draft"]
+    picked = subprocess.run(["fzf", "--reverse", "--height=40%", "--delimiter=\t", "--with-nth=1,3", "--prompt=place > ",
+                             "--header=enter: send there   esc: leave unsorted"],
+                            input="\n".join(rows), stdout=subprocess.PIPE, text=True)
+    if picked.returncode != 0 or not picked.stdout.strip():
+        return None
+    slug, path = (picked.stdout.rstrip("\n").split("\t") + [""])[:2]
+    if slug == "draft" and not path:
+        return "draft"
+    return path or None
+
+
 def cmd_add(args):
     words = text_from(args, "", "new-card")
     if not words.text:
         raise DeskError("nothing written, so no card was made")
+    piped = " ".join(args.text).strip() == "-" or not sys.stdin.isatty()
+    if not AGENT and not args.project and not args.draft and not piped and sys.stdout.isatty() and not STATE["dry"]:
+        where = pick_place()
+        if where == "draft":
+            args.draft = True
+        elif where:
+            args.project = where
 
     def save():
         body = {"verb": verb_of(args.verb), "text": words.text, "by": BY, "draft": AGENT or args.draft}
@@ -614,8 +648,8 @@ VERB_HELP = {
              [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
     "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work.",
              [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
-    "add": (f"{PROGRAM} add [--project P] [--session S] [--verb V] [--draft] [--json] [--dry-run] [text...]", "Write a card. V is note (default), ask, task or steer. Agents always save drafts. Owners send at once unless they pass --draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
-            [f"{PROGRAM} add --project frontdesk --verb task 'fix the search box'", f"{PROGRAM} add --draft 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add --verb ask -", f"{PROGRAM} add"]),
+    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is note (default), ask, task or steer. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
+            [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add"]),
     "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
              [f"{PROGRAM} edit FD-12", f"{PROGRAM} edit FD-12 'better words'", f"{PROGRAM} edit FD-12 --project frontdesk"]),
     "send": (f"{PROGRAM} send FD-12 [-y] [--dry-run]", "Send a draft. Asks first; -y answers yes when there is no terminal.", [f"{PROGRAM} send FD-12", f"{PROGRAM} send FD-12 -y"]),
@@ -640,6 +674,15 @@ def cmd_help(args):
     if verb in VERB_HELP:
         use, what, ex = VERB_HELP[verb]
         print("%s\n\n%s\n\n%s\n%s" % (paint(BOLD, use), textwrap.fill(what, 78), paint(HEADING_COLOR, "EXAMPLES"), "\n".join("  " + paint(CYAN, e) for e in ex)))
+        if verb in ("add", "edit"):
+            print("\n%s\n  %s" % (paint(HEADING_COLOR, "KINDS (-v)"), ", ".join(KINDS)))
+        if verb in ("add", "edit", "assign", "list"):
+            try:
+                known = call("GET", "/api/projects")["projects"]
+            except DeskError:
+                known = None
+            if known is not None:
+                print("\n%s\n%s" % (paint(HEADING_COLOR, "PLACES (-p)"), "\n".join("  %-*s %s" % (max(len(k["slug"]) for k in known), p["slug"], paint(DIM, p["path"])) for p in known) or "  none yet"))
         return
     if verb and verb != "all":
         raise BadArgument(f"no command {verb}")
@@ -842,6 +885,10 @@ def literal_word(word):
     return word.lstrip("\0")
 
 
+# Short forms for the options typed most. -V stays the version.
+SHORT = {"--project": "-p", "--session": "-s", "--verb": "-v", "--draft": "-d"}
+
+
 def parsers():
     """One argument parser per command. Each reads options before or after its words (`edit FD-12 --verb task better`)."""
     p = {}
@@ -858,7 +905,9 @@ def parsers():
         for flag in flags:
             if flag in ("--all", "--json", "--draft", "-y", "--dry-run"):
                 dest = "yes" if flag == "-y" else flag.lstrip("-").replace("-", "_")
-                s.add_argument(flag, action="store_true", dest=dest)
+                s.add_argument(*([SHORT[flag]] if flag in SHORT else []), flag, action="store_true", dest=dest)
+            elif flag in SHORT:
+                s.add_argument(SHORT[flag], flag, dest=flag.lstrip("-"), type=literal_word)
             else:
                 s.add_argument(flag, dest=flag.lstrip("-"), type=literal_word)
         s.add_argument("-h", "--help", action="store_true", dest="want_help")
