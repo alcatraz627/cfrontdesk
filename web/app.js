@@ -1897,6 +1897,8 @@ function paint() {
   // The bento grid places each group by name; the areas follow which groups are on the desk.
   $('fd-view').style.setProperty('--fd-areas', state.view === 'list' && now.areas ? now.areas : 'none');
   syncCapture();
+  // The card pane may have just become a column, so the list column's room is checked again.
+  applyWidths();
   if (sel && (!document.activeElement || document.activeElement === document.body)) {
     const again = was.isConnected ? was : document.querySelector('#fd-view [data-sel="' + CSS.escape(sel) + '"]');
     if (again) again.focus({ preventScroll: true });
@@ -2380,12 +2382,41 @@ const PANES = {
   detail: { prop: '--fd-detail-w', min: 320, max: 760, el: () => $('fd-detail'), side: 'right', label: 'Card width' },
 };
 const widths = (() => { try { return JSON.parse(localStorage.getItem('fd-widths') || '{}'); } catch (e) { return {}; } })();
-for (const id of Object.keys(widths)) if (PANES[id]) document.documentElement.style.setProperty(PANES[id].prop, widths[id] + 'px');
+for (const id of Object.keys(widths)) if (!PANES[id]) delete widths[id];
+const isColumn = (el) => !!el && !el.hidden && el.getClientRects().length > 0 && getComputedStyle(el).position !== 'fixed' && matchMedia('(min-width: 821px)').matches;
+// The list column always keeps room for the capture box at the current text size: the widest of its controls
+// that cannot wrap (the kinds, each chip, the Send row), plus the box's and the column's own padding.
+function middleNeed() {
+  const cap = document.querySelector('.fd-capture');
+  if (!cap || !cap.getClientRects().length) return 0;
+  const parts = [...cap.querySelectorAll('.fd-kinds, .fd-capture-top > button, .fd-capture-foot')].filter((e) => e.offsetParent);
+  const sides = (el) => { const cs = getComputedStyle(el); return parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth); };
+  return Math.ceil(Math.max(160, ...parts.map((e) => e.scrollWidth)) + sides(cap) + sides($('fd-main')));
+}
+const middleSpare = () => $('fd-main').getBoundingClientRect().width - middleNeed();
+// Puts the chosen widths on the page, then narrows the card pane and then the rail as far as the list column needs,
+// for this window and text size. What was chosen stays stored, so a wider window gives it back.
+function applyWidths() {
+  const root = document.documentElement.style;
+  for (const [id, p] of Object.entries(PANES)) { if (widths[id] === undefined) root.removeProperty(p.prop); else root.setProperty(p.prop, widths[id] + 'px'); }
+  for (const id of ['detail', 'rail']) {
+    const p = PANES[id];
+    const short = -middleSpare();
+    if (short <= 0) return;
+    if (!isColumn(p.el())) continue;
+    root.setProperty(p.prop, Math.max(p.min, Math.floor(p.el().getBoundingClientRect().width - short)) + 'px');
+  }
+}
 function setWidth(id, px) {
   const p = PANES[id];
-  if (px === null) { delete widths[id]; document.documentElement.style.removeProperty(p.prop); }
-  else { widths[id] = Math.round(Math.max(p.min, Math.min(p.max, px))); document.documentElement.style.setProperty(p.prop, widths[id] + 'px'); }
+  if (px === null) delete widths[id];
+  else {
+    // A drag stops where the list column would get too narrow for the capture box.
+    const room = isColumn(p.el()) ? p.el().getBoundingClientRect().width + middleSpare() : p.max;
+    widths[id] = Math.round(Math.max(p.min, Math.min(p.max, room, px)));
+  }
   try { localStorage.setItem('fd-widths', JSON.stringify(widths)); } catch (e) { /* private mode */ }
+  applyWidths();
   syncHandles();
 }
 // Each handle sits on its pane's inner edge, and only while that pane is a column beside the list.
@@ -2508,6 +2539,7 @@ window.addEventListener('resize', () => markClipped(document));
 
 syncSize();
 drawAll();
+addEventListener('resize', applyWidths);
 addEventListener('resize', syncHandles);
 new ResizeObserver(syncHandles).observe($('fd-shell'));
 new MutationObserver(syncHandles).observe($('fd-detail'), { attributes: true, attributeFilter: ['hidden'] });
