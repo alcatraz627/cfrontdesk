@@ -559,6 +559,11 @@ export class CardStore {
     return this.get(id);
   }
 
+  /** The agent's newest reply on a card, or null when it has not replied. */
+  newestReply(id: string): { msg_id: string } | null {
+    return this.db.query("SELECT msg_id FROM entries WHERE card_id = ? AND kind = 'reply' ORDER BY ts DESC, rowid DESC LIMIT 1").get(id) as { msg_id: string } | null;
+  }
+
   /**
    * The owner says the agent's last reply was only a receipt ("on it"), not the answer.
    *
@@ -568,7 +573,7 @@ export class CardStore {
   notAnswer(id: string, seen: string): Card {
     const card = this.get(id);
     if (card.state !== "answered") throw new CardError("bad_move", `card ${id} is ${card.state}, not answered`);
-    const last = this.db.query("SELECT msg_id FROM entries WHERE card_id = ? AND kind = 'reply' ORDER BY ts DESC, rowid DESC LIMIT 1").get(id) as { msg_id: string } | null;
+    const last = this.newestReply(id);
     // Only the reply the owner was looking at is set aside; a newer one may be the real answer.
     if (!last || last.msg_id !== seen) throw new CardError("bad_move", `card ${id} has a newer reply than the one you read`);
     this.db.transaction(() => {

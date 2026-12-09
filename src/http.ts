@@ -573,6 +573,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
+      const b = (await body(req)) as Record<string, unknown>;
+      // A close made from a reply the owner read stops if a newer reply has landed since.
+      if (typeof b.seen === "string" && b.seen && d.store.newestReply(seg[2])?.msg_id !== b.seen) {
+        throw new HttpError(409, "newer_reply", "a newer reply has come in; read it before closing");
+      }
       return json({ card: await d.loop.close(seg[2]) });
     }
 

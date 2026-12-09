@@ -1136,7 +1136,7 @@ function closeAll(list) {
       // A newer reply that lands while the closes are going out leaves its card open and new.
       const it = findItem('card:' + id);
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') continue;
-      await api('/api/cards/' + id + '/close', {});
+      try { await api('/api/cards/' + id + '/close', { seen: msgId }); } catch (e) { continue; }
       n += 1;
     }
     if (n) flash(n === 1 ? 'Closed 1 card.' : 'Closed ' + n + ' cards.');
