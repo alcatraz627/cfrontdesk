@@ -665,7 +665,7 @@ SUMMARY = [
 VERB_HELP = {
     "list": (f"{PROGRAM} list [--project P] [--state S] [--all] [--json | --plain]", "Open cards, the ones that need you first. Without --all, finished cards are left out.",
              [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
-    "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work.",
+    "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work. Reading it marks its answer read on every screen; --json, the form scripts use, does not.",
              [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
     "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is task (default), note, ask or steer. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
             [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add"]),

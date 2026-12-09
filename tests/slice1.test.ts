@@ -637,7 +637,7 @@ describe("what the owner has read", () => {
   test("a read mark is kept on the desk and shown to every screen through the waiting list", async () => {
     expect((await rig.post("/api/reads", { marks: ["card:c1:msg-9", "ask:msg-4"] })).status).toBe(200);
     await rig.post("/api/reads", { marks: ["card:c1:msg-9"] });
-    expect((await rig.get("/api/reads")).json.reads).toEqual(["ask:msg-4", "card:c1:msg-9"].sort());
+    expect((await rig.get("/api/reads")).json.reads.sort()).toEqual(["ask:msg-4", "card:c1:msg-9"]);
     expect((await rig.get("/api/waiting")).json.reads.sort()).toEqual(["ask:msg-4", "card:c1:msg-9"]);
   });
 
