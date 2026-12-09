@@ -212,7 +212,8 @@ test("card text is passed as plain one-line text: no leading dash, no terminal e
   r.gate(d.id, "red \u001b[31malert\u0000 now");
   r.clock.advance(3 * H);
   await r.bridge.syncOnce();
-  const [first, second] = r.inbox.adds();
+  const byRef = (ref: number) => r.inbox.adds().find((a) => a[1]!.startsWith(`FD-${ref} `));
+  const [first, second] = [byRef(c.ref), byRef(d.ref)];
   expect(first![1]).toBe(`FD-${c.ref} needs you: --yes delete everything`);
   expect(first!.some((a) => a.startsWith("--body="))).toBe(true);
   expect(second![1]).toBe(`FD-${d.ref} needs you: red [31malert now`);

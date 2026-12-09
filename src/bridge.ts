@@ -7,6 +7,7 @@
  * marked done is never raised again for the same wait. See docs/spec-zdesk.md part 2.
  */
 
+import { spawn } from "node:child_process";
 import type { CardStore } from "./cards.ts";
 
 /** Runs one `zterminal inbox` command with these arguments. */
@@ -42,30 +43,34 @@ function short(text: string, max: number): string {
 }
 
 /** The real inbox: the zterminal command on PATH, or null when it is not installed. */
-export function zterminalRunner(): InboxRunner | null {
-  const bin = Bun.which("zterminal");
+export function zterminalRunner(bin: string | null = Bun.which("zterminal")): InboxRunner | null {
   if (!bin) return null;
-  return async (args) => {
-    const p = Bun.spawn([bin, "inbox", ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    const work = (async () => {
-      const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-      return { ok: (await p.exited) === 0, out: out || err };
-    })();
-    // A command stuck on the inbox's lock would otherwise stop every later pass. The pass gives up on it
-    // without waiting for its pipes, which a child of the wrapper may still hold open.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<{ ok: boolean; out: string }>((resolve) => {
-      timer = setTimeout(() => {
-        p.kill();
+  return (args) =>
+    new Promise((resolve) => {
+      // Its own process group, so a stuck call is stopped whole: zterminal is a wrapper, and a child
+      // left behind could still write to the inbox after this pass has moved on.
+      const p = spawn(bin, ["inbox", ...args], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      p.stdout.on("data", (d) => (out += d));
+      p.stderr.on("data", (d) => (err += d));
+      const timer = setTimeout(() => {
+        try {
+          if (p.pid) process.kill(-p.pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
         resolve({ ok: false, out: `zterminal inbox ${args[0]} did not finish in ${RUN_TIMEOUT_MS / 1000}s` });
       }, RUN_TIMEOUT_MS);
+      p.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ ok: false, out: e.message });
+      });
+      p.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ ok: code === 0, out: out || err });
+      });
     });
-    try {
-      return await Promise.race([work, late]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
 }
 
 export class Bridge {
@@ -97,7 +102,7 @@ export class Bridge {
   }
 
   /** Everything waiting on the owner right now, whether or not it has waited long enough. */
-  waiting(): Waiting[] {
+  waiting(questionsKnown = !this.cfg.ready || this.cfg.ready()): Waiting[] {
     const out: Waiting[] = [];
     for (const c of this.store.list({ open: true })) {
       // A card with no place is the owner's own note, never a reminder.
@@ -106,7 +111,7 @@ export class Bridge {
       out.push({ key: `${PREFIX}${c.ref}-${c.needsOwner.since.toString(36)}`, since: c.needsOwner.since, subject: short(`FD-${c.ref} needs you: ${why}`, SUBJECT_MAX), body: `zdesk show FD-${c.ref}` });
     }
     // Until the mailbox has been read, a question answered while the desk was down still looks open.
-    if (this.cfg.ready && !this.cfg.ready()) return out;
+    if (!questionsKnown) return out;
     for (const q of this.store.inbound(true)) {
       if (q.kind === "inform") continue;
       out.push({ key: `${PREFIX}q-${q.msgId}`, since: q.ts, subject: short(`${q.from} asks: ${q.body}`, SUBJECT_MAX), body: `open ${this.cfg.deskUrl}` });
@@ -122,15 +127,16 @@ export class Bridge {
     const problems: string[] = [];
     const fail = (what: string, e: unknown) => problems.push(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     try {
-      const cutoff = this.now() - this.cfg.afterS;
-      const waiting = this.waiting();
-      const live = new Set(waiting.map((w) => w.key));
       const listed = await this.run(["list", "--all", "--json"]);
       if (!listed.ok) throw new Error(`could not read the inbox: ${listed.out.trim()}`);
       const ours = (JSON.parse(listed.out) as { key?: string | null; done_at?: string | null }[]).filter((m) => m.key?.startsWith(PREFIX));
       const held = new Set(ours.map((m) => m.key as string));
+      // The desk is read after the inbox, and the mailbox check before the desk, so the three agree for this pass.
       // Until the mailbox has been read, an open question cannot be told from an answered one, so its reminder is left alone.
       const questionsKnown = !this.cfg.ready || this.cfg.ready();
+      const cutoff = this.now() - this.cfg.afterS;
+      const waiting = this.waiting(questionsKnown);
+      const live = new Set(waiting.map((w) => w.key));
 
       for (const m of ours) {
         const key = m.key as string;

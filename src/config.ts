@@ -68,7 +68,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     bridge: {
       enabled: env.FRONTDESK_BRIDGE !== "0",
       afterH: Number.isFinite(Number(env.FRONTDESK_BRIDGE_AFTER_H)) && Number(env.FRONTDESK_BRIDGE_AFTER_H) > 0 ? Number(env.FRONTDESK_BRIDGE_AFTER_H) : 2,
-      everyMs: Number(env.FRONTDESK_BRIDGE_EVERY_MS ?? 300000),
+      // A value that is not a number of at least a second falls back to five minutes rather than polling nonstop.
+      everyMs: Number(env.FRONTDESK_BRIDGE_EVERY_MS) >= 1000 ? Number(env.FRONTDESK_BRIDGE_EVERY_MS) : 300000,
     },
     proposals: {
       models: (env.FRONTDESK_PROPOSAL_MODELS ?? "haiku,sonnet,opus").split(",").map((m) => m.trim()).filter(Boolean),
