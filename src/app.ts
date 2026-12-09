@@ -6,6 +6,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { Bridge, zterminalRunner, type InboxRunner } from "./bridge.ts";
 import { join } from "node:path";
 import { CardStore } from "./cards.ts";
 import { Clerk } from "./clerk.ts";
@@ -22,11 +23,12 @@ export interface App {
   store: CardStore;
   loop: Loop;
   puller: Puller;
+  bridge: Bridge | null;
   url: string;
   stop(): void;
 }
 
-export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources } = {}): App {
+export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources; inbox?: InboxRunner | null } = {}): App {
   const store = new CardStore(cfg.dbPath);
   const clerk = cfg.clerk.enabled ? new Clerk(store, { ...cfg.clerk, cwd: cfg.home }) : undefined;
   const files = new Files(store, join(cfg.home, "files"));
@@ -56,18 +58,24 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
   puller = new Puller(cfg.pi, (raw) => takeCard({ store, loop, ownerKeys: cfg.ownerKeys }, raw));
+  // Tests pass their own inbox; only a running desk reaches for the real zterminal.
+  const inbox = opts.inbox !== undefined ? opts.inbox : opts.autoTick !== false ? zterminalRunner() : null;
+  const bridge = cfg.bridge.enabled && inbox ? new Bridge(store, inbox, { afterS: cfg.bridge.afterH * 3600, deskUrl: `http://${cfg.host}:${server.port}` }) : null;
   if (opts.autoTick !== false) {
     loop.start(cfg.tickMs);
     puller.start(cfg.pi.everyMs);
+    bridge?.start(cfg.bridge.everyMs);
   }
   return {
     store,
     loop,
     puller,
+    bridge,
     url: `http://${cfg.host}:${server.port}`,
     stop() {
       loop.stop();
       puller.stop();
+      bridge?.stop();
       void server.stop(true);
       store.close();
     },

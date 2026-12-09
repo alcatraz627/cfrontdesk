@@ -56,7 +56,7 @@ The verbs stay the same: `list`, `show`, `add`, `edit`, `send`, `reply`, `close`
 - The bad-flag test reads stderr and finds no argparse text.
 - `smoke.sh -- zdesk` passes, and the 74-row audit is written to `docs/zdesk-audit.md`.
 
-## Part 2: bridge into the zterminal inbox (needs your yes)
+## Part 2: bridge into the zterminal inbox
 
 The inbox is for things that cannot move without you and will still be waiting tomorrow. It is never a feed of desk activity, so most cards never reach it.
 

@@ -250,6 +250,9 @@ export class CardStore {
       CREATE TABLE IF NOT EXISTS places (
         path TEXT PRIMARY KEY, name TEXT, created INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS inbox_raised (
+        key TEXT PRIMARY KEY, raised_at INTEGER NOT NULL
+      );
     `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
@@ -596,6 +599,20 @@ export class CardStore {
     for (const i of this.inbound(true)) {
       if (!keep.has(i.msgId)) this.db.query("UPDATE inbound SET answered = 1 WHERE msg_id = ?").run(i.msgId);
     }
+  }
+
+  /** The reminders this desk has put in the owner's terminal inbox and not yet taken back. */
+  raisedKeys(): Set<string> {
+    const rows = this.db.query("SELECT key FROM inbox_raised").all() as { key: string }[];
+    return new Set(rows.map((r) => r.key));
+  }
+
+  markRaised(key: string): void {
+    this.db.query("INSERT OR REPLACE INTO inbox_raised (key, raised_at) VALUES (?, ?)").run(key, this.now());
+  }
+
+  forgetRaised(key: string): void {
+    this.db.query("DELETE FROM inbox_raised WHERE key = ?").run(key);
   }
 
   markInboundAnswered(msgId: string): void {

@@ -34,6 +34,8 @@ export interface Config {
   goalLink: boolean;
   /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
   clerk: { enabled: boolean; bin: string; model: string; effort: string; usageGate: string; dailyUsd: number };
+  /** Reminders in the terminal inbox for what still needs the owner after `afterH` hours. */
+  bridge: { enabled: boolean; afterH: number; everyMs: number };
   /** Drafting a gcc proposal from a card: the models the owner may pick, the effort, and the script that files it. */
   proposals: { models: string[]; effort: string; propose: string };
 }
@@ -62,6 +64,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       // The clerk stands down for the rest of the day once it has spent this much.
       // A value that is not a positive number, such as "$0.25", falls back to the default rather than switching the cap off.
       dailyUsd: Number.isFinite(Number(env.FRONTDESK_CLERK_DAILY_USD)) && Number(env.FRONTDESK_CLERK_DAILY_USD) > 0 ? Number(env.FRONTDESK_CLERK_DAILY_USD) : 0.25,
+    },
+    bridge: {
+      enabled: env.FRONTDESK_BRIDGE !== "0",
+      afterH: Number.isFinite(Number(env.FRONTDESK_BRIDGE_AFTER_H)) && Number(env.FRONTDESK_BRIDGE_AFTER_H) > 0 ? Number(env.FRONTDESK_BRIDGE_AFTER_H) : 2,
+      everyMs: Number(env.FRONTDESK_BRIDGE_EVERY_MS ?? 300000),
     },
     proposals: {
       models: (env.FRONTDESK_PROPOSAL_MODELS ?? "haiku,sonnet,opus").split(",").map((m) => m.trim()).filter(Boolean),
