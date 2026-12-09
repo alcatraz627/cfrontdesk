@@ -1995,6 +1995,9 @@ async function refresh() {
 
 // keys
 
+// Every surface that opens over the page: the settings window, the small menus, the place picker, the text size
+// menu, the bar's More, and an open card's More.
+const surfaceOpen = () => !!(state.settings || menu.opts || picker.opts || state.showMore || !$('fd-size-menu').hidden || barEl().classList.contains('is-low-open'));
 function move(dir) {
   if (!state.order.length) return;
   const i = state.order.indexOf(state.sel);
@@ -2023,15 +2026,15 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-  // Inside a menu the arrows move between its items and no page shortcut fires.
-  if (t instanceof Element && t.closest('.fd-menu, .fd-more-menu')) return;
-  // Inside the text size menu the arrows move between sizes and no page shortcut fires.
+  // Inside the text size menu the arrows move between sizes.
   if (t instanceof Element && t.closest('#fd-size-menu')) {
     const items = [...$('fd-size-menu').querySelectorAll('[role^="menuitem"]')];
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step) { e.preventDefault(); items[(items.indexOf(t) + step + items.length) % items.length].focus(); }
     return;
   }
+  // While any menu, picker or popover is open, keys belong to it, wherever focus is: no page shortcut fires.
+  if (surfaceOpen() || (t instanceof Element && t.closest('.fd-menu, .fd-more-menu'))) return;
   const it = state.sel ? findItem(state.sel) : null;
   const k = e.key;
   // A held key must not work through several cards: the owner reads each one first.
