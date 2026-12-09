@@ -61,7 +61,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       usageGate: env.FRONTDESK_USAGE_GATE ?? join(homedir(), ".claude/scripts/cron/usage-gate.sh"),
       // The clerk stands down for the rest of the day once it has spent this much.
       // A value that is not a positive number, such as "$0.25", falls back to the default rather than switching the cap off.
-      dailyUsd: Number(env.FRONTDESK_CLERK_DAILY_USD) > 0 ? Number(env.FRONTDESK_CLERK_DAILY_USD) : 0.25,
+      dailyUsd: Number.isFinite(Number(env.FRONTDESK_CLERK_DAILY_USD)) && Number(env.FRONTDESK_CLERK_DAILY_USD) > 0 ? Number(env.FRONTDESK_CLERK_DAILY_USD) : 0.25,
     },
     proposals: {
       models: (env.FRONTDESK_PROPOSAL_MODELS ?? "haiku,sonnet,opus").split(",").map((m) => m.trim()).filter(Boolean),

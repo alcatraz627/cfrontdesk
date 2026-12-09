@@ -122,7 +122,9 @@ describe("the clerk", () => {
   test("a failed call keeps its cost, a cap that is not a number falls back, and a half-done upgrade finishes", () => {
     const failed = readRun(JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.021, modelUsage: { "claude-haiku-5-5": {} } }), { model: "haiku", effort: "low" }, 10, false);
     expect(failed).toMatchObject({ ok: false, costUsd: 0.021, model: "claude-haiku-5-5" });
+    expect(readRun(JSON.stringify({ result: "words", total_cost_usd: 0.001 }), { model: "haiku", effort: "low" }, 10, true)).toMatchObject({ ok: true, text: "words", costUsd: 0.001 });
     expect(loadConfig({ FRONTDESK_CLERK_DAILY_USD: "$0.25" }).clerk.dailyUsd).toBe(0.25);
+    expect(loadConfig({ FRONTDESK_CLERK_DAILY_USD: "1e309" }).clerk.dailyUsd).toBe(0.25);
     expect(loadConfig({ FRONTDESK_CLERK_DAILY_USD: "0.5" }).clerk.dailyUsd).toBe(0.5);
     const path = join(mkdtempSync(join(tmpdir(), "fd-hints-")), "db.sqlite");
     new CardStore(path).close();

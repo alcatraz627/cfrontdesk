@@ -132,7 +132,7 @@ export class Clerk {
     const left = this.left();
     if (left < MIN_CALL_USD) {
       this.stood = "paused";
-      this.lastNote = `Paused: today's spend reached $${this.cfg.dailyUsd.toFixed(2)}.`;
+      this.lastNote = `Paused: under $${MIN_CALL_USD} left of today's $${this.cfg.dailyUsd.toFixed(2)}.`;
       return;
     }
     this.busy = true;

@@ -669,7 +669,7 @@ def main(url, browser):
     rtext = page.locator("#fd-view").inner_text()
     row("a broker reminder in Recent reads as words, with no message id or routing word", "Still not answered" in rtext and "msg-" not in rtext and "proj:" not in rtext and "NO REPLY" not in rtext, rtext[:200])
     row("a goal filing in Recent shows the card's words, not the goal's id", "Filed on the goal" in rtext and "ca34a3fee86e" not in rtext, rtext[:300])
-    row("a filed proposal in Recent says so and keeps its receipt", "Filed as a proposal" in rtext and "prop-20261209-120000-ab" in rtext, rtext[:400])
+    row("a filed proposal in Recent says so and keeps its receipt", "gcc proposal\n" in rtext and "prop-20261209-120000-ab" in rtext, rtext[:400])
     page.keyboard.press("/")
     page.keyboard.type("Still not answered")
     page.wait_for_timeout(150)

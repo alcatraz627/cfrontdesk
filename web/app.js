@@ -813,10 +813,12 @@
     if (e.kind === 'notice' && e.about !== 'proposal') return 'Still not answered';
     return e.body;
   }
+  // What a Recent row can be found by: the words it shows as they read on screen, plus what was said, except a broker reminder's raw text.
+  const searchable = (e) => (plain(eventWords(e)) + ' ' + (e.kind === 'notice' ? '' : plain(e.body)) + ' ' + e.card.text + ' ' + e.from).toLowerCase();
   function recentView() {
     const all = (state.data && state.data.recent) || [];
     const q = state.query.trim().toLowerCase();
-    const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || (eventWords(e) + ' ' + e.card.text + ' ' + e.from).toLowerCase().includes(q)));
+    const list = all.filter((e) => (!state.filter || (state.filter === 'unsorted' ? !e.card.project : e.card.project === state.filter)) && (!q || searchable(e).includes(q)));
     state.order = [...new Set(list.map((e) => 'card:' + e.card.id))];
     if (!list.length) return [empty('Nothing has happened yet. Cards and answers are listed here as they come.')];
     const out = [];
@@ -824,7 +826,7 @@
     for (const e of list) {
       const d = dayWord(e.ts);
       if (d !== day) { day = d; out.push(h('h2', { class: 'fd-day' }, d)); }
-      const [ic, word] = e.about === 'goal' ? ['goal', 'Filed on the goal'] : e.about === 'proposal' ? ['goal', 'Filed as a proposal'] : HAPPENED[e.kind] || HAPPENED.sent;
+      const [ic, word] = e.about === 'goal' ? ['goal', 'Filed on the goal'] : e.about === 'proposal' ? ['goal', 'gcc proposal'] : HAPPENED[e.kind] || HAPPENED.sent;
       const key = 'card:' + e.card.id;
       const lead = e.kind === 'reply' || e.kind === 'progress' ? e.from + ' ' + word : word;
       out.push(h('article', { class: 'fd-event' + (state.sel === key ? ' is-sel' : ''), 'data-sel': key, tabindex: '0', on: { click: () => select(key), keydown: (ev) => { if (ev.key === 'Enter') select(key, { focus: true }); } } },

@@ -44,8 +44,8 @@ export function readRun(out: string, asked: { model: string; effort: string }, m
     return { ok: exitOk, text: out, model: asked.model, effort: asked.effort, costUsd: null, ms };
   }
   const result = (Array.isArray(parsed) ? [...parsed].reverse().find((e) => e && e.type === "result") : parsed) as Record<string, any> | undefined;
-  // Only the CLI's own result event counts; any other JSON is the model's words printed as they are.
-  if (!result || typeof result !== "object" || result.type !== "result") return { ok: exitOk, text: out, model: asked.model, effort: asked.effort, costUsd: null, ms };
+  // The CLI's reply is its result event, or any object carrying a result string; other JSON is the model's words printed as they are.
+  if (!result || typeof result !== "object" || (result.type !== "result" && typeof result.result !== "string")) return { ok: exitOk, text: out, model: asked.model, effort: asked.effort, costUsd: null, ms };
   const model = Object.keys(result.modelUsage ?? {})[0] ?? asked.model;
   // A call that failed can still have cost money, such as one stopped at its budget, so the cost is kept either way.
   const cost = typeof result.total_cost_usd === "number" ? result.total_cost_usd : null;
