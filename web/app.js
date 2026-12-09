@@ -456,24 +456,6 @@ async function addFiles(area, files) {
   }
   area.focus();
 }
-// Any writing box takes files three ways: pasted, dropped, or picked with the Attach button.
-function takesFiles(area) {
-  area.addEventListener('paste', (e) => { const fs = [...(e.clipboardData ? e.clipboardData.files : [])]; if (fs.length) { e.preventDefault(); addFiles(area, fs); } });
-  area.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); area.classList.add('is-drop'); } });
-  area.addEventListener('dragleave', () => area.classList.remove('is-drop'));
-  area.addEventListener('drop', (e) => { area.classList.remove('is-drop'); const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])]; if (fs.length) { e.preventDefault(); addFiles(area, fs); } });
-}
-function writeTools(area) {
-  const pick = h('input', { type: 'file', multiple: true, hidden: true, 'aria-hidden': 'true', tabindex: '-1' });
-  pick.addEventListener('change', () => { addFiles(area, [...pick.files]); pick.value = ''; });
-  const view = h('div', { class: 'fd-preview', hidden: true, 'aria-live': 'polite' });
-  const show = h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-pressed': 'false', 'aria-label': 'Preview', 'data-tip': 'Preview how it will read' }, iconEl('eye'), h('span', {}, 'Preview'));
-  const redraw = () => { if (!view.hidden) view.replaceChildren(area.value.trim() ? mdEl(area.value) : h('p', { class: 'fd-quiet' }, 'Nothing written yet.')); };
-  show.addEventListener('click', () => { view.hidden = !view.hidden; show.setAttribute('aria-pressed', String(!view.hidden)); redraw(); });
-  area.addEventListener('input', redraw);
-  takesFiles(area);
-  return [h('div', { class: 'fd-tools' }, h('button', { type: 'button', class: 'kit-btn fd-tool', 'aria-label': 'Attach', 'data-tip': 'Attach a file, or paste or drop one', on: { click: () => pick.click() } }, iconEl('clip'), h('span', {}, 'Attach')), show, pick), view];
-}
 function copyRef(card) {
   const word = refWord(card);
   (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
@@ -491,25 +473,160 @@ function openRef(n) {
 
 // the capture box
 
-function drawKinds() {
-  $('fd-kinds').replaceChildren(...KINDS.map((k) => h('button', {
-    type: 'button', role: 'radio', class: 'kit-btn fd-kind', 'aria-checked': String(k.verb === state.verb), 'data-tip': k.help, 'data-tip-start': true,
-    on: { click: () => setVerb(k.verb, true) },
-  }, iconEl(k.icon), h('span', {}, k.word))));
-  // The marks the box understands, each with its word; the kinds explain themselves on hover.
-  $('fd-hint').replaceChildren(...KINDS.slice(1).map((k) => h('span', { class: 'fd-hint-item' }, kbdEl(k.mark), k.word)), h('span', { class: 'fd-hint-item' }, kbdEl('@'), 'Place'), h('span', { class: 'fd-hint-item' }, kbdEl('---'), 'Next card'));
-}
-function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawKinds(); drawPlace(); if (focus) $('fd-text').focus(); }
+function setVerb(verb, focus) { state.verb = verb; store('fd-verb', verb); drawCapture(); if (focus) $('fd-text').focus(); }
+function setPlace(place) { state.place = place; store('fd-place', place); drawCapture(); }
 
-function drawPlace() {
-  $('fd-place-name').textContent = placeName(state.place);
-  // The empty box says what kind of card it will be and where it will go.
-  $('fd-text').placeholder = 'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later');
-  // With no place chosen nothing goes out, so the button does not claim to send.
-  syncSend();
-  $('fd-place-tile').replaceChildren(tileEl(state.place ? state.place.project : null, 'is-small'));
+// Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
+function readMarks() {
+  const box = $('fd-text');
+  let v = box.value;
+  const kind = KINDS.find((k) => v.startsWith(k.mark + ' '));
+  if (kind) { v = v.slice(2); setVerb(kind.verb, false); }
+  const at = v.match(/^@([A-Za-z0-9._-]+)\s/);
+  if (at) {
+    const want = at[1].toLowerCase();
+    const projects = (state.data && state.data.projects) || [];
+    const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
+    const sess = projects.flatMap((p) => p.live.map((s) => ({ project: p.path, session: s.alias }))).find((s) => s.session.toLowerCase().startsWith(want));
+    if (proj || sess) { setPlace(proj ? { project: proj.path, session: null } : sess); v = v.slice(at[0].length); }
+  }
+  if (v !== box.value) box.value = v;
+  store('fd-scratch', box.value);
 }
-function setPlace(place) { state.place = place; store('fd-place', place); drawPlace(); }
+// A line of three or more dashes splits what you wrote into separate cards.
+// Each piece may start with its own kind mark and @place; one without them takes the box's.
+function pieces(text) {
+  const projects = (state.data && state.data.projects) || [];
+  return text.split(/^[ \t]*-{3,}[ \t]*$/m).map((s) => s.trim()).filter(Boolean).map((s) => {
+    let verb = state.verb;
+    let place = state.place;
+    const kind = KINDS.find((k) => s.startsWith(k.mark + ' '));
+    if (kind) { verb = kind.verb; s = s.slice(2).trimStart(); }
+    const at = s.match(/^@([A-Za-z0-9._-]+)\s/);
+    if (at) {
+      const want = at[1].toLowerCase();
+      const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
+      const sess = projects.flatMap((p) => p.live.map((x) => ({ project: p.path, session: x.alias }))).find((x) => x.session.toLowerCase().startsWith(want));
+      if (proj || sess) { place = proj ? { project: proj.path, session: null } : sess; s = s.slice(at[0].length).trim(); }
+    }
+    return { verb, place, text: s };
+  }).filter((p) => p.text);
+}
+let sending = false;
+async function submit(asDraft) {
+  const box = $('fd-text');
+  const text = box.value.trim();
+  if (!text || sending) return;
+  sending = true;
+  drawCapture();
+  const all = pieces(text);
+  if (all.length > 1) {
+    // Several cards go one at a time; whatever did not go stays in the box to try again.
+    let done = 0;
+    try {
+      for (const p of all) {
+        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, draft: asDraft });
+        done += 1;
+      }
+      box.value = '';
+      flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
+    } catch (e) {
+      box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
+      flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
+    }
+    store('fd-scratch', box.value);
+    refresh();
+    sending = false;
+    drawCapture();
+    return;
+  }
+  try {
+    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
+    box.value = '';
+    store('fd-scratch', '');
+    const word = kindOf(state.verb).word;
+    flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
+    refresh();
+  } catch (e) {
+    flash('Not sent. ' + e.message, true);
+  }
+  sending = false;
+  drawCapture();
+  box.focus();
+}
+
+// Typing FD- in the capture box offers the cards it could mean; Enter or Tab writes the number in.
+const suggest = { picks: [], at: 0, asked: false };
+const numberBeforeCaret = (ta) => /(^|[\s(])FD-(\d*)$/i.exec(ta.value.slice(0, ta.selectionStart));
+function findSuggestions() {
+  const m = numberBeforeCaret($('fd-text'));
+  suggest.picks = m ? buildItems().filter((it) => it.type === 'card' && String(it.card.ref).startsWith(m[2])).sort((a, b) => b.card.ref - a.card.ref).slice(0, 6) : [];
+  suggest.at = Math.min(suggest.at, Math.max(0, suggest.picks.length - 1));
+  suggest.asked = true;
+  drawCapture();
+}
+function pickSuggest(i) {
+  const it = suggest.picks[i];
+  const ta = $('fd-text');
+  if (!it) return;
+  const head = ta.value.slice(0, ta.selectionStart).replace(/FD-\d*$/i, refWord(it.card) + ' ');
+  // Picking in the middle of a number replaces the whole number, not just the part before the caret.
+  ta.value = head + ta.value.slice(ta.selectionStart).replace(/^\d+\s?/, '');
+  ta.setSelectionRange(head.length, head.length);
+  suggest.at = 0;
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const hideSuggest = () => { suggest.picks = []; suggest.asked = true; drawCapture(); };
+
+// The box for a new card: its kind, where it goes, the words, and Save draft or Send.
+function Capture() {
+  const area = useRef(null);
+  const writer = useWriter(area);
+  useLayoutEffect(() => { area.current.value = stored('fd-scratch', ''); }, []);
+  const value = area.current ? area.current.value : stored('fd-scratch', '');
+  const blank = value.trim() === '';
+  const n = blank ? 0 : pieces(value).length;
+  const typed = () => { readMarks(); writer.onInput(); findSuggestions(); };
+  const keys = (e) => {
+    const ta = e.currentTarget;
+    if (suggest.picks.length && !e.metaKey && !e.ctrlKey) {
+      if (!numberBeforeCaret(ta)) hideSuggest();
+      else {
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) { e.preventDefault(); suggest.at = (suggest.at + step + suggest.picks.length) % suggest.picks.length; findSuggestions(); }
+        else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); pickSuggest(suggest.at); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideSuggest(); }
+      }
+    }
+    if (e.repeat) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit(true); }
+  };
+  // The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
+  const moved = (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) findSuggestions(); };
+  const choosePlace = (e) => placePicker(e.currentTarget, { title: 'Place for this card', unsorted: true, current: state.place ? state.place.project : null, onPick: (pl) => { setPlace(pl); $('fd-text').focus(); } });
+  return [
+    html`<div class="fd-capture-top">
+      <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} data-tip=${k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>
+      <button type="button" class="kit-btn fd-place" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name">${placeName(state.place)}</span>${icon('chevron', 'fd-chev')}</button>
+    </div>`,
+    // The empty box says what kind of card it will be and where it will go.
+    html`<textarea ref=${area} id="fd-text" rows="1" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}></textarea>`,
+    html`<div id="fd-suggest" class="fd-suggest" role="listbox" aria-label="Cards with that number" hidden=${!suggest.picks.length}>${suggest.picks.map((it, i) => html`<div role="option" class="fd-suggest-opt" aria-selected=${String(i === suggest.at)} onPointerDown=${(e) => { e.preventDefault(); pickSuggest(i); }}><span class="fd-ref">${refWord(it.card)}</span><span class="fd-suggest-text">${plain(it.text)}</span></div>`)}</div>`,
+    writer.preview,
+    html`<div class="fd-capture-foot">
+      ${writer.tools}
+      <p class="fd-hint" id="fd-hint">
+        ${KINDS.slice(1).map((k) => html`<span class="fd-hint-item">${kbd(k.mark)}${k.word}</span>`)}
+        <span class="fd-hint-item">${kbd('@')}Place</span>
+        <span class="fd-hint-item">${kbd('---')}Next card</span>
+      </p>
+      <button type="button" class="kit-btn" id="fd-draft" disabled=${blank || sending} onClick=${() => submit(true)}>${icon('save')}<span>Save draft</span>${kbd('⌘S')}</button>
+      <button type="button" class="kit-btn fd-send" id="fd-send" disabled=${blank || sending} onClick=${() => submit(false)}>${icon('send')}<span id="fd-send-word">${n > 1 ? 'Send ' + n + ' cards' : state.place ? 'Send' : 'Keep unsorted'}</span>${kbd('⌘↵')}</button>
+    </div>`,
+  ];
+}
+const drawCapture = () => render(html`<${Capture}/>`, document.querySelector('.fd-capture'));
 
 // One floating place picker for every place choice: the capture box, Move, Copy and Merge.
 // Typing filters; text that matches no place offers to add it; the pencil renames in place.
@@ -630,94 +747,6 @@ function flash(text, bad) {
   el.textContent = text;
   el.className = 'fd-sent' + (bad ? ' is-bad' : '') + ' is-new';
   el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
-}
-
-// Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
-function readMarks() {
-  const box = $('fd-text');
-  let v = box.value;
-  const kind = KINDS.find((k) => v.startsWith(k.mark + ' '));
-  if (kind) { v = v.slice(2); setVerb(kind.verb, false); }
-  const at = v.match(/^@([A-Za-z0-9._-]+)\s/);
-  if (at) {
-    const want = at[1].toLowerCase();
-    const projects = (state.data && state.data.projects) || [];
-    const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
-    const sess = projects.flatMap((p) => p.live.map((s) => ({ project: p.path, session: s.alias }))).find((s) => s.session.toLowerCase().startsWith(want));
-    if (proj || sess) { setPlace(proj ? { project: proj.path, session: null } : sess); v = v.slice(at[0].length); }
-  }
-  if (v !== box.value) box.value = v;
-  store('fd-scratch', box.value);
-  syncSend();
-}
-// A line of three or more dashes splits what you wrote into separate cards.
-// Each piece may start with its own kind mark and @place; one without them takes the box's.
-function pieces(text) {
-  const projects = (state.data && state.data.projects) || [];
-  return text.split(/^[ \t]*-{3,}[ \t]*$/m).map((s) => s.trim()).filter(Boolean).map((s) => {
-    let verb = state.verb;
-    let place = state.place;
-    const kind = KINDS.find((k) => s.startsWith(k.mark + ' '));
-    if (kind) { verb = kind.verb; s = s.slice(2).trimStart(); }
-    const at = s.match(/^@([A-Za-z0-9._-]+)\s/);
-    if (at) {
-      const want = at[1].toLowerCase();
-      const proj = projects.find((p) => p.slug.toLowerCase().startsWith(want));
-      const sess = projects.flatMap((p) => p.live.map((x) => ({ project: p.path, session: x.alias }))).find((x) => x.session.toLowerCase().startsWith(want));
-      if (proj || sess) { place = proj ? { project: proj.path, session: null } : sess; s = s.slice(at[0].length).trim(); }
-    }
-    return { verb, place, text: s };
-  }).filter((p) => p.text);
-}
-function syncSend() {
-  const blank = $('fd-text').value.trim() === '';
-  $('fd-send').disabled = blank;
-  $('fd-draft').disabled = blank;
-  const n = blank ? 0 : pieces($('fd-text').value).length;
-  $('fd-send-word').textContent = n > 1 ? 'Send ' + n + ' cards' : state.place ? 'Send' : 'Keep unsorted';
-}
-let sending = false;
-async function submit(asDraft) {
-  const box = $('fd-text');
-  const text = box.value.trim();
-  if (!text || sending) return;
-  sending = true;
-  $('fd-send').disabled = true;
-  $('fd-draft').disabled = true;
-  const all = pieces(text);
-  if (all.length > 1) {
-    // Several cards go one at a time; whatever did not go stays in the box to try again.
-    let done = 0;
-    try {
-      for (const p of all) {
-        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, draft: asDraft });
-        done += 1;
-      }
-      box.value = '';
-      flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
-    } catch (e) {
-      box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
-      flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
-    }
-    store('fd-scratch', box.value);
-    refresh();
-    sending = false;
-    syncSend();
-    return;
-  }
-  try {
-    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, draft: asDraft });
-    box.value = '';
-    store('fd-scratch', '');
-    const word = kindOf(state.verb).word;
-    flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
-    refresh();
-  } catch (e) {
-    flash('Not sent. ' + e.message, true);
-  }
-  sending = false;
-  syncSend();
-  box.focus();
 }
 
 // rows, shared by the list and the board
@@ -1355,13 +1384,13 @@ function focusDraft(key) { const a = document.querySelector('[data-draft="' + ke
 const now = { items: [], shown: [] };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
-const REGIONS = [['fd-rail', Rail], ['fd-view', View], ['fd-detail', Detail]];
+const REGIONS = [['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture]];
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
   if (state.data) $('fd-view').dataset.view = state.view;
   framePane();
-  for (const [id, Region] of REGIONS) render(html`<${Region}/>`, $(id));
+  for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
   markClipped(document);
 }
 
@@ -1385,7 +1414,6 @@ function health(tone, words) {
 }
 function drawAll(force) {
   paint();
-  drawPlace();
   const d = state.data;
   if (d) {
     state.settled = true;
@@ -1709,60 +1737,6 @@ $('fd-scrim').addEventListener('click', closePane);
   pane.addEventListener('pointerup', end);
   pane.addEventListener('pointercancel', end);
 })();
-$('fd-place').addEventListener('click', () => placePicker($('fd-place'), { title: 'Place for this card', unsorted: true, current: state.place ? state.place.project : null, onPick: (pl) => { setPlace(pl); $('fd-text').focus(); } }));
-$('fd-send').addEventListener('click', () => submit(false));
-$('fd-draft').addEventListener('click', () => submit(true));
-$('fd-text').addEventListener('input', readMarks);
-{
-  const [tools, view] = writeTools($('fd-text'));
-  $('fd-text').after(view);
-  $('fd-hint').before(tools);
-}
-// Typing FD- in the capture box offers the cards it could mean; Enter or Tab writes the number in.
-const suggest = { box: h('div', { id: 'fd-suggest', class: 'fd-suggest', role: 'listbox', 'aria-label': 'Cards with that number' }), picks: [], at: 0 };
-suggest.box.hidden = true;
-$('fd-text').after(suggest.box);
-function drawSuggest() {
-  const ta = $('fd-text');
-  const m = /(^|[\s(])FD-(\d*)$/i.exec(ta.value.slice(0, ta.selectionStart));
-  suggest.picks = m ? buildItems().filter((it) => it.type === 'card' && String(it.card.ref).startsWith(m[2])).sort((a, b) => b.card.ref - a.card.ref).slice(0, 6) : [];
-  suggest.at = Math.min(suggest.at, Math.max(0, suggest.picks.length - 1));
-  suggest.box.hidden = !suggest.picks.length;
-  ta.setAttribute('aria-expanded', String(!!suggest.picks.length));
-  suggest.box.replaceChildren(...suggest.picks.map((it, i) => h('div', { role: 'option', class: 'fd-suggest-opt', 'aria-selected': String(i === suggest.at),
-    on: { pointerdown: (e) => { e.preventDefault(); pickSuggest(i); } } }, h('span', { class: 'fd-ref' }, refWord(it.card)), h('span', { class: 'fd-suggest-text' }, plain(it.text)))));
-}
-function pickSuggest(i) {
-  const it = suggest.picks[i];
-  const ta = $('fd-text');
-  if (!it) return;
-  const head = ta.value.slice(0, ta.selectionStart).replace(/FD-\d*$/i, refWord(it.card) + ' ');
-  // Picking in the middle of a number replaces the whole number, not just the part before the caret.
-  ta.value = head + ta.value.slice(ta.selectionStart).replace(/^\d+\s?/, '');
-  ta.setSelectionRange(head.length, head.length);
-  suggest.at = 0;
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-}
-const hideSuggest = () => { suggest.picks = []; suggest.box.hidden = true; $('fd-text').setAttribute('aria-expanded', 'false'); };
-$('fd-text').addEventListener('input', drawSuggest);
-// The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
-$('fd-text').addEventListener('click', drawSuggest);
-$('fd-text').addEventListener('keyup', (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) drawSuggest(); });
-$('fd-text').addEventListener('blur', hideSuggest);
-$('fd-text').addEventListener('keydown', (e) => {
-  if (suggest.box.hidden || !suggest.picks.length || e.metaKey || e.ctrlKey) return;
-  const ta = $('fd-text');
-  if (!/(^|[\s(])FD-\d*$/i.test(ta.value.slice(0, ta.selectionStart))) { hideSuggest(); return; }
-  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-  if (step) { e.preventDefault(); suggest.at = (suggest.at + step + suggest.picks.length) % suggest.picks.length; drawSuggest(); }
-  else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); pickSuggest(suggest.at); }
-  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideSuggest(); }
-});
-$('fd-text').addEventListener('keydown', (e) => {
-  if (e.repeat) return;
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
-  if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit(true); }
-});
 let searchTimer = 0;
 $('fd-search').addEventListener('input', (e) => {
   state.query = e.target.value;
@@ -1789,11 +1763,8 @@ document.addEventListener('click', (e) => {
 });
 window.addEventListener('resize', () => markClipped(document));
 
-$('fd-text').value = stored('fd-scratch', '');
 syncSize();
-syncSend();
 drawViews();
-drawKinds();
 drawAll(false);
 if (matchMedia('(min-width: 821px)').matches) $('fd-text').focus();
 refresh();
