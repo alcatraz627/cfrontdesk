@@ -1,8 +1,9 @@
 // Frontdesk's dashboard: write cards for agents, see where each one is, answer what came back.
 //
-// One set of items is drawn four ways (list, table, board, recent). Every action
-// has a button and a key. The page polls and redraws a region only when what it
-// shows changed, so text being written is never wiped by a refresh.
+// One set of items is drawn five ways (list, table, board, recent, journal). Every action
+// has a button and a key. Each part of the page is a Preact component drawn from one
+// state object; a poll redraws them all and only what changed is touched, so text being
+// written and the focus are never lost to a refresh.
 
 import { html, render, useLayoutEffect, useRef, useState } from './vendor/preact-htm.js';
 
@@ -98,44 +99,6 @@ const seen = new Set(stored('fd-seen', []));
 
 // small helpers
 
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const kid of kids.flat(3)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
-  return el;
-}
-function iconEl(name, extra) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('class', 'kit-i' + (extra ? ' ' + extra : ''));
-  svg.setAttribute('aria-hidden', 'true');
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', '#kit-i-' + name);
-  svg.append(use);
-  return svg;
-}
-const kbdEl = (k) => h('kbd', {}, k);
-// A named button with an icon, and its key shown beside the word when it has one.
-function buttonEl(label, iconName, onClick, opts) {
-  const o = opts || {};
-  return h('button', { type: 'button', class: 'kit-btn' + (o.cls ? ' ' + o.cls : ''), disabled: o.disabled, 'data-act': o.act, on: { click: onClick } }, iconEl(iconName), h('span', {}, label), o.key ? kbdEl(o.key) : null);
-}
-// An icon-only button for a dense row: it carries a tooltip and a spoken name.
-// After one is pressed the next press waits a moment: when a row moves away, a second
-// quick click must not land on the row that slid under the pointer.
-let lastQuick = 0;
-function quickEl(label, iconName, onClick, key) {
-  return h('button', { type: 'button', class: 'kit-btn kit-icon-only fd-quick', 'aria-label': label, 'data-tip': label + (key ? ' (' + key + ')' : ''), on: { click: (e) => {
-    e.stopPropagation();
-    if (Date.now() - lastQuick < 450) return;
-    lastQuick = Date.now();
-    onClick(e);
-  } } }, iconEl(iconName));
-}
 const baseName = (p) => (p || '').split('/').filter(Boolean).pop() || p || '';
 
 function ago(ts) {
@@ -172,16 +135,8 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()
 // Blues through magentas only: green, amber and red are kept for "fine", "careful" and "broken".
 const HUES = [220, 245, 270, 295, 320];
 function hueOf(path) { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return HUES[n % HUES.length]; }
-function tileEl(path, cls) {
-  if (!path) return h('span', { class: 'fd-tile fd-tile-none ' + (cls || ''), 'aria-hidden': 'true' }, iconEl('inbox'));
-  const name = baseName(path).replace(/^[^A-Za-z0-9]+/, '') || baseName(path);
-  const parts = name.split(/[-_. ]+/).filter(Boolean);
-  const letters = (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
-  return h('span', { class: 'fd-tile ' + (cls || ''), style: '--h:' + hueOf(path), 'aria-hidden': 'true' }, letters);
-}
 // A folder under the owner's home reads with ~ in place of the home path.
 const homePath = (path) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
-const faceEl = (alias) => h('span', { class: 'fd-face', 'aria-hidden': 'true' }, alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase());
 
 // Small pieces every region draws with: an icon from the page's sprite, a key cap, a place tile, an agent's face.
 const icon = (name, extra) => html`<svg class=${'kit-i' + (extra ? ' ' + extra : '')} aria-hidden="true"><use href=${'#kit-i-' + name}/></svg>`;
@@ -201,6 +156,7 @@ const button = (label, iconName, onClick, o = {}) => html`<button type="button" 
 // An icon-only button for a dense row: it carries a tooltip and a spoken name.
 // After one is pressed the next press waits a moment: when a row moves away, a second
 // quick click must not land on the row that slid under the pointer.
+let lastQuick = 0;
 const quick = (label, iconName, onClick, key) => html`<button type="button" class="kit-btn kit-icon-only fd-quick" aria-label=${label} data-tip=${label + (key ? ' (' + key + ')' : '')} onClick=${(e) => {
   e.stopPropagation();
   if (Date.now() - lastQuick < 450) return;
@@ -308,7 +264,7 @@ function select(key, opts) {
   const it = findItem(key);
   markSeen(it);
   if (it && it.type === 'card') loadThread(it.card.id);
-  drawAll(true);
+  drawAll();
   if (opts && opts.focus) focusDraft('detail');
   if (opts && opts.scroll) { const el = document.querySelector('[data-sel="' + key + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
 }
@@ -325,14 +281,14 @@ function done(it) {
     if (state.sel !== it.key) return;
     // Keyboard focus follows the selection, so only one row is ever ringed.
     const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
-    if (next) select(next); else { state.sel = null; drawAll(true); }
+    if (next) select(next); else { state.sel = null; drawAll(); }
     if (next && onRow) { const row = document.querySelector('.fd-row[data-sel="' + next + '"]'); if (row) row.focus({ preventScroll: true }); }
   });
 }
 const sendDraft = (it) => act(() => api('/api/cards/' + it.card.id + '/send', {}));
 const assign = (it, project) => act(() => api('/api/cards/' + it.card.id + '/assign', { project }));
 function withdraw(it) {
-  if (state.armed !== it.key) { state.armed = it.key; drawAll(true); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(true); } }, 4000); return; }
+  if (state.armed !== it.key) { state.armed = it.key; drawAll(); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(); } }, 4000); return; }
   state.armed = null;
   close(it);
 }
@@ -419,11 +375,6 @@ function mdHtml(text) {
   return out.join('');
 }
 const md = (text) => html`<div class="fd-md" dangerouslySetInnerHTML=${{ __html: mdHtml(text) }}></div>`;
-function mdEl(text) {
-  const box = h('div', { class: 'fd-md' });
-  box.innerHTML = mdHtml(text);
-  return box;
-}
 // A code block's Copy button, wherever markdown was drawn.
 document.addEventListener('click', (e) => {
   const b = e.target instanceof Element ? e.target.closest('.fd-copy') : null;
@@ -461,7 +412,6 @@ function copyRef(card) {
   (navigator.clipboard ? navigator.clipboard.writeText(word) : Promise.reject()).then(() => flash('Copied ' + word + '.'), () => flash(word + ' could not be copied here.', true));
 }
 // The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
-const refChipEl = (card, big) => h('button', { type: 'button', class: 'fd-refbtn', 'data-tip': 'Copy ' + refWord(card), 'aria-label': 'Copy the number ' + refWord(card), on: { click: (e) => { e.stopPropagation(); copyRef(card); } } }, h('span', { class: 'fd-ref' }, refWord(card), big ? iconEl('copy') : null));
 function openRef(n) {
   const d = state.data;
   const card = d && [...d.cards, ...d.closed].find((c) => c.ref === n);
@@ -630,10 +580,11 @@ const drawCapture = () => render(html`<${Capture}/>`, document.querySelector('.f
 
 // One floating place picker for every place choice: the capture box, Move, Copy and Merge.
 // Typing filters; text that matches no place offers to add it; the pencil renames in place.
-const picker = { el: null, input: null, list: null, opts: null, at: 0, renaming: null, anchor: null };
-const agentDotsEl = (p) => h('span', { class: 'fd-agent-dots' }, p.live.map((s) => h('span', { class: 'fd-agent-dot is-' + (s.status === 'live' ? 'live' : 'idle'), 'data-tip': s.alias + ', ' + (s.status === 'live' ? 'working' : s.status), 'aria-label': s.alias + ', ' + (s.status === 'live' ? 'working' : s.status) })));
+const picker = { opts: null, anchor: null, at: 0, renaming: null, query: '', title: null };
+let pickerEl = null;
+let pickerInput = null;
 function pickerRows() {
-  const q = picker.input.value.trim();
+  const q = picker.query.trim();
   const low = q.toLowerCase();
   const places = ((state.data && state.data.projects) || []).filter((p) => !(picker.opts.exclude || []).includes(p.path) && (!low || p.slug.toLowerCase().includes(low) || p.path.toLowerCase().includes(low)));
   const rows = [];
@@ -643,31 +594,56 @@ function pickerRows() {
   if (q && !exact) rows.push({ kind: 'add', path: /^(\/|~\/)/.test(q) ? q : '~/Code/' + q.replace(/\s+/g, '-') });
   return rows;
 }
+// Redraws the picker after one of its own moves, keeping the chosen row in sight.
 function drawPicker() {
-  const rows = pickerRows();
-  picker.at = Math.max(0, Math.min(picker.at, rows.length - 1));
-  picker.list.replaceChildren(...rows.map((r, i) => {
-    const sel = i === picker.at;
-    if (r.kind === 'unsorted') return h('div', { role: 'option', class: 'fd-pick-opt', 'aria-selected': String(sel), 'data-pick': 'unsorted', on: { click: () => choose(r) } }, tileEl(null, 'is-small'), h('span', { class: 'fd-pick-name' }, 'Unsorted'), picker.opts.current === null ? iconEl('check', 'fd-check') : null);
-    if (r.kind === 'add') return h('div', { role: 'option', class: 'fd-pick-opt is-add', 'aria-selected': String(sel), 'data-pick': 'add', on: { click: () => choose(r) } }, h('span', { class: 'fd-tile fd-tile-none is-small', 'aria-hidden': 'true' }, iconEl('folder')), h('span', { class: 'fd-pick-name' }, 'Add place'), h('span', { class: 'fd-pick-path' }, r.path));
-    const p = r.p;
-    if (picker.renaming === p.path) {
-      const field = h('input', { class: 'fd-pick-rename', value: p.slug, 'aria-label': 'New name for ' + p.slug, on: { keydown: (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); const name = field.value.trim(); picker.renaming = null; if (name && name !== p.slug) act(() => api('/api/places', { path: p.path, name })).then(() => { if (picker.opts) drawPicker(); }); else drawPicker(); picker.input.focus(); }
-        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker.renaming = null; drawPicker(); picker.input.focus(); }
-      } } });
-      setTimeout(() => { field.focus(); field.select(); });
-      return h('div', { role: 'option', class: 'fd-pick-opt is-renaming', 'aria-selected': String(sel) }, tileEl(p.path, 'is-small'), field);
-    }
-    return h('div', { role: 'option', class: 'fd-pick-opt', 'aria-selected': String(sel), 'data-pick': p.path, on: { click: () => choose(r) } },
-      tileEl(p.path, 'is-small'), h('span', { class: 'fd-pick-name' }, p.slug), agentDotsEl(p),
-      p.open ? h('span', { class: 'fd-pick-count', 'data-tip': p.open + ' open', 'aria-label': p.open + ' open' }, String(p.open)) : null,
-      picker.opts.current === p.path ? iconEl('check', 'fd-check') : null,
-      h('button', { type: 'button', class: 'fd-pick-edit', 'aria-label': 'Rename ' + p.slug, 'data-tip': 'Rename', on: { click: (e) => { e.stopPropagation(); picker.renaming = p.path; drawPicker(); } } }, iconEl('pencil')));
-  }));
-  markClipped(picker.list);
-  const on = picker.list.querySelector('[aria-selected="true"]');
+  drawFloat();
+  if (!picker.opts) return;
+  markClipped(pickerEl);
+  const on = pickerEl.querySelector('.fd-pick-list [aria-selected="true"]');
   if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function RenameField({ p }) {
+  const field = useRef(null);
+  useLayoutEffect(() => { field.current.focus(); field.current.select(); }, []);
+  const keys = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const name = field.current.value.trim();
+      picker.renaming = null;
+      if (name && name !== p.slug) act(() => api('/api/places', { path: p.path, name })).then(() => { if (picker.opts) drawPicker(); });
+      else drawPicker();
+      pickerInput.focus();
+    } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker.renaming = null; drawPicker(); pickerInput.focus(); }
+  };
+  return html`<input ref=${field} class="fd-pick-rename" defaultValue=${p.slug} aria-label=${'New name for ' + p.slug} onKeyDown=${keys}/>`;
+}
+function Picker() {
+  const rows = picker.opts ? pickerRows() : [];
+  picker.at = Math.max(0, Math.min(picker.at, rows.length - 1));
+  const opt = (r, i) => {
+    const sel = String(i === picker.at);
+    if (r.kind === 'unsorted') return html`<div role="option" class="fd-pick-opt" aria-selected=${sel} data-pick="unsorted" onClick=${() => choose(r)}>${tile(null, 'is-small')}<span class="fd-pick-name">Unsorted</span>${picker.opts.current === null ? icon('check', 'fd-check') : null}</div>`;
+    if (r.kind === 'add') return html`<div role="option" class="fd-pick-opt is-add" aria-selected=${sel} data-pick="add" onClick=${() => choose(r)}><span class="fd-tile fd-tile-none is-small" aria-hidden="true">${icon('folder')}</span><span class="fd-pick-name">Add place</span><span class="fd-pick-path">${r.path}</span></div>`;
+    const p = r.p;
+    if (picker.renaming === p.path) return html`<div role="option" class="fd-pick-opt is-renaming" aria-selected=${sel} key=${'rename:' + p.path}>${tile(p.path, 'is-small')}<${RenameField} p=${p}/></div>`;
+    return html`<div role="option" class="fd-pick-opt" aria-selected=${sel} data-pick=${p.path} key=${p.path} onClick=${() => choose(r)}>
+      ${tile(p.path, 'is-small')}<span class="fd-pick-name">${p.slug}</span>${agentDots(p)}
+      ${p.open ? html`<span class="fd-pick-count" data-tip=${p.open + ' open'} aria-label=${p.open + ' open'}>${String(p.open)}</span>` : null}
+      ${picker.opts.current === p.path ? icon('check', 'fd-check') : null}
+      <button type="button" class="fd-pick-edit" aria-label=${'Rename ' + p.slug} data-tip="Rename" onClick=${(e) => { e.stopPropagation(); picker.renaming = p.path; drawPicker(); }}>${icon('pencil')}</button>
+    </div>`;
+  };
+  const keys = (e) => {
+    const n = rows.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); picker.at = (picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n); drawPicker(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const now = pickerRows(); if (now[picker.at]) choose(now[picker.at]); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
+  };
+  return html`<div ref=${(el) => { pickerEl = el; }} class="fd-picker" role="dialog" aria-label=${picker.title} hidden=${!picker.opts}>
+    <input ref=${(el) => { pickerInput = el; }} class="fd-pick-find" placeholder="Find or add a place" aria-label="Find or add a place" value=${picker.query} onInput=${(e) => { picker.query = e.currentTarget.value; picker.at = 0; drawPicker(); }} onKeyDown=${keys}/>
+    <div class="fd-pick-list" role="listbox" aria-label="Places">${rows.map(opt)}</div>
+  </div>`;
 }
 async function choose(r) {
   const opts = picker.opts;
@@ -686,68 +662,54 @@ async function choose(r) {
   await opts.onPick(r.kind === 'unsorted' ? null : { project: r.p.path, session: null });
 }
 function placePicker(anchor, opts) {
-  if (!picker.el) {
-    picker.input = h('input', { class: 'fd-pick-find', placeholder: 'Find or add a place', 'aria-label': 'Find or add a place', on: {
-      input: () => { picker.at = 0; drawPicker(); },
-      keydown: (e) => {
-        const n = picker.list.children.length;
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); picker.at = (picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n); drawPicker(); }
-        else if (e.key === 'Enter') { e.preventDefault(); const rows = pickerRows(); if (rows[picker.at]) choose(rows[picker.at]); }
-        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
-      } } });
-    picker.list = h('div', { class: 'fd-pick-list', role: 'listbox', 'aria-label': 'Places' });
-    picker.el = h('div', { class: 'fd-picker', role: 'dialog' }, picker.input, picker.list);
-    picker.el.hidden = true;
-    document.body.append(picker.el);
-    document.addEventListener('pointerdown', (e) => { if (picker.opts && e.target instanceof Element && !e.target.closest('.fd-picker') && !(picker.anchor && picker.anchor.contains(e.target))) closePicker(); });
-    window.addEventListener('resize', () => { if (picker.opts) placeAt(); });
-    // The panel follows its button when the pane under it scrolls; scrolling the list itself is left alone.
-    document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target instanceof Element && e.target.closest('.fd-picker'))) placeAt(); }, true);
-  }
   if (picker.opts && picker.anchor === anchor) { closePicker(); return; }
   picker.opts = opts;
   picker.anchor = anchor;
   picker.renaming = null;
-  picker.input.value = '';
-  picker.el.setAttribute('aria-label', opts.title);
+  picker.query = '';
+  picker.title = opts.title;
   anchor.setAttribute('aria-expanded', 'true');
-  picker.el.hidden = false;
   // The cursor starts on the place already chosen, so Enter keeps it and the arrows move from it.
   picker.at = Math.max(0, pickerRows().findIndex((r) => (r.kind === 'unsorted' && opts.current === null) || (r.kind === 'place' && r.p.path === opts.current)));
   drawPicker();
   placeAt();
-  picker.input.focus();
+  pickerInput.focus();
 }
 function placeAt() {
   const r = picker.anchor.getBoundingClientRect();
   const w = Math.min(360, innerWidth - 16);
-  picker.el.style.width = w + 'px';
+  pickerEl.style.width = w + 'px';
   const below = innerHeight - r.bottom - 12;
-  picker.el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
-  if (below >= 260 || below >= r.top) { picker.el.style.top = (r.bottom + 6) + 'px'; picker.el.style.bottom = ''; }
-  else { picker.el.style.top = ''; picker.el.style.bottom = (innerHeight - r.top + 6) + 'px'; }
+  pickerEl.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+  if (below >= 260 || below >= r.top) { pickerEl.style.top = (r.bottom + 6) + 'px'; pickerEl.style.bottom = ''; }
+  else { pickerEl.style.top = ''; pickerEl.style.bottom = (innerHeight - r.top + 6) + 'px'; }
   // Names are measured for their fade only once the panel has its final width.
-  markClipped(picker.list);
+  markClipped(pickerEl);
 }
 function closePicker() {
   if (!picker.opts) return;
   if (picker.anchor) picker.anchor.setAttribute('aria-expanded', 'false');
-  picker.el.hidden = true;
   picker.opts = null;
   const back = picker.anchor;
   picker.anchor = null;
+  drawFloat();
   if (back && document.contains(back)) back.focus({ preventScroll: true });
 }
-let flashTimer = 0;
+document.addEventListener('pointerdown', (e) => { if (picker.opts && e.target instanceof Element && !e.target.closest('.fd-picker') && !(picker.anchor && picker.anchor.contains(e.target))) closePicker(); });
+window.addEventListener('resize', () => { if (picker.opts) placeAt(); });
+// The panel follows its button when the pane under it scrolls; scrolling the list itself is left alone.
+document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target instanceof Element && e.target.closest('.fd-picker'))) placeAt(); }, true);
+
+// The toast at the bottom of the window: what just happened, or what went wrong.
+const toast = { text: '', bad: false, fresh: false, timer: 0 };
 function flash(text, bad) {
-  const el = $('fd-sent');
-  clearTimeout(flashTimer);
+  clearTimeout(toast.timer);
   // Long enough to read; a failure stays a little longer.
-  flashTimer = setTimeout(() => { el.textContent = ''; }, bad ? 7000 : 4000);
-  el.textContent = text;
-  el.className = 'fd-sent' + (bad ? ' is-bad' : '') + ' is-new';
-  el.addEventListener('animationend', () => el.classList.remove('is-new'), { once: true });
+  toast.timer = setTimeout(() => { toast.text = ''; drawFloat(); }, bad ? 7000 : 4000);
+  Object.assign(toast, { text, bad: !!bad, fresh: true });
+  drawFloat();
 }
+const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (toast.fresh ? ' is-new' : '')} id="fd-sent" role="status" aria-live="polite" onAnimationEnd=${() => { toast.fresh = false; drawFloat(); }}>${toast.text || null}</p>`;
 
 // rows, shared by the list and the board
 
@@ -828,7 +790,7 @@ function listView(items) {
   const out = items.filter((it) => !needsYou(it) && it.stage !== 'draft' && it.stage !== 'done').sort(byTime);
   const finished = items.filter((it) => it.stage === 'done').sort(byTime);
   state.order = [...you, ...drafts, ...out, ...(state.showDone ? finished : [])].map((it) => it.key);
-  const toggle = html`<button type="button" class="kit-btn fd-group-toggle" aria-expanded=${String(state.showDone)} onClick=${() => { state.showDone = !state.showDone; drawAll(true); }}>${state.showDone ? 'Hide' : 'Show'}${icon('chevron', 'fd-chev')}</button>`;
+  const toggle = html`<button type="button" class="kit-btn fd-group-toggle" aria-expanded=${String(state.showDone)} onClick=${() => { state.showDone = !state.showDone; drawAll(); }}>${state.showDone ? 'Hide' : 'Show'}${icon('chevron', 'fd-chev')}</button>`;
   return [
     group('Needs you', you, state.filter || state.query ? 'Nothing here needs you.' : 'Nothing needs you.', null, 'you'),
     drafts.length ? group('Drafts', drafts, '', null, 'drafts') : null,
@@ -853,7 +815,7 @@ function tableView(items) {
   const sorted = [...items].sort((a, b) => { const x = col.get(a), y = col.get(b); return (x < y ? -1 : x > y ? 1 : 0) * state.sort.dir; });
   state.order = sorted.map((it) => it.key);
   if (!sorted.length) return [empty('No cards match. Clear the search or pick another place.')];
-  const sortBy = (c) => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(true); };
+  const sortBy = (c) => { state.sort = { by: c.id, dir: state.sort.by === c.id ? -state.sort.dir : 1 }; store('fd-sort', state.sort); drawAll(); };
   const head = COLS.map((c) => html`<th scope="col" aria-sort=${state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null}>
     <button type="button" class="kit-btn fd-th" onClick=${() => sortBy(c)}>${c.title}${state.sort.by === c.id ? icon('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : icon('sort', 'fd-sort-idle')}</button>
   </th>`);
@@ -940,7 +902,7 @@ function journalView() {
       : html`<span class="fd-jtext">${l.text}</span>`;
     return html`<li class="fd-jline" data-src=${l.src}><span class="fd-jsrc" data-tip=${word + ' ' + ref} aria-label=${word + ' ' + ref}>${icon(ic)}</span>${text}<span class="fd-time">${ago(l.ts)}</span></li>`;
   };
-  const retry = (p) => { state.journalFailed[p.slug] = false; drawAll(true); loadJournals(true); };
+  const retry = (p) => { state.journalFailed[p.slug] = false; drawAll(); loadJournals(true); };
   return places.map((p) => {
     const j = state.journals[p.slug];
     const head = html`<h2 class="fd-journal-head">
@@ -971,7 +933,7 @@ async function loadJournals(force) {
     try { state.journals[p.slug] = (await api('/api/projects/' + encodeURIComponent(p.slug) + '/journal')).journal; state.journalFailed[p.slug] = false; }
     catch (e) { state.journalFailed[p.slug] = true; }
   }));
-  drawAll(false);
+  drawAll();
 }
 
 // The middle of the page: a note when a filter hides cards, then the chosen view of them.
@@ -983,7 +945,7 @@ function View() {
   // A filter is always said out loud, with what it hides and a way out.
   const hidden = items.filter(needsYou).length - shown.filter(needsYou).length;
   const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
-  const clear = () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(true); };
+  const clear = () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(); };
   const note = state.filter || state.query.trim() ? html`<p class="fd-filter" key="filter">
     <span>${(where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')}</span>
     ${button('Show everything', 'all', clear)}
@@ -992,13 +954,6 @@ function View() {
   return [note, ...view];
 }
 
-function stagePipEl(it) {
-  const s = STAGES[it.stage];
-  const other = it.type === 'card' ? foreignWriter(it.card) : null;
-  if (other) return h('span', { class: 'fd-pip is-warn', 'data-foreign': '1' }, iconEl('alert'), 'Draft by ' + other);
-  return h('span', { class: 'fd-pip' + (s.tone ? ' is-' + s.tone : '') }, iconEl(s.icon), s.word);
-}
-const emptyEl = (text) => h('p', { class: 'fd-empty' }, text);
 
 // the rail of places
 
@@ -1020,7 +975,7 @@ function Rail() {
     { n: count((it) => f(it) && !needsYou(it) && ['waiting', 'pulled', 'blocked', 'unsorted'].includes(it.stage)), icon: 'clock', label: 'held' },
     { n: count((it) => f(it) && it.stage === 'draft'), icon: 'pencil', label: 'drafts' },
   ];
-  const manage = () => { state.showPlaces = !state.showPlaces; state.showKeys = false; if (state.showPlaces) state.sel = null; drawAll(true); };
+  const manage = () => { state.showPlaces = !state.showPlaces; state.showKeys = false; if (state.showPlaces) state.sel = null; drawAll(); };
   return [
     html`<div class="fd-rail-head" key="head"><h2>Places</h2><button type="button" class="kit-btn kit-icon-only fd-manage" aria-label="Add, rename or merge places" data-tip="Add, rename or merge places" aria-pressed=${String(state.showPlaces)} onClick=${manage}>${icon('pencil')}</button></div>`,
     entry(null, html`<span class="fd-tile fd-tile-none" aria-hidden="true">${icon('all')}</span>`, 'Everything', null, badges(() => true)),
@@ -1033,13 +988,13 @@ function Rail() {
 }
 function pickPlace(id) {
   state.filter = state.filter === id ? null : id;
-  drawAll(true);
+  drawAll();
 }
 function stepPlace(dir) {
   const ids = [null, ...((state.data && state.data.projects) || []).map((p) => p.path), 'unsorted'];
   const next = ids[(ids.indexOf(state.filter) + dir + ids.length) % ids.length];
   state.filter = next;
-  drawAll(true);
+  drawAll();
 }
 
 // the detail pane: one card, its thread, and what can be done with it
@@ -1110,7 +1065,7 @@ function ReplyBox({ keep, placeholder, label, send }) {
 
 function KeysSheet() {
   return [
-    html`<div class="fd-detail-head"><h2>Keyboard</h2>${quick('Close', 'close', () => { state.showKeys = false; drawAll(true); }, 'Esc')}</div>`,
+    html`<div class="fd-detail-head"><h2>Keyboard</h2>${quick('Close', 'close', () => { state.showKeys = false; drawAll(); }, 'Esc')}</div>`,
     html`<dl class="fd-keys">${KEYS.map(([k, what]) => [html`<dt>${k.split(' ').map((x) => kbd(x))}</dt>`, html`<dd>${what}</dd>`])}</dl>`,
   ];
 }
@@ -1144,7 +1099,7 @@ function PlacesSheet() {
     ${agentDots(p)}${p.open ? html`<span class="fd-pick-count" data-tip=${p.open + ' open'}>${String(p.open)}</span>` : null}${places.length > 1 ? merge(p) : null}
   </section>`);
   return [
-    html`<div class="fd-detail-head"><h2>Places</h2><div class="fd-sheet-tools">${addPlace()}${quick('Close', 'close', () => { state.showPlaces = false; drawAll(true); }, 'Esc')}</div></div>`,
+    html`<div class="fd-detail-head"><h2>Places</h2><div class="fd-sheet-tools">${addPlace()}${quick('Close', 'close', () => { state.showPlaces = false; drawAll(); }, 'Esc')}</div></div>`,
     rows.length ? html`<div class="fd-placerows">${rows}</div>` : empty('No places yet.'),
   ];
 }
@@ -1194,7 +1149,7 @@ function Editor({ it }) {
 // A card becomes a gcc proposal in steps the owner drives: pick a model, read the draft, change it, file it.
 const PROPOSAL_KINDS = ['hooks', 'scripts', 'skills', 'config', 'docs', 'other'];
 const PROPOSAL_EFFORTS = ['small', 'medium', 'large'];
-function setProposal(patch) { state.proposal = patch && { ...state.proposal, ...patch }; drawAll(true); }
+function setProposal(patch) { state.proposal = patch && { ...state.proposal, ...patch }; drawAll(); }
 async function openProposal(card) {
   state.proposal = { id: card.id, phase: 'pick', models: [], model: null, draft: null, error: null };
   try {
@@ -1223,7 +1178,7 @@ async function fileIt(card) {
     const r = await api('/api/cards/' + card.id + '/proposal/file', draft);
     state.proposal = null;
     flash(r.said);
-    drawAll(true);
+    drawAll();
   } catch (e) { if (state.proposal) setProposal({ phase: 'edit', error: e.message }); }
 }
 // A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
@@ -1273,7 +1228,7 @@ function ProposalPanel({ card }) {
 
 // The open card's head: its number (a copy button), its words as the title, its rare tools and Close.
 function detailHead(it) {
-  const close = quick('Close', 'close', () => { state.sel = null; drawAll(true); }, 'Esc');
+  const close = quick('Close', 'close', () => { state.sel = null; drawAll(); }, 'Esc');
   if (it.type !== 'card') return html`<div class="fd-detail-head"><div class="fd-detail-id">${stagePip(it)}</div>${close}</div>`;
   const first = plain(it.card.text).split('\n')[0];
   return html`<div class="fd-detail-head">
@@ -1384,7 +1339,7 @@ function focusDraft(key) { const a = document.querySelector('[data-draft="' + ke
 const now = { items: [], shown: [] };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
-const REGIONS = [['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture]];
+const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture], ['#fd-float', Float]];
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
@@ -1394,12 +1349,13 @@ function paint() {
   markClipped(document);
 }
 
-function drawViews() {
-  $('fd-views').replaceChildren(...VIEWS.map((v) => h('button', { type: 'button', role: 'tab', class: 'kit-btn fd-viewtab', 'aria-selected': String(state.view === v.id), 'data-tip': v.word + ' (' + v.key + ')', 'data-view': v.id, on: { click: () => setView(v.id) } }, iconEl(v.icon), h('span', {}, v.word))));
+// The view tabs in the bar, each with its number key.
+function ViewTabs() {
+  return VIEWS.map((v) => html`<button type="button" role="tab" class="kit-btn fd-viewtab" aria-selected=${String(state.view === v.id)} data-tip=${v.word + ' (' + v.key + ')'} data-view=${v.id} onClick=${() => setView(v.id)}>${icon(v.icon)}<span>${v.word}</span></button>`);
 }
 function setView(id) {
   const dir = Math.sign(VIEWS.findIndex((v) => v.id === id) - VIEWS.findIndex((v) => v.id === state.view));
-  state.view = id; store('fd-view', id); drawViews(); drawAll(true); loadJournals(true);
+  state.view = id; store('fd-view', id); drawAll(); loadJournals(true);
   if (dir) moveIn($('fd-view'), dir * 16);
 }
 
@@ -1412,7 +1368,7 @@ function health(tone, words) {
   // A broken broker is already the banner at the top, so the bar shows only its red dot.
   $('fd-health-text').textContent = tone === 'ok' || tone === 'bad' ? '' : words;
 }
-function drawAll(force) {
+function drawAll() {
   paint();
   const d = state.data;
   if (d) {
@@ -1455,11 +1411,11 @@ async function refresh() {
     $('fd-notice').hidden = false;
     health('bad', 'Not connected');
     busy = false;
-    if (!state.data) drawAll(true);
+    if (!state.data) drawAll();
     return;
   }
   busy = false;
-  drawAll(false);
+  drawAll();
   loadJournals(false);
 }
 
@@ -1483,8 +1439,8 @@ document.addEventListener('keydown', (e) => {
     }
     if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
     if (picker.opts) { closePicker(); return; }
-    if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(true); return; }
-    if (state.sel) { state.sel = null; drawAll(true); }
+    if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(); return; }
+    if (state.sel) { state.sel = null; drawAll(); }
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1501,7 +1457,7 @@ document.addEventListener('keydown', (e) => {
   if (e.repeat && 'esx'.includes(k)) return;
   if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
   else if (k === '/') { e.preventDefault(); $('fd-search-wrap').classList.add('is-open'); $('fd-find').setAttribute('aria-expanded', 'true'); $('fd-search').focus(); }
-  else if (k === '?') { state.showKeys = !state.showKeys; drawAll(true); }
+  else if (k === '?') { state.showKeys = !state.showKeys; drawAll(); }
   else if ('12345'.includes(k)) setView(VIEWS['12345'.indexOf(k)].id);
   else if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
   else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); }
@@ -1570,7 +1526,7 @@ $('fd-search-close').addEventListener('click', () => {
   searchOpen(false);
   $('fd-find').focus();
 });
-$('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(true); });
+$('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(); });
 // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
 const motionOn = () => document.documentElement.dataset.motion !== 'off' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 function moveIn(el, dx) {
@@ -1579,45 +1535,49 @@ function moveIn(el, dx) {
 }
 
 // Hovering a card on the board, or a clipped row anywhere, shows the whole card with its facts on top.
-const hover = { el: null, timer: 0, key: null };
+const hover = { timer: 0, key: null };
+let hoverEl = null;
 function hoverCard(it) {
   const s = STAGES[it.stage];
-  const chips = h('p', { class: 'fd-hover-chips' },
-    stagePipEl(it),
-    h('span', { class: 'fd-kindmark' }, iconEl(it.kind.icon), it.kind.word),
-    it.project ? h('span', { class: 'fd-where-chip' }, tileEl(it.project, 'is-small'), baseName(it.project)) : h('span', { class: 'fd-where-chip' }, tileEl(null, 'is-small'), 'Unsorted'),
-    it.type === 'ask' ? h('span', { class: 'fd-with' }, faceEl(it.ask.from), it.ask.from) : it.withWho ? h('span', { class: 'fd-with' }, faceEl(it.withWho), it.withWho) : null,
-    it.type === 'card' ? h('span', { class: 'fd-ref is-flat' }, refWord(it.card)) : null,
-    h('span', { class: 'fd-time' }, ago(it.ts)));
-  const extra = it.type === 'card' && it.stage === 'gated' ? h('p', { class: 'fd-snippet', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why)
-    : it.reply ? h('div', { class: 'fd-snippet is-answer' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered'), h('div', { class: 'fd-hover-body' }, mdEl(it.reply.body)))
-    : it.type === 'card' && whereabouts(it.card) ? h('p', { class: 'fd-hover-where' + (s.tone ? ' is-' + s.tone : '') }, whereabouts(it.card)) : null;
-  return [chips, h('div', { class: 'fd-hover-body fd-said' }, mdEl(it.text)), extra];
+  const chips = html`<p class="fd-hover-chips">
+    ${stagePip(it)}
+    <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
+    ${it.project ? html`<span class="fd-where-chip">${tile(it.project, 'is-small')}${baseName(it.project)}</span>` : html`<span class="fd-where-chip">${tile(null, 'is-small')}Unsorted</span>`}
+    ${it.type === 'ask' ? html`<span class="fd-with">${face(it.ask.from)}${it.ask.from}</span>` : it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : null}
+    ${it.type === 'card' ? html`<span class="fd-ref is-flat">${refWord(it.card)}</span>` : null}
+    <span class="fd-time">${ago(it.ts)}</span>
+  </p>`;
+  const extra = it.type === 'card' && it.stage === 'gated' ? html`<p class="fd-snippet" data-gate="1"><span class="fd-snippet-who">${it.card.needsOwner.by + ' needs you: '}</span>${it.card.needsOwner.why}</p>`
+    : it.reply ? html`<div class="fd-snippet is-answer"><span class="fd-snippet-who">${it.reply.from + ' answered'}</span><div class="fd-hover-body">${md(it.reply.body)}</div></div>`
+    : it.type === 'card' && whereabouts(it.card) ? html`<p class=${'fd-hover-where' + (s.tone ? ' is-' + s.tone : '')}>${whereabouts(it.card)}</p>` : null;
+  return [chips, html`<div class="fd-hover-body fd-said">${md(it.text)}</div>`, extra];
+}
+function Hover() {
+  const it = hover.key ? findItem(hover.key) : null;
+  return html`<div ref=${(el) => { hoverEl = el; }} class="fd-hover" role="tooltip" hidden=${!it}>${it ? hoverCard(it) : null}</div>`;
 }
 function showHover(row) {
   const it = findItem(row.dataset.sel);
   if (!it) return;
-  if (!hover.el) { hover.el = h('div', { class: 'fd-hover', role: 'tooltip' }); document.body.append(hover.el); }
   hover.key = row.dataset.sel;
-  hover.el.replaceChildren(...hoverCard(it).filter(Boolean));
-  hover.el.hidden = false;
+  drawFloat();
   const r = row.getBoundingClientRect();
   const w = Math.min(380, innerWidth - 16);
-  hover.el.style.width = w + 'px';
+  hoverEl.style.width = w + 'px';
   const right = r.right + 10 + w <= innerWidth;
-  hover.el.style.left = (right ? r.right + 10 : Math.max(8, r.left - 10 - w)) + 'px';
-  const hgt = hover.el.offsetHeight;
-  hover.el.style.top = Math.max(8, Math.min(r.top, innerHeight - hgt - 8)) + 'px';
-  moveIn(hover.el, right ? -6 : 6);
+  hoverEl.style.left = (right ? r.right + 10 : Math.max(8, r.left - 10 - w)) + 'px';
+  const hgt = hoverEl.offsetHeight;
+  hoverEl.style.top = Math.max(8, Math.min(r.top, innerHeight - hgt - 8)) + 'px';
+  moveIn(hoverEl, right ? -6 : 6);
 }
-function hideHover() { clearTimeout(hover.timer); hover.key = null; if (hover.el) hover.el.hidden = true; }
+function hideHover() { clearTimeout(hover.timer); if (hover.key === null) return; hover.key = null; drawFloat(); }
 $('fd-view').addEventListener('pointerover', (e) => {
   if (!matchMedia('(hover: hover)').matches || !(e.target instanceof Element)) return;
   const row = e.target.closest('.fd-lane .fd-row, .fd-row:has(.fd-clip.is-long), .fd-tr');
   if (!row) return;
   if (hover.key === row.dataset.sel) return;
   clearTimeout(hover.timer);
-  hover.timer = setTimeout(() => showHover(row), hover.el && !hover.el.hidden ? 60 : 380);
+  hover.timer = setTimeout(() => showHover(row), hover.key !== null ? 60 : 380);
 });
 $('fd-view').addEventListener('pointerout', (e) => {
   const to = e.relatedTarget;
@@ -1629,58 +1589,55 @@ $('fd-view').addEventListener('scroll', hideHover, true);
 addEventListener('keydown', hideHover);
 
 // The rail and the card pane can be dragged wider or narrower, or moved with the arrow keys; a double click puts one back.
-(() => {
-  const root = document.documentElement;
-  const PANES = {
-    rail: { prop: '--fd-rail-w', min: 180, max: 420, el: () => $('fd-rail'), side: 'left', label: 'Places width' },
-    detail: { prop: '--fd-detail-w', min: 320, max: 760, el: () => $('fd-detail'), side: 'right', label: 'Card width' },
-  };
-  const saved = (() => { try { return JSON.parse(localStorage.getItem('fd-widths') || '{}'); } catch (e) { return {}; } })();
-  const keep = () => { try { localStorage.setItem('fd-widths', JSON.stringify(saved)); } catch (e) { /* private mode */ } };
-  const set = (id, px) => {
-    const p = PANES[id];
-    if (px === null) { delete saved[id]; root.style.removeProperty(p.prop); }
-    else { saved[id] = Math.round(Math.max(p.min, Math.min(p.max, px))); root.style.setProperty(p.prop, saved[id] + 'px'); }
-    keep();
-    sync();
-  };
-  for (const id of Object.keys(saved)) if (PANES[id]) root.style.setProperty(PANES[id].prop, saved[id] + 'px');
-  const handles = {};
-  function sync() {
-    for (const [id, p] of Object.entries(PANES)) {
-      const el = p.el();
-      const hd = handles[id];
-      const r = el && !el.hidden ? el.getBoundingClientRect() : null;
-      const show = r && r.width > 0 && getComputedStyle(el).position !== 'fixed' && matchMedia('(min-width: 821px)').matches;
-      hd.hidden = !show;
-      if (!show) continue;
-      hd.style.left = (p.side === 'left' ? r.right : r.left) - 4 + 'px';
-      hd.setAttribute('aria-valuenow', String(Math.round(r.width)));
-    }
-  }
+const PANES = {
+  rail: { prop: '--fd-rail-w', min: 180, max: 420, el: () => $('fd-rail'), side: 'left', label: 'Places width' },
+  detail: { prop: '--fd-detail-w', min: 320, max: 760, el: () => $('fd-detail'), side: 'right', label: 'Card width' },
+};
+const widths = (() => { try { return JSON.parse(localStorage.getItem('fd-widths') || '{}'); } catch (e) { return {}; } })();
+for (const id of Object.keys(widths)) if (PANES[id]) document.documentElement.style.setProperty(PANES[id].prop, widths[id] + 'px');
+function setWidth(id, px) {
+  const p = PANES[id];
+  if (px === null) { delete widths[id]; document.documentElement.style.removeProperty(p.prop); }
+  else { widths[id] = Math.round(Math.max(p.min, Math.min(p.max, px))); document.documentElement.style.setProperty(p.prop, widths[id] + 'px'); }
+  try { localStorage.setItem('fd-widths', JSON.stringify(widths)); } catch (e) { /* private mode */ }
+  syncHandles();
+}
+// Each handle sits on its pane's inner edge, and only while that pane is a column beside the list.
+const handles = {};
+function syncHandles() {
   for (const [id, p] of Object.entries(PANES)) {
-    const hd = h('div', { class: 'fd-resize', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': p.label, 'aria-valuemin': String(p.min), 'aria-valuemax': String(p.max), 'data-tip': 'Drag to resize, double-click to reset', 'data-resize': id });
-    handles[id] = hd;
-    document.body.append(hd);
-    let start = null;
-    hd.addEventListener('pointerdown', (e) => { e.preventDefault(); start = { x: e.clientX, w: p.el().getBoundingClientRect().width }; hd.setPointerCapture(e.pointerId); hd.classList.add('is-dragging'); document.body.classList.add('is-resizing'); });
-    hd.addEventListener('pointermove', (e) => { if (start) set(id, start.w + (p.side === 'left' ? 1 : -1) * (e.clientX - start.x)); });
-    const end = () => { start = null; hd.classList.remove('is-dragging'); document.body.classList.remove('is-resizing'); };
-    hd.addEventListener('pointerup', end);
-    hd.addEventListener('pointercancel', end);
-    hd.addEventListener('dblclick', () => set(id, null));
-    hd.addEventListener('keydown', (e) => {
+    const el = p.el();
+    const hd = handles[id];
+    if (!hd) continue;
+    const r = el && !el.hidden ? el.getBoundingClientRect() : null;
+    const show = r && r.width > 0 && getComputedStyle(el).position !== 'fixed' && matchMedia('(min-width: 821px)').matches;
+    hd.hidden = !show;
+    if (!show) continue;
+    hd.style.left = (p.side === 'left' ? r.right : r.left) - 4 + 'px';
+    hd.setAttribute('aria-valuenow', String(Math.round(r.width)));
+  }
+}
+let drag = null;
+function Handles() {
+  return Object.entries(PANES).map(([id, p]) => {
+    const end = (e) => { drag = null; e.currentTarget.classList.remove('is-dragging'); document.body.classList.remove('is-resizing'); };
+    const down = (e) => { e.preventDefault(); drag = { id, x: e.clientX, w: p.el().getBoundingClientRect().width }; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('is-dragging'); document.body.classList.add('is-resizing'); };
+    const keys = (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       const grow = (e.key === 'ArrowRight') === (p.side === 'left');
-      set(id, p.el().getBoundingClientRect().width + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
-    });
-  }
-  addEventListener('resize', sync);
-  new ResizeObserver(sync).observe($('fd-shell'));
-  new MutationObserver(sync).observe($('fd-detail'), { attributes: true, attributeFilter: ['hidden'] });
-  sync();
-})();
+      setWidth(id, p.el().getBoundingClientRect().width + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
+    };
+    return html`<div ref=${(el) => { if (el) handles[id] = el; }} key=${id} class="fd-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label=${p.label} aria-valuemin=${String(p.min)} aria-valuemax=${String(p.max)} data-tip="Drag to resize, double-click to reset" data-resize=${id}
+      onPointerDown=${down} onPointerMove=${(e) => { if (drag && drag.id === id) setWidth(id, drag.w + (p.side === 'left' ? 1 : -1) * (e.clientX - drag.x)); }} onPointerUp=${end} onPointerCancel=${end} onDblClick=${() => setWidth(id, null)} onKeyDown=${keys}></div>`;
+  });
+}
+
+// Everything that floats over the page: the toast, the pane handles, the place picker and the hover card.
+function Float() {
+  return [html`<${Toast} key="toast"/>`, html`<${Handles} key="handles"/>`, html`<${Picker} key="picker"/>`, html`<${Hover} key="hover"/>`];
+}
+const drawFloat = () => render(html`<${Float}/>`, $('fd-float'));
 
 // A wheel over any strip of tabs moves along it: the views, the places, and the board's lanes.
 (() => {
@@ -1715,7 +1672,7 @@ addEventListener('keydown', hideHover);
   }, { passive: false });
 })();
 
-const closePane = () => { state.sel = null; state.showKeys = false; state.showPlaces = false; drawAll(true); };
+const closePane = () => { state.sel = null; state.showKeys = false; state.showPlaces = false; drawAll(); };
 $('fd-scrim').addEventListener('click', closePane);
 // On a phone the card sheet follows a pull on its head, and closes when pulled far enough.
 (() => {
@@ -1741,7 +1698,7 @@ let searchTimer = 0;
 $('fd-search').addEventListener('input', (e) => {
   state.query = e.target.value;
   state.found = null;
-  drawAll(true);
+  drawAll();
   clearTimeout(searchTimer);
   const q = state.query.trim();
   if (q.length < 2) return;
@@ -1752,7 +1709,7 @@ $('fd-search').addEventListener('input', (e) => {
       if (state.query.trim() !== q) return;
       state.found = new Set(r.cards.map((c) => c.id));
       if (r.cards.some((c) => c.state === 'closed' || c.state === 'expired')) state.showDone = true;
-      drawAll(true);
+      drawAll();
     } catch (err) { /* the rows already show what matches on the page */ }
   }, 200);
 });
@@ -1764,11 +1721,14 @@ document.addEventListener('click', (e) => {
 window.addEventListener('resize', () => markClipped(document));
 
 syncSize();
-drawViews();
-drawAll(false);
+drawAll();
+addEventListener('resize', syncHandles);
+new ResizeObserver(syncHandles).observe($('fd-shell'));
+new MutationObserver(syncHandles).observe($('fd-detail'), { attributes: true, attributeFilter: ['hidden'] });
+syncHandles();
 if (matchMedia('(min-width: 821px)').matches) $('fd-text').focus();
 refresh();
 setInterval(refresh, POLL_MS);
 // "5 min ago" has to keep up with the clock even when no card changes.
-setInterval(() => drawAll(true), 60000);
+setInterval(() => drawAll(), 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

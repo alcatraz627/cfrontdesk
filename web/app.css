@@ -538,6 +538,8 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 .fd-agent-dot.is-live { background: var(--ok-line); }
 .fd-place-btn { margin-left: 0; }
 
+/* The holder of everything that floats over the page (toast, pane handles, picker, hover card) takes no box of its own. */
+#fd-float { display: contents; }
 /* What an action did, said once where the owner is looking: a toast at the bottom, above any sheet, gone after a few seconds. */
 .fd-sent { position: fixed; left: 50%; bottom: 20px; z-index: 60; max-width: min(520px, calc(100vw - 32px)); margin: 0; padding: 10px 14px; transform: translateX(-50%); font-size: var(--fd-small); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); overflow-wrap: anywhere; pointer-events: none; }
 .fd-sent:empty { display: none; }
