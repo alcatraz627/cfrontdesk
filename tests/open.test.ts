@@ -89,6 +89,22 @@ describe("opening a path", () => {
     expect(big.kind === "folder" && [big.more, big.entries.length]).toEqual([true, DEFAULT_RULES.maxEntries]);
   });
 
+  test("a pipe is refused without blocking, Terraform state is a secret, and a cut listing says there is more", () => {
+    Bun.spawnSync(["mkfifo", join(root, "Code", "proj", "pipe.txt")]);
+    expect(refused(join(root, "Code/proj/pipe.txt"))).toBe("bad_path");
+    writeFileSync(join(root, "Code", "proj", "terraform.tfstate"), "{}");
+    expect(refused(join(root, "Code/proj/terraform.tfstate"))).toBe("secret");
+    const few = openPath(join(root, "Code/proj"), { ...rules, maxEntries: 1 }, root);
+    expect(few.kind === "folder" && few.more).toBe(true);
+  });
+
+  test("raw bytes are exactly what is on disk, byte-order mark included", () => {
+    const bom = Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62]);
+    writeFileSync(join(root, "Code", "proj", "sheet.csv"), bom);
+    const got = openPath(join(root, "Code/proj/sheet.csv"), rules, root, { bytes: true });
+    expect(got.kind === "bytes" && Buffer.compare(got.data as Buffer, bom)).toBe(0);
+  });
+
   test("the path forms a card may hold are read, and anything else is not a path", () => {
     expect(pathFrom("file://other-mac/Users/me/a.md", "/Users/me")).toBeNull();
     expect(pathFrom("file://localhost/Users/me/a.md", "/Users/me")).toBe("/Users/me/a.md");
@@ -102,6 +118,8 @@ describe("opening a path", () => {
     expect(loadRules(file)).toEqual({ rules: DEFAULT_RULES, problem: null });
     writeFileSync(file, "{ broken");
     expect(loadRules(file)).toMatchObject({ rules: { roots: [] }, problem: expect.stringContaining("until the rules file is fixed") });
+    writeFileSync(file, "[]");
+    expect(loadRules(file).rules.roots).toEqual([]);
     writeFileSync(file, JSON.stringify({ roots: "~/Code/one-project" }));
     expect(loadRules(file).rules.roots).toEqual([]);
     writeFileSync(file, JSON.stringify({ roots: ["~/Elsewhere"], maxEntries: -1 }));

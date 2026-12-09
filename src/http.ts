@@ -361,7 +361,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return new Response(new Uint8Array(bytes), {
         headers: {
           "content-type": inline ? type : "application/octet-stream",
-          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
+          "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(opened.name).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
           "x-content-type-options": "nosniff",
           "content-security-policy": "sandbox",
           "cache-control": "private, no-store",

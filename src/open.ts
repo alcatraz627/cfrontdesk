@@ -34,7 +34,7 @@ export const DEFAULT_RULES: OpenRules = {
     "~/.zenv", "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zsh_history", "~/.bash_history", "~/.python_history", "~/.node_repl_history",
     "~/.pm2", "~/.claude/shell-snapshots", "~/.claude/session-env", "~/.claude/secrets",
     "~/.claude/projects", "~/.claude/history.jsonl", "~/.claude/paste-cache", "~/.claude/file-history", "~/.claude/config.json",
-    "~/Library",
+    "~/Library", "~/.claude/settings.json", "~/.kube", "~/.docker", "~/.m2", "~/.gradle", "~/.cargo/credentials", "~/.cargo/credentials.toml", "~/.gem/credentials",
   ],
   maxTextBytes: 2 * 1024 * 1024,
   maxFileBytes: 20 * 1024 * 1024,
@@ -86,7 +86,9 @@ export function loadRules(file: string): { rules: OpenRules; problem: string | n
   }
   const closed = (why: string) => ({ rules: { ...DEFAULT_RULES, roots: [] }, problem: `the phone can open no files until the rules file is fixed: ${why}` });
   try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return closed("the file must hold one object, such as {\"roots\": [...]}");
+    const raw = parsed as Record<string, unknown>;
     const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
     const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every((r) => typeof r === "string" && r.length > 0);
     if (raw.roots !== undefined && !isList(raw.roots)) return closed("roots must be a list of folders");
@@ -167,23 +169,36 @@ export function openPath(link: string, rules: OpenRules, home = homedir(), opts:
       }
       return { name: d.name, folder: d.isDirectory(), size };
     });
-    return { kind: "folder", name, path: real, entries, total: shown.length, more, modified: Math.floor(st.mtimeMs / 1000) };
+    return { kind: "folder", name, path: real, entries, total: shown.length, more: more || shown.length > entries.length, modified: Math.floor(st.mtimeMs / 1000) };
   }
   // The checked path is opened without following a link, and size and type are read from the open file,
   // so a file swapped for a link after the checks, or grown past the cap, is never sent.
+  // A pipe or device could block the desk on open, so only a plain file is opened, and never waited on.
+  if (!st.isFile()) throw new OpenError("bad_path", "that is not a file or a folder");
   let fd: number;
   try {
-    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     throw new OpenError("bad_path", "that is not a file or a folder");
   }
   try {
     const fst = fstatSync(fd);
     if (!fst.isFile()) throw new OpenError("bad_path", "that is not a file or a folder");
+    // The opened file must still be the one at the checked path: a folder on the way swapped for a link
+    // after the checks would show up here as a different real path or a different file.
+    let now: ReturnType<typeof lstatSync>;
+    try {
+      if (realpathSync(named) !== real) throw new Error("moved");
+      now = lstatSync(real);
+    } catch {
+      throw new OpenError("not_found", "that file changed while it was being opened; try again");
+    }
+    if (now.ino !== fst.ino || now.dev !== fst.dev) throw new OpenError("not_found", "that file changed while it was being opened; try again");
     if (fst.size > rules.maxFileBytes) throw new OpenError("too_large", "that file is too large to send to the phone");
     const modified = Math.floor(fst.mtimeMs / 1000);
     const lang = TEXT[extname(real).toLowerCase()];
-    const wantText = !!lang && fst.size <= rules.maxTextBytes;
+    // Raw bytes are sent exactly as stored, so a text file is not decoded on that path.
+    const wantText = !!lang && fst.size <= rules.maxTextBytes && !opts.bytes;
     if (!wantText && !opts.bytes) return { kind: "bytes", name, path: real, type: typeOf(name), size: fst.size, modified, raw: rawUrl(real) };
     const cap = wantText ? rules.maxTextBytes : rules.maxFileBytes;
     const buf = Buffer.alloc(Math.min(fst.size, cap) + 1);
