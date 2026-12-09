@@ -2316,6 +2316,8 @@ $('fd-bar-low').addEventListener('click', (e) => {
 document.addEventListener('pointerdown', (e) => { if (e.target instanceof Element && !e.target.closest('#fd-bar-low, #fd-bar-more')) lowOpen(false); });
 window.addEventListener('resize', fitBar);
 if (document.fonts) document.fonts.ready.then(fitBar);
+// Text size and colour mode change what fits, from whichever control set them, so either one re-fits the bar at once.
+new MutationObserver(() => { applyWidths(); fitBar(); markClipped(document); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-size', 'data-theme'] });
 $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(); });
 $('fd-settings-btn').addEventListener('click', openSettings);
 // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
