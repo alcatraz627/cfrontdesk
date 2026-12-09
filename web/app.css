@@ -607,5 +607,5 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .fd-snippet.fd-clip { max-height: calc(2.9em + 8px); }
 
 /* A long name or path fades at its end instead of being cut with dots. */
-.fd-placerow-path, .fd-pick-name, .fd-pick-path { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.fd-placerow-path.is-long, .fd-pick-name.is-long, .fd-pick-path.is-long { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
 .fd-sheet-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; }

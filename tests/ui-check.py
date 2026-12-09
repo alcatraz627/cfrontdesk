@@ -422,6 +422,8 @@ def owner_notes(url, browser):
     page.wait_for_timeout(250)
     dots = page.evaluate("""(() => [...document.querySelectorAll('body *')].filter((el) => el.offsetParent && getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.className))()""")
     row("nothing on the page or in the place manager and picker is cut with dots", not dots, dots)
+    faded = page.evaluate("""(() => [...document.querySelectorAll('.fd-pick-name, .fd-pick-path')].filter((el) => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).maskImage !== 'none').map((el) => el.textContent))()""")
+    row("a place name that fits in the picker is not faded", not faded, faded)
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
     page.keyboard.press("3")

@@ -518,6 +518,7 @@
         picker.opts.current === p.path ? icon('check', 'fd-check') : null,
         h('button', { type: 'button', class: 'fd-pick-edit', 'aria-label': 'Rename ' + p.slug, 'data-tip': 'Rename', on: { click: (e) => { e.stopPropagation(); picker.renaming = p.path; drawPicker(); } } }, icon('pencil')));
     }));
+    markClipped(picker.list);
     const on = picker.list.querySelector('[aria-selected="true"]');
     if (on) on.scrollIntoView({ block: 'nearest' });
   }
@@ -1184,9 +1185,10 @@
     else if (activeSel) { const again = el.querySelector('[data-sel="' + activeSel + '"]'); if (again) again.focus({ preventScroll: true }); }
     markClipped(el);
   }
-  // Long text in a dense row is faded at the bottom instead of being cut with dots.
+  // Long text in a dense row is faded at the bottom, and a long name or path at its end, instead of being cut with dots.
   function markClipped(root) {
     root.querySelectorAll('.fd-clip, .fd-detail-title').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
+    root.querySelectorAll('.fd-pick-name, .fd-pick-path, .fd-placerow-path').forEach((p) => p.classList.toggle('is-long', p.scrollWidth > p.clientWidth + 1));
   }
   function focusDraft(key) { const a = document.querySelector('[data-draft="' + key + '"]'); if (a) a.focus(); }
 
