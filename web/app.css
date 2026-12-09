@@ -721,6 +721,13 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-cardhead { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 8px 14px; font-size: var(--fd-small); color: var(--text-2); background: var(--sub-strip); border-bottom: 1px solid var(--border); }
 .fd-cardhead .fd-unseen { width: 8px; height: 8px; flex: none; }
 .fd-cardhead .fd-time { margin-left: auto; }
+/* An age never wraps. A crowded head keeps its age and dot whole and fades its words instead, as a line's head does. */
+.fd-time { white-space: nowrap; }
+.fd-cardhead { white-space: nowrap; }
+.fd-cardhead > * { flex: none; }
+.fd-cardhead > :is(.fd-agent, .fd-verb, .fd-place-word, .fd-kindmark, .fd-pip) { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.fd-cardhead > .fd-verb { flex-shrink: 8; }
+.fd-cardhead > .is-long { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); }
 .fd-cardhead .fd-pip { white-space: nowrap; }
 .fd-agent { font-weight: 650; color: var(--text); white-space: nowrap; }
 .fd-verb, .fd-place-word { white-space: nowrap; }
@@ -759,7 +766,10 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 #fd-view .fd-line:hover { background: var(--surface); }
 .fd-linetop { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; font-size: var(--fd-micro); color: var(--text-2); white-space: nowrap; }
 .fd-linetop > * { flex: none; }
-.fd-linetop > :is(.fd-pip, .fd-with) { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+/* The label fades first. Only a line too narrow for its number, place and age even with the label gone lets the
+   age drop, whole, to a second row: the age never breaks and never leaves the card. */
+.fd-linetop { flex-wrap: wrap; row-gap: 2px; }
+.fd-linetop > :is(.fd-pip, .fd-with) { flex: 1 1 0; max-width: max-content; min-width: 0; overflow: hidden; }
 .fd-linetop > :is(.fd-pip, .fd-with).is-long { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); }
 .fd-linetop .fd-time { margin-left: auto; }
 .fd-linetop .fd-pip, .fd-linetop .fd-with { white-space: nowrap; }

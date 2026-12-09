@@ -1877,7 +1877,7 @@ function framePane() {
 // Long text in a dense row is faded at the bottom, and a long name or path at its end, instead of being cut with dots.
 function markClipped(root) {
   root.querySelectorAll('.fd-clip, .fd-clip3').forEach((p) => p.classList.toggle('is-long', p.scrollHeight > p.clientHeight + 1));
-  root.querySelectorAll('.fd-pick-name, .fd-pick-path, .fd-placerow-path, .fd-fade-x, .fd-detail-title, .fd-linetop > .fd-pip, .fd-linetop > .fd-with').forEach((p) => p.classList.toggle('is-long', p.scrollWidth > p.clientWidth + 1));
+  root.querySelectorAll('.fd-pick-name, .fd-pick-path, .fd-placerow-path, .fd-fade-x, .fd-detail-title, .fd-linetop > .fd-pip, .fd-linetop > .fd-with, .fd-cardhead > :is(.fd-agent, .fd-verb, .fd-place-word, .fd-kindmark, .fd-pip)').forEach((p) => p.classList.toggle('is-long', p.scrollWidth > p.clientWidth + 1));
 }
 function focusDraft(key) { const a = document.querySelector('[data-draft="' + key + '"]'); if (a) a.focus(); }
 
