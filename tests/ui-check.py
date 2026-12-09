@@ -1555,7 +1555,9 @@ def redesign_notes(url, browser):
     page.wait_for_timeout(600)
     batches = [len(p[1].get("marks", [])) for p in posts_to(mode, "reads")]
     got = {m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])}
-    row("Mark all read sends 501 marks in sends of at most 500, all of them reaching the desk", sum(batches) == len(got) >= 501 and max(batches) <= 500, batches)
+    # The marks that reach the desk are exactly the unread answers: the original one and all 501 bulk ones, each once.
+    unread = {r1_mark, *(f"card:bulk{n}:mbulk{n}" for n in range(501))}
+    row("Mark all read sends exactly the 502 unread answers, once each, in sends of at most 500", got == unread and sum(batches) == len(unread) and max(batches) <= 500, (batches, len(got), sorted(unread - got)[:3], sorted(got - unread)[:3]))
     ctx.close()
 
     # At Large text the open card's action row keeps every button inside the pane, in every theme and colour mode.
