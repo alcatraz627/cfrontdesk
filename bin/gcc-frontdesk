@@ -18,7 +18,7 @@ if [ -z "${FRONTDESK_PI_URL+x}" ] && [ -r "$mesh_token" ]; then
 fi
 # Reminders for cards still waiting on the owner go to the zterminal inbox, which lives
 # in ~/.local/bin; pm2 may start without it on PATH. FRONTDESK_BRIDGE=0 turns this off.
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$PATH:$HOME/.local/bin"
 # The clerk (a small-model call that suggests a place for unsorted cards) stays off
 # until the owner sets FRONTDESK_CLERK=1 here.
 exec /opt/homebrew/bin/bun run "$here/src/main.ts"

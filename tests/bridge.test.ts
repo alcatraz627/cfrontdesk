@@ -7,16 +7,18 @@ import { CardStore } from "../src/cards.ts";
 const H = 3600;
 
 /** A stand-in inbox that records every call and keeps messages by key, like the real one. */
-function fakeInbox(opts: { failAdd?: boolean } = {}) {
+function fakeInbox(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: string; now?: () => number } = {}) {
   const calls: string[][] = [];
-  const msgs = new Map<string, { done: boolean }>();
+  const msgs = new Map<string, { done: boolean; updated: string }>();
   const run: InboxRunner = async (args) => {
     calls.push(args);
     const [verb] = args;
     if (verb === "add") {
-      if (opts.failAdd) return { ok: false, out: "inbox is locked" };
       const key = args[args.indexOf("--key") + 1] ?? "";
-      msgs.set(key, { done: false });
+      if (opts.throwOn && key === opts.throwOn) throw new Error("spawn refused the arguments");
+      if (opts.failAdd) return { ok: false, out: "inbox is locked" };
+      msgs.set(key, { done: false, updated: new Date((opts.now?.() ?? 0) * 1000).toISOString() });
+      if (opts.landThenFail) return { ok: false, out: "saved, then the banner failed" };
       return { ok: true, out: "added" };
     }
     if (verb === "done") {
@@ -25,17 +27,17 @@ function fakeInbox(opts: { failAdd?: boolean } = {}) {
       m.done = true;
       return { ok: true, out: "done" };
     }
-    if (verb === "list") return { ok: true, out: JSON.stringify([...msgs.keys()].map((key) => ({ key }))) };
+    if (verb === "list") return { ok: true, out: JSON.stringify([...msgs].map(([key, m]) => ({ key, updated: m.updated }))) };
     return { ok: false, out: "unknown" };
   };
   return { run, calls, msgs, adds: () => calls.filter((c) => c[0] === "add"), dones: () => calls.filter((c) => c[0] === "done") };
 }
 
-function rig(opts: { failAdd?: boolean } = {}) {
+function rig(opts: { failAdd?: boolean; landThenFail?: boolean; throwOn?: string } = {}) {
   let t = 1_000_000;
   const clock = { now: () => t, advance: (s: number) => (t += s) };
   const store = new CardStore(":memory:", clock.now);
-  const inbox = fakeInbox(opts);
+  const inbox = fakeInbox({ ...opts, now: clock.now });
   const bridge = new Bridge(store, inbox.run, { afterS: 2 * H, deskUrl: "http://desk" }, clock.now);
   const card = (text = "pick the deploy window") => store.add({ id: crypto.randomUUID(), verb: "ask", text }).card;
   return { store, inbox, bridge, clock, card };
@@ -92,7 +94,7 @@ test("clearing the mark or closing the card marks the reminder done and forgets 
   r.store.move(b.id, "closed");
   await r.bridge.syncOnce();
   expect(r.inbox.dones().map((d) => d[1]).sort()).toEqual([`fd-${a.ref}`, `fd-${b.ref}`].sort());
-  expect(r.store.raisedKeys().size).toBe(0);
+  expect(r.store.raised().size).toBe(0);
 });
 
 test("a reminder the owner deleted from the inbox is forgotten without a done call", async () => {
@@ -105,7 +107,7 @@ test("a reminder the owner deleted from the inbox is forgotten without a done ca
   r.store.setNeedsOwner(c.id, null);
   await r.bridge.syncOnce();
   expect(r.inbox.dones()).toHaveLength(0);
-  expect(r.store.raisedKeys().size).toBe(0);
+  expect(r.store.raised().size).toBe(0);
   expect(r.bridge.lastError).toBeNull();
 });
 
@@ -117,7 +119,7 @@ test("a failed add writes nothing and is tried again next pass", async () => {
   await r.bridge.syncOnce();
   await r.bridge.syncOnce();
   expect(r.inbox.adds()).toHaveLength(2);
-  expect(r.store.raisedKeys().size).toBe(0);
+  expect(r.store.raised().size).toBe(0);
   expect(r.bridge.lastError).toContain("inbox is locked");
 });
 
@@ -154,4 +156,75 @@ test("a body or subject that starts with a dash is passed as text, not an option
   const add = r.inbox.adds()[0]!;
   expect(add[1]!.startsWith("FD-")).toBe(true);
   expect(add.some((a) => a.startsWith("--body="))).toBe(true);
+});
+
+test("restating the reason on a marked card keeps its wait, so the owner's done stands", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "pick a window", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  r.inbox.msgs.get(`fd-${c.ref}`)!.done = true;
+  r.store.setNeedsOwner(c.id, { why: "pick a window, still", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(1);
+  expect(r.inbox.dones()).toHaveLength(0);
+});
+
+test("a wait that ended and began again while the desk was down is raised afresh", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  r.store.setNeedsOwner(c.id, null);
+  r.clock.advance(60);
+  r.store.setNeedsOwner(c.id, { why: "y", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(2);
+});
+
+test("an add that saved the message but then failed still counts as raised", async () => {
+  const r = rig({ landThenFail: true });
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()).toHaveLength(1);
+  expect(r.store.raised().get(`fd-${c.ref}`)).toBeDefined();
+});
+
+test("one reminder that cannot be raised does not stop the others", async () => {
+  // Card refs start at 1 in a fresh store, so the first card is fd-1.
+  const bad = rig({ throwOn: "fd-1" });
+  const a2 = bad.card();
+  const b2 = bad.card();
+  bad.store.setNeedsOwner(a2.id, { why: "x", by: "a" });
+  bad.store.setNeedsOwner(b2.id, { why: "y", by: "a" });
+  bad.clock.advance(3 * H);
+  await bad.bridge.syncOnce();
+  expect(bad.store.raised().has(`fd-${b2.ref}`)).toBe(true);
+  expect(bad.bridge.lastError).toContain("spawn refused");
+});
+
+test("terminal escapes and NUL in a gate reason never reach the inbox", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.setNeedsOwner(c.id, { why: "red \u001b[31malert\u0000 now", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.adds()[0]![1]).toBe(`FD-${c.ref} needs you: red [31malert now`);
+});
+
+test("an unsorted card stays out of the inbox even when marked", async () => {
+  const r = rig();
+  const c = r.card();
+  r.store.move(c.id, "held", { reason: "no-target" });
+  r.store.setNeedsOwner(c.id, { why: "x", by: "a" });
+  r.clock.advance(3 * H);
+  await r.bridge.syncOnce();
+  expect(r.inbox.calls).toHaveLength(0);
 });

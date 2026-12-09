@@ -251,7 +251,7 @@ export class CardStore {
         path TEXT PRIMARY KEY, name TEXT, created INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS inbox_raised (
-        key TEXT PRIMARY KEY, raised_at INTEGER NOT NULL
+        key TEXT PRIMARY KEY, since INTEGER NOT NULL, raised_at INTEGER NOT NULL
       );
     `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
@@ -298,11 +298,15 @@ export class CardStore {
     return out;
   }
 
-  /** Mark a card as waiting on the owner, or pass null to clear the mark. A closed card cannot be marked. */
+  /**
+   * Mark a card as waiting on the owner, or pass null to clear the mark. A closed card cannot be marked.
+   * Restating the reason on a card already marked keeps the time the wait began.
+   */
   setNeedsOwner(id: string, mark: { why: string; by: string } | null): Card {
     const card = this.get(id);
     if (mark && (card.state === "closed" || card.state === "expired" || card.state === "draft")) throw new CardError("bad_move", `cannot mark card ${id} as needing you: it is ${card.state}`);
-    this.db.query("UPDATE cards SET needs_why = ?, needs_by = ?, needs_since = ?, updated = ? WHERE id = ?").run(mark?.why ?? null, mark?.by ?? null, mark ? this.now() : null, mark || card.needsOwner ? this.now() : card.updated, id);
+    const since = mark ? (card.needsOwner?.since ?? this.now()) : null;
+    this.db.query("UPDATE cards SET needs_why = ?, needs_by = ?, needs_since = ?, updated = ? WHERE id = ?").run(mark?.why ?? null, mark?.by ?? null, since, mark || card.needsOwner ? this.now() : card.updated, id);
     return this.get(id);
   }
 
@@ -601,14 +605,14 @@ export class CardStore {
     }
   }
 
-  /** The reminders this desk has put in the owner's terminal inbox and not yet taken back. */
-  raisedKeys(): Set<string> {
-    const rows = this.db.query("SELECT key FROM inbox_raised").all() as { key: string }[];
-    return new Set(rows.map((r) => r.key));
+  /** The reminders this desk has put in the owner's terminal inbox, each with the start of the wait it was raised for. */
+  raised(): Map<string, number> {
+    const rows = this.db.query("SELECT key, since FROM inbox_raised").all() as { key: string; since: number }[];
+    return new Map(rows.map((r) => [r.key, r.since]));
   }
 
-  markRaised(key: string): void {
-    this.db.query("INSERT OR REPLACE INTO inbox_raised (key, raised_at) VALUES (?, ?)").run(key, this.now());
+  markRaised(key: string, since: number): void {
+    this.db.query("INSERT OR REPLACE INTO inbox_raised (key, since, raised_at) VALUES (?, ?, ?)").run(key, since, this.now());
   }
 
   forgetRaised(key: string): void {
