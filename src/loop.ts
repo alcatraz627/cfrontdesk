@@ -233,10 +233,12 @@ export class Loop {
     const card = this.store.get(cardId);
     // Closing twice is not a mistake: a phone that lost the first reply resends it, and the card is already where it asked.
     if (card.state === "closed") return card;
-    // Every question on the card is withdrawn, answered or not: a follow-up the agent never answered would otherwise stay owed.
-    if (card.state !== "draft") await this.recall(cardId);
     if (card.needsOwner) this.store.setNeedsOwner(cardId, null);
-    return this.store.move(cardId, "closed");
+    // Closed first, then every question withdrawn, answered or not. A follow-up that finishes sending
+    // in between then finds the card closed and takes itself back.
+    const closed = this.store.move(cardId, "closed");
+    if (card.state !== "draft") await this.recall(cardId);
+    return closed;
   }
 
   /**
@@ -262,11 +264,12 @@ export class Loop {
       await this.bus.cancel(sent.msgId).catch(() => {});
       return now;
     }
-    // The owner has acted, so the card no longer waits on them.
-    if (now.needsOwner) this.store.setNeedsOwner(cardId, null);
-    // An answer that landed during the send stays the answer; the new question waits for its own reply.
+    // The owner has acted on the mark they saw; a new one an agent raised during the send stays.
+    if (card.needsOwner && now.needsOwner?.since === card.needsOwner.since) this.store.setNeedsOwner(cardId, null);
+    // Only an answered card goes back to being with the agent. An answer that landed during the send stays the
+    // answer, and a card still delivered or being worked on keeps its state, so it is never pulled back and resent.
     const replyNow = [...this.store.thread(cardId)].reverse().find((e) => e.kind === "reply")?.msgId;
-    if (now.state === "routed" || (now.state === "answered" && replyNow !== replyBefore)) return this.store.get(cardId);
+    if (now.state !== "answered" || replyNow !== replyBefore) return this.store.get(cardId);
     return this.store.move(cardId, "routed", { routedTo: to, conversationId: sent.conversationId ?? now.conversationId });
   }
 

@@ -179,7 +179,7 @@ describe("lanes", () => {
 
 describe("follow-ups while the card moves", () => {
   // A stand-in broker whose sends wait on a gate, so a reply or a close can land while one is out.
-  function gatedBus(live = true) {
+  function gatedBus(live = true, cancelGate: Promise<void> = Promise.resolve()) {
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const cancels: string[] = [];
@@ -190,7 +190,7 @@ describe("follow-ups while the card moves", () => {
       ownerMail: async () => [],
       deliveries: async () => [],
       reply: async () => {},
-      cancel: async (id: string) => { cancels.push(id); },
+      cancel: async (id: string) => { await cancelGate; cancels.push(id); },
       send: async () => { await gate; n += 1; return { msgId: `f${n}`, conversationId: null }; },
     };
     return { bus, cancels, release };
@@ -226,6 +226,42 @@ describe("follow-ups while the card moves", () => {
     release();
     expect((await asking).state).toBe("closed");
     expect(cancels).toContain("f1");
+  });
+
+  test("a follow-up that finishes sending while the card is being closed takes itself back", async () => {
+    const store = new CardStore(":memory:");
+    let letCancel = () => {};
+    const cancelGate = new Promise<void>((r) => (letCancel = r));
+    const { bus, cancels, release } = gatedBus(true, cancelGate);
+    const loop = new Loop(store, bus);
+    withAgent(store, "c6");
+    store.addEntry({ cardId: "c6", msgId: "r1", kind: "reply", from: "w", body: "Done.", ts: 2 });
+    store.move("c6", "answered");
+    const asking = loop.followUp("c6", "and the videos?");
+    await Bun.sleep(10);
+    const closing = loop.close("c6");
+    release();
+    await Bun.sleep(10);
+    letCancel();
+    await closing;
+    await asking;
+    expect(store.get("c6").state).toBe("closed");
+    expect(cancels).toContain("f1");
+  });
+
+  test("a follow-up leaves a delivered card delivered, and a need raised during the send stays", async () => {
+    const store = new CardStore(":memory:");
+    const { bus, release } = gatedBus();
+    const loop = new Loop(store, bus);
+    withAgent(store, "c7");
+    store.move("c7", "delivered");
+    const asking = loop.followUp("c7", "and the videos?");
+    await Bun.sleep(10);
+    store.setNeedsOwner("c7", { why: "choose the backup bucket", by: "w" });
+    release();
+    const after = await asking;
+    expect(after.state).toBe("delivered");
+    expect(after.needsOwner?.why).toBe("choose the backup bucket");
   });
 
   test("closing an answered card withdraws a follow-up the agent never answered", async () => {
@@ -265,7 +301,7 @@ describe("a receipt that is not an answer", () => {
     const receipt = (await rig.get("/api/cards/r1")).json.thread.at(-1).msgId;
     expect((await rig.post("/api/cards/r1/not-answer", {})).status).toBe(400);
     const back = await rig.post("/api/cards/r1/not-answer", { msgId: receipt });
-    expect(back.json.card.state).toBe("routed");
+    expect(back.json.card.state).toBe("claimed");
     expect((await rig.get("/api/cards/r1")).json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "sent"]);
     // The agent is asked again, so the broker holds the ask open until the real answer.
     const asked = (await inbox("worker")).at(-1);
