@@ -867,7 +867,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
   .fd-settings-side { border-right: 0; border-bottom: 1px solid var(--border); }
   .fd-settings-tabs { grid-auto-flow: column; overflow-x: auto; }
   .fd-looks { grid-template-columns: minmax(0, 1fr); }
-  .fd-settings-legend, .fd-settings-btn { display: none; }
+  .fd-settings-legend { display: none; }
 }
 
 /* ---------- Bento: every group is its own tile, sized by how much it needs you ---------- */
@@ -960,7 +960,6 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 @media (max-width: 820px) {
   :root #fd-view[data-view="list"] { display: flex; flex-direction: column; gap: 12px; }
   .fd-answers, .fd-deck, :root[data-look="deck"] .fd-deck { grid-template-columns: minmax(0, 1fr); }
-  .fd-settings-btn { display: none; }
 }
 .fd-notanswer { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; font: 500 var(--fd-micro)/1.4 var(--kit-sans); color: var(--text-2); white-space: nowrap; background: none; border: 0; border-radius: 4px; cursor: pointer; }
 .fd-notanswer:hover { color: var(--text); background: var(--surface-2); }

@@ -1389,6 +1389,20 @@ def redesign_notes(url, browser):
     row("a default lane changed in another tab is the lane this tab's capture box asks for", chip == "Lane: fable" and posts_to(mode, "cards")[-1][1].get("lane") == "fable", (chip, posts_to(mode, "cards")[-1:]))
     ctx.close()
 
+    # Settings has a touch entry on a phone: the gear is in the bar and a tap opens the window.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, scheme=scheme, phone=True)
+        gear = page.locator("#fd-settings-btn")
+        seen_gear = gear.is_visible()
+        shot(page, f"settings-gear-bar-{scheme}-390", full=False)
+        if seen_gear:
+            gear.tap()
+            page.wait_for_timeout(350)  # let the window finish fading in
+        over = page.evaluate(OVERFLOW)
+        row(f"on a phone, a tap on the bar's gear opens settings without overflowing ({scheme})", seen_gear and page.locator(".fd-settings[role=dialog]").is_visible() and over["page"] <= 0 and not over["controls"], (seen_gear, over))
+        shot(page, f"settings-open-{scheme}-390", full=False)
+        ctx.close()
+
     # The reading pane: newest answer first, rare tools under More, earlier messages folded.
     ctx, page, mode, errors = open_page(browser, url, data=RICH_FULL)
     page.wait_for_selector("#fd-detail .fd-md table")
