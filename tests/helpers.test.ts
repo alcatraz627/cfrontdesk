@@ -76,6 +76,33 @@ describe("the clerk", () => {
     expect(lines(join(rig.home, "calls.log"))).toEqual([]);
   });
 
+  test("a suggestion carries the model, effort and cost, the call runs stripped, and the day's cap pauses the clerk", async () => {
+    rig = makeRig((home) => {
+      // The CLI's own reply shape: a list of events ending in one result.
+      const reply = [{ type: "system" }, { type: "result", result: JSON.stringify({ project: B, why: "beta" }), total_cost_usd: 0.0002, duration_ms: 900, is_error: false, modelUsage: { "claude-haiku-5-5": {} } }];
+      writeFileSync(join(home, "reply.json"), JSON.stringify(reply));
+      return {
+        FRONTDESK_CLERK: "1",
+        FRONTDESK_CLERK_DAILY_USD: "0.0001",
+        FRONTDESK_CLERK_BIN: script(join(home, "model"), `printf '%s\\n' "$@" > "${join(home, "args.txt")}"\necho ran >> "${join(home, "calls.log")}"\ncat "${join(home, "reply.json")}"`),
+        FRONTDESK_USAGE_GATE: "",
+      };
+    });
+    await twoPlaces();
+    await rig.post("/api/cards", { id: "c1", verb: "task", text: "the beta importer" });
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    expect((await rig.get("/api/waiting")).json.hints.c1).toMatchObject({ project: B, model: "claude-haiku-5-5", effort: "low", costUsd: 0.0002 });
+    const args = lines(join(rig.home, "args.txt"));
+    expect(args.slice(0, 3)).toEqual(["-p", "--model", "haiku"]);
+    expect(args).toEqual(expect.arrayContaining(["--tools", "--setting-sources", "--strict-mcp-config", "--no-session-persistence", "--max-budget-usd"]));
+    await rig.post("/api/cards", { id: "c2", verb: "task", text: "another" });
+    await rig.app.loop.tick();
+    await rig.app.loop.clerking;
+    expect(lines(join(rig.home, "calls.log")).length).toBe(1);
+    expect((await rig.get("/api/health")).json.clerk).toMatchObject({ state: "paused", spentTodayUsd: 0.0002 });
+  });
+
   test("a reply naming a place that is not on the list is no suggestion", () => {
     expect(parseAnswer('{"project": "/etc", "why": "go here"}', [A, B]).project).toBeNull();
     expect(parseAnswer("sure! I think alpha", [A, B]).project).toBeNull();
@@ -153,6 +180,8 @@ describe("drafting a gcc proposal from a card", () => {
     const d = await rig.post("/api/cards/p1/proposal/draft", { model: "sonnet" });
     expect(d.json.draft).toMatchObject({ title: "Let cards become proposals", category: "scripts", effort: "small", tags: ["frontdesk-ui", "x"] });
     expect(lines(join(rig.home, "models.log"))).toEqual(["sonnet"]);
+    // A stand-in that prints plain text still names the model it was asked for.
+    expect(d.json.by).toMatchObject({ model: "sonnet", effort: "medium", costUsd: null });
     expect(readFileSync(join(rig.home, "prompt.txt"), "utf8")).toContain("file gcc proposals from cards");
     expect(existsSync(join(rig.home, "filed.txt"))).toBe(false);
 

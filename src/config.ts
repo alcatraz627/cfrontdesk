@@ -33,9 +33,9 @@ export interface Config {
   /** Whether an agent taking a task card files a row on the project's goal. */
   goalLink: boolean;
   /** The clerk that suggests a place for unsorted cards. Off unless switched on. */
-  clerk: { enabled: boolean; bin: string; model: string; usageGate: string };
-  /** Drafting a gcc proposal from a card: the models the owner may pick, and the script that files it. */
-  proposals: { models: string[]; propose: string };
+  clerk: { enabled: boolean; bin: string; model: string; effort: string; usageGate: string; dailyUsd: number };
+  /** Drafting a gcc proposal from a card: the models the owner may pick, the effort, and the script that files it. */
+  proposals: { models: string[]; effort: string; propose: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -57,10 +57,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       enabled: env.FRONTDESK_CLERK === "1",
       bin: env.FRONTDESK_CLERK_BIN ?? "claude",
       model: env.FRONTDESK_CLERK_MODEL ?? "haiku",
+      effort: env.FRONTDESK_CLERK_EFFORT ?? "low",
       usageGate: env.FRONTDESK_USAGE_GATE ?? join(homedir(), ".claude/scripts/cron/usage-gate.sh"),
+      // The clerk stands down for the rest of the day once it has spent this much.
+      dailyUsd: Number(env.FRONTDESK_CLERK_DAILY_USD ?? 0.25),
     },
     proposals: {
       models: (env.FRONTDESK_PROPOSAL_MODELS ?? "haiku,sonnet,opus").split(",").map((m) => m.trim()).filter(Boolean),
+      effort: env.FRONTDESK_PROPOSAL_EFFORT ?? "medium",
       propose: env.FRONTDESK_PROPOSE ?? join(homedir(), ".claude/scripts/propose.sh"),
     },
     kit: {

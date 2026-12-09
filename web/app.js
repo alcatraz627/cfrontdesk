@@ -736,7 +736,7 @@
       h('p', { class: it.type === 'ask' ? 'fd-back-body fd-clip' : 'fd-said fd-clip' }, plain(it.text)),
       it.reply && !compact ? h('p', { class: 'fd-snippet is-answer fd-clip' }, h('span', { class: 'fd-snippet-who' }, it.reply.from + ' answered '), plain(it.reply.body)) : null,
       it.type === 'card' && it.stage === 'gated' && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-gate': '1' }, h('span', { class: 'fd-snippet-who' }, it.card.needsOwner.by + ' needs you: '), it.card.needsOwner.why) : null,
-      hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why) : null,
+      hintFor(it) && !compact ? h('p', { class: 'fd-snippet fd-clip', 'data-hint': '1' }, h('span', { class: 'fd-snippet-who' }, 'The clerk suggests ' + baseName(hintFor(it).project) + ': '), hintFor(it).why, hintFor(it).model ? h('span', { class: 'fd-hint-by', 'data-hint-by': '1' }, ' (' + modelLine(hintFor(it)) + ')') : null) : null,
       it.type === 'card' ? h('p', { class: 'fd-book' },
         h('span', { class: 'fd-kindmark' }, icon(it.kind.icon), it.kind.word),
         // In a row on a touch screen the number is only shown: a chip that small is no target for a thumb. The opened card has the button.
@@ -1020,12 +1020,17 @@
       setProposal(models.length ? { models, model: models[0] } : { error: 'Drafting proposals is not set up on this desk.' });
     } catch (e) { setProposal({ error: e.message }); }
   }
+  // Which model answered, at what effort and for how much, as one short line.
+  function modelLine(by, fallback) {
+    if (!by || !by.model) return fallback || 'the model';
+    return by.model + ', ' + by.effort + ' effort' + (typeof by.costUsd === 'number' ? ', $' + by.costUsd.toFixed(4) : '');
+  }
   async function draftIt(card) {
     const p = state.proposal;
     setProposal({ phase: 'drafting', error: null });
     try {
-      const { draft } = await api('/api/cards/' + card.id + '/proposal/draft', { model: p.model });
-      if (state.proposal && state.proposal.id === card.id) setProposal({ phase: 'edit', draft });
+      const { draft, by } = await api('/api/cards/' + card.id + '/proposal/draft', { model: p.model });
+      if (state.proposal && state.proposal.id === card.id) setProposal({ phase: 'edit', draft, by: by || null });
     } catch (e) { if (state.proposal) setProposal({ phase: 'pick', error: e.message }); }
   }
   async function fileIt(card) {
@@ -1062,7 +1067,7 @@
       return h('div', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, label), h('div', { class: 'fd-chips', role: 'radiogroup', 'aria-label': label }, chips), held);
     };
     return h('section', { class: 'fd-proposal', 'data-proposal': p.phase }, head,
-      h('p', { class: 'fd-quiet' }, 'Written by ' + p.model + '. Change anything that is wrong, then file it.'),
+      h('p', { class: 'fd-quiet', 'data-by': '1' }, 'Written by ' + modelLine(p.by, p.model) + '. Change anything that is wrong, then file it.'),
       h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'Title'), h('input', { class: 'fd-prop-input', 'data-draft': key('title'), value: f.title })),
       h('label', { class: 'fd-prop-field' }, h('span', { class: 'fd-label' }, 'What to change and why'), h('textarea', { class: 'fd-prop-input', rows: '6', 'data-draft': key('body') }, f.body)),
       h('div', { class: 'fd-prop-pair' }, choose('category', 'Part of the gcc', PROPOSAL_KINDS, f.category), choose('effort', 'Effort', PROPOSAL_EFFORTS, f.effort)),

@@ -57,7 +57,7 @@ THREADS = {"r1": [entry("r1", "m1", "sent", "user", REPLY["text"], 320), entry("
 FULL = dict(
     waiting=dict(replies=[dict(card=REPLY, last=THREADS["r1"][1], thread=THREADS["r1"])],
                  asks=[dict(msgId="m20", **{"from": "ledger-2a"}, kind="query", body="May I delete the old cache folder? It is 4 GB and nothing reads it.", ts=NOW - 100, answered=False)],
-                 unsorted=[UNSORTED], hints=dict(u1=dict(ts=NOW - 30, project=B, why="it is about what projects shipped"))),
+                 unsorted=[UNSORTED], hints=dict(u1=dict(ts=NOW - 30, project=B, why="it is about what projects shipped", model="claude-haiku-5-5", effort="low", costUsd=0.0002))),
     cards=dict(cards=[REPLY, *FLIGHT, UNSORTED, DRAFT]),
     projects=dict(projects=[dict(slug="alpha", path=A, live=[dict(alias="worker-7c", status="live")], open=5, held=1),
                             dict(slug="billing-service", path=B, live=[], open=2, held=1)],
@@ -672,6 +672,7 @@ def main(url, browser):
     page.keyboard.press("1")
     hinted = page.locator(".fd-row[data-sel='card:u1']")
     row("an unsorted card shows the clerk's suggested place and why", "The clerk suggests billing-service: it is about what projects shipped" in hinted.inner_text(), hinted.inner_text())
+    row("the clerk's suggestion names the model, effort and cost that wrote it", "claude-haiku-5-5, low effort, $0.0002" in hinted.inner_text(), hinted.inner_text())
     hinted.hover()
     hinted.get_by_role("button", name="Send to billing-service").click()
     sent_to = posts_to(mode, "cards/u1/assign")

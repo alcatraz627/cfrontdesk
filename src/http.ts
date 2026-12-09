@@ -37,6 +37,8 @@ export interface Deps {
   files: Files;
   /** Whether the puller for the Pi's held cards is on, and why its last round failed if it did. */
   pi?: () => { on: boolean; error: string | null };
+  /** The clerk's lifecycle state and what it has spent today, for the health check. */
+  clerk?: () => { state: string; spentTodayUsd: number; dailyUsd: number; note: string | null };
   /** Folder where a stop for a session is left for that session's tool-call hook to find. */
   stopsDir: string;
   /** Folder of the owner's public keys, one `<key name>.pem` each. */
@@ -312,7 +314,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/health" && req.method === "GET") {
-      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, version: VERSION });
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, version: VERSION });
     }
 
     if (path === "/api/cards" && write) {
@@ -446,7 +448,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       const b = ((await body(req)) ?? {}) as Record<string, unknown>;
       if (seg[4] === "draft") {
         const model = typeof b.model === "string" ? b.model : "";
-        return json({ draft: await draftProposal(d.proposals, card, d.store.thread(card.id), model) });
+        return json(await draftProposal(d.proposals, card, d.store.thread(card.id), model));
       }
       const filed = await fileProposal(d.proposals, checkDraft(b), card);
       const said = filed.outcome === "filed" ? `Filed as gcc proposal ${filed.id}.` : `Added as evidence to gcc proposal ${filed.id}, which already covers this.`;

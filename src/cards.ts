@@ -96,6 +96,10 @@ export interface Hint {
   ts: number;
   project: string | null;
   why: string;
+  /** Which model answered, at what effort, and what the call cost in US dollars. Null until it has answered. */
+  model: string | null;
+  effort: string | null;
+  costUsd: number | null;
 }
 
 export type EntryKind ="sent" | "reply" | "progress" | "notice";
@@ -251,6 +255,8 @@ export class CardStore {
     // An agent can mark a card as waiting on the owner: why, who said so, and since when.
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
+    const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
+    if (!hintCols.some((c) => c.name === "model")) this.db.exec("ALTER TABLE hints ADD COLUMN model TEXT; ALTER TABLE hints ADD COLUMN effort TEXT; ALTER TABLE hints ADD COLUMN cost_usd REAL");
     const unnumbered = this.db.query("SELECT id FROM cards WHERE ref IS NULL ORDER BY created, id").all() as { id: string }[];
     for (const row of unnumbered) this.db.query("UPDATE cards SET ref = (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards) WHERE id = ?").run(row.id);
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_ref ON cards (ref)");
@@ -328,13 +334,19 @@ export class CardStore {
     return this.db.query("INSERT OR IGNORE INTO hints (card_id, ts, project, why) VALUES (?, ?, ?, ?)").run(cardId, ts, project, why).changes > 0;
   }
 
-  setHint(cardId: string, project: string | null, why: string): void {
-    this.db.query("UPDATE hints SET project = ?, why = ? WHERE card_id = ?").run(project, why, cardId);
+  setHint(cardId: string, project: string | null, why: string, run?: { model: string; effort: string; costUsd: number | null }): void {
+    this.db.query("UPDATE hints SET project = ?, why = ?, model = ?, effort = ?, cost_usd = ? WHERE card_id = ?").run(project, why, run?.model ?? null, run?.effort ?? null, run?.costUsd ?? null, cardId);
   }
 
   hints(): Map<string, Hint> {
-    const rows = this.db.query("SELECT card_id, ts, project, why FROM hints").all() as { card_id: string; ts: number; project: string | null; why: string }[];
-    return new Map(rows.map((r) => [r.card_id, { ts: r.ts, project: r.project, why: r.why }]));
+    const rows = this.db.query("SELECT card_id, ts, project, why, model, effort, cost_usd FROM hints").all() as { card_id: string; ts: number; project: string | null; why: string; model: string | null; effort: string | null; cost_usd: number | null }[];
+    return new Map(rows.map((r) => [r.card_id, { ts: r.ts, project: r.project, why: r.why, model: r.model, effort: r.effort, costUsd: r.cost_usd }]));
+  }
+
+  /** What the clerk has spent since a moment, in US dollars, counting only calls that said what they cost. */
+  clerkSpentSince(ts: number): number {
+    const r = this.db.query("SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM hints WHERE ts >= ?").get(ts) as { spent: number };
+    return r.spent;
   }
 
   close(): void {

@@ -7,6 +7,7 @@
  */
 
 import type { Card, Entry } from "./cards.ts";
+import { runModel } from "./model.ts";
 
 export const CATEGORIES = ["hooks", "scripts", "skills", "config", "docs", "other"] as const;
 export const EFFORTS = ["small", "medium", "large"] as const;
@@ -18,6 +19,8 @@ export interface ProposalConfig {
   models: string[];
   /** A script that exits non-zero when model use should pause. Empty means no gate. */
   usageGate: string;
+  /** How hard the model thinks: low, medium, high. */
+  effort: string;
   /** The gcc's proposal script. */
   propose: string;
   /** Folder the model command runs in, kept away from any project. */
@@ -95,13 +98,12 @@ function gated(gate: string): boolean {
 }
 
 /** One model call that drafts a proposal from a card. Files nothing. */
-export async function draftProposal(cfg: ProposalConfig, card: Card, thread: Entry[], model: string): Promise<ProposalDraft> {
+export async function draftProposal(cfg: ProposalConfig, card: Card, thread: Entry[], model: string): Promise<{ draft: ProposalDraft; by: { model: string; effort: string; costUsd: number | null } }> {
   if (!cfg.models.includes(model)) throw new ProposalError("bad_model", `Pick one of ${cfg.models.join(", ")}.`);
   if (gated(cfg.usageGate)) throw new ProposalError("gated", "The usage gate says model use should wait. Try again later.");
-  const p = Bun.spawn([cfg.bin, "-p", "--model", model], { stdin: new Blob([prompt(card, thread)]), stdout: "pipe", stderr: "ignore", cwd: cfg.cwd, timeout: 120000 });
-  const out = await new Response(p.stdout).text();
-  if ((await p.exited) !== 0) throw new ProposalError("model_failed", `The ${model} call did not finish.`);
-  return parseDraft(out);
+  const run = await runModel({ bin: cfg.bin, model, effort: cfg.effort, system: "You draft short improvement proposals. Reply with one JSON object only.", prompt: prompt(card, thread), cwd: cfg.cwd, timeoutMs: 120000, budgetUsd: 0.5 });
+  if (!run.ok) throw new ProposalError("model_failed", `The ${model} call did not finish.`);
+  return { draft: parseDraft(run.text), by: { model: run.model, effort: run.effort, costUsd: run.costUsd } };
 }
 
 /**
