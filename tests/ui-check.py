@@ -649,6 +649,9 @@ def read_notes(url, browser):
     page.wait_for_timeout(200)
     resent = [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
     row("a read mark the desk refused is sent again on the next load", mark in resent, resent)
+    # The desk refuses sends now, so only its own list of reads can clear the mark here.
+    page.evaluate(f"localStorage.setItem('fd-read:{mark}', '1')")
+    mode["fail_post"] = True
     mode["data"] = copy.deepcopy(FULL)
     mode["data"]["waiting"]["reads"] = [mark]
     page.reload()
@@ -706,12 +709,17 @@ def read_notes(url, browser):
     # Another tab's unsent note keeps its kind when this empty tab picks a different kind.
     page.locator("#fd-text").fill("")
     page.wait_for_timeout(100)
-    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify('a note from the other tab')); localStorage.setItem('fd-scratch-kind', JSON.stringify('note'))")
+    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify({text: 'a note from the other tab', kind: 'note'}))")
     page.locator(".fd-kind", has_text="Steer").click()
-    other = page.evaluate("JSON.parse(localStorage.getItem('fd-scratch-kind'))")
-    row("picking a kind in an empty box leaves another tab's unsent kind alone", other == "note", other)
+    other = page.evaluate("JSON.parse(localStorage.getItem('fd-scratch'))")
+    row("picking a kind in an empty box leaves another tab's unsent words and kind alone", other == {"text": "a note from the other tab", "kind": "note"}, other)
+    # A tab with words of its own saves them with its kind together, so a reload never pairs other words with it.
+    page.locator("#fd-text").fill("this tab's words")
+    page.locator(".fd-kind", has_text="Question").click()
+    pair = page.evaluate("JSON.parse(localStorage.getItem('fd-scratch'))")
+    row("unsent words are saved together with their kind", pair == {"text": "this tab's words", "kind": "ask"}, pair)
     # Words the older page left, with no kind saved, come back as a note: it always started as one.
-    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify('FYI, the deploy finished')); localStorage.removeItem('fd-scratch-kind')")
+    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify('FYI, the deploy finished'))")
     page.reload()
     page.wait_for_selector(".fd-row")
     kind = page.locator(".fd-kind[aria-checked='true']").inner_text().strip()

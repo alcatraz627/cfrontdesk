@@ -66,6 +66,15 @@ const KEYS = [
   ['? ! > -', 'Start a card with one to pick question, task, steer or note'], ['@name', 'Start a card with a place name to aim it'],
 ];
 
+// Unsent words in the box and their kind are saved as one record, so another tab can never pair one tab's words
+// with its own kind. Words the older page saved alone come back as a note, the kind it always started with.
+function scratch() {
+  const v = stored('fd-scratch', '');
+  const text = typeof v === 'string' ? v : (v && typeof v.text === 'string' ? v.text : '');
+  if (!text.trim()) return { text: '', kind: 'task' };
+  const kind = v && typeof v === 'object' && KINDS.some((k) => k.verb === v.kind) ? v.kind : 'note';
+  return { text, kind };
+}
 function stored(key, fallback) {
   try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
 }
@@ -74,9 +83,8 @@ function store(key, value) { try { localStorage.setItem(key, JSON.stringify(valu
 const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
-  // Words left unsent in the box keep the kind they were written as, so a restored note is not sent as a task.
-  // Words with no kind saved come from the older page, which always started as a note, so they come back as one.
-  verb: !stored('fd-scratch', '').trim() ? 'task' : KINDS.some((k) => k.verb === stored('fd-scratch-kind', '')) ? stored('fd-scratch-kind', 'task') : 'note',
+  // Words left unsent in the box come back with the kind they were written as, so a restored note is not sent as a task.
+  verb: scratch().kind,
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -469,8 +477,8 @@ function openRef(n) {
 // the capture box
 
 // Unsent words are kept with the kind they are being written as, and only that kind comes back with them.
-function saveScratch(text) { store('fd-scratch', text); store('fd-scratch-kind', text.trim() ? state.verb : null); }
-function setVerb(verb, focus) { state.verb = verb; if ($('fd-text') && $('fd-text').value.trim()) store('fd-scratch-kind', verb); drawCapture(); if (focus) $('fd-text').focus(); }
+function saveScratch(text) { store('fd-scratch', text.trim() ? { text, kind: state.verb } : ''); }
+function setVerb(verb, focus) { state.verb = verb; if ($('fd-text') && $('fd-text').value.trim()) saveScratch($('fd-text').value); drawCapture(); if (focus) $('fd-text').focus(); }
 function setPlace(place) { state.place = place; store('fd-place', place); drawCapture(); }
 
 // Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
@@ -579,8 +587,8 @@ const hideSuggest = () => { suggest.picks = []; suggest.asked = true; drawCaptur
 function Capture() {
   const area = useRef(null);
   const writer = useWriter(area);
-  useLayoutEffect(() => { area.current.value = stored('fd-scratch', ''); }, []);
-  const value = area.current ? area.current.value : stored('fd-scratch', '');
+  useLayoutEffect(() => { area.current.value = scratch().text; }, []);
+  const value = area.current ? area.current.value : scratch().text;
   const blank = value.trim() === '';
   const n = blank ? 0 : pieces(value).length;
   const typed = () => { readMarks(); writer.onInput(); findSuggestions(); };
