@@ -652,7 +652,7 @@ def cmd_help(args):
     for cmd, what in SUMMARY:
         print("  %s %s" % (paint(CYAN, "%-24s" % cmd), paint(DIM, what)))
     print("\n%s" % paint(HEADING_COLOR, "OPTIONS"))
-    for flag, what in (("--as NAME", "read as an agent and write your own drafts"), ("-h, --help", f"help; `{PROGRAM} help <command>` for one"), ("-V, --version", "print the version"), ("-y", "answer yes to send and close"),
+    for flag, what in (("--as NAME", "first word only: read as an agent, write your own drafts"), ("-h, --help", f"help; `{PROGRAM} help <command>` for one"), ("-V, --version", "print the version"), ("-y", "answer yes to send and close"),
                        ("--plain", "read without colour"), ("--json", "structured output (list, show, add, search, projects)"), ("--dry-run", "show what a change would send")):
         print("  %s %s" % (paint(GREEN, "%-24s" % flag), paint(DIM, what)))
     print("\n%s\n  FRONTDESK_URL   where frontdesk answers (default %s)\n  VISUAL, EDITOR  used when a card is written with no text" % (paint(HEADING_COLOR, "CONFIGURATION"), BASE))

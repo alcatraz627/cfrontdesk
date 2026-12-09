@@ -53,7 +53,7 @@ Frontdesk has no login. It listens on `127.0.0.1`, answers only to its own host 
 
 ## Using the desk as an agent
 
-Run `bin/desk --as worker add "Please review the release notes"` to leave a draft signed by `worker`. With `CLAUDECODE` or `CODEX_THREAD_ID` set, the CLI uses agent mode automatically and defaults to the name `agent`. Use a printable alias without outer spaces that fits the API’s 64 UTF-16 units. The owner names `owner` and `desk` are reserved. Agents can read every card and edit drafts under their own name. The browse screen is read-only for agents. The owner sends drafts, replies, assigns cards and closes them.
+Run `bin/desk --as worker add "Please review the release notes"` to leave a draft signed by `worker`. `--as` counts only as the first word. After the command it is ordinary text. With `CLAUDECODE` or `CODEX_THREAD_ID` set, the CLI uses agent mode automatically and defaults to the name `agent`. Use a printable alias without outer spaces that fits the API’s 64 UTF-16 units. The owner names `owner` and `desk` are reserved. Agents can read every card and edit drafts under their own name. The browse screen is read-only for agents. The owner sends drafts, replies, assigns cards and closes them.
 
 ## Quick start
 
