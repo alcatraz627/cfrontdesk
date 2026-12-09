@@ -842,8 +842,11 @@ function RenameField({ p }) {
 function Picker() {
   const rows = picker.opts ? pickerRows() : [];
   const kept = picker.on ? rows.findIndex((r) => rowKey(r) === picker.on) : -1;
+  // The picker acts only on the place the owner highlighted. If a poll took that place away, the highlight
+  // clears, and nothing is chosen until a new pick.
   if (kept >= 0) picker.at = kept;
-  picker.at = Math.max(0, Math.min(picker.at, rows.length - 1));
+  else if (picker.on) { picker.on = null; picker.at = -1; }
+  picker.at = Math.max(-1, Math.min(picker.at, rows.length - 1));
   const opt = (r, i) => {
     const sel = String(i === picker.at);
     if (r.kind === 'unsorted') return html`<div role="option" class="fd-pick-opt" aria-selected=${sel} data-pick="unsorted" onClick=${() => choose(r)}>${tile(null, 'is-small')}<span class="fd-pick-name">Unsorted</span>${picker.opts.current === null ? icon('check', 'fd-check') : null}</div>`;
@@ -859,8 +862,8 @@ function Picker() {
   };
   const keys = (e) => {
     const n = rows.length;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); highlight((picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n)); drawPicker(); }
-    else if (e.key === 'Enter') { e.preventDefault(); const now = pickerRows(); const at = now.find((r) => rowKey(r) === picker.on) || now[picker.at]; if (at) choose(at); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); highlight(picker.at < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (picker.at + (e.key === 'ArrowDown' ? 1 : -1) + n) % Math.max(1, n)); drawPicker(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const at = picker.on ? pickerRows().find((r) => rowKey(r) === picker.on) : null; if (at) choose(at); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
   };
   return html`<div ref=${(el) => { pickerEl = el; }} class="fd-picker" role="dialog" aria-label=${picker.title} hidden=${!picker.opts}>

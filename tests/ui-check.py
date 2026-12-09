@@ -1382,6 +1382,28 @@ def redesign_notes(url, browser):
     row("a poll that reorders an open place picker keeps the highlight on the same place", order_before == [A, GAMMA] and order_after == [GAMMA, A] and lit_before == GAMMA == lit_after and posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": GAMMA})], (order_before, lit_before, order_after, lit_after, mode["posts"][-1:]))
     ctx.close()
 
+    # The picker acts only on the place that was highlighted: if a poll takes it away, Enter does nothing until a new pick.
+    OMEGA = "/Users/someone/Code/omega"
+    crowd = copy.deepcopy(before)
+    crowd["projects"]["projects"].append(dict(slug="omega", path=OMEGA, live=[], open=0, held=0))
+    ctx, page, mode, errors = open_page(browser, url, data=crowd)
+    page.wait_for_timeout(300)
+    page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+    page.keyboard.press("ArrowDown")
+    lit_gamma = page.locator(".fd-picker [aria-selected=true]").get_attribute("data-pick")
+    gone = copy.deepcopy(crowd)
+    gone["projects"]["projects"] = [p for p in gone["projects"]["projects"] if p["path"] != GAMMA]
+    gone["cards"]["cards"] = [c for c in gone["cards"]["cards"] if c["id"] != "g0"]
+    mode["data"] = gone
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(400)
+    left = page.locator(".fd-picker [role=option]").evaluate_all("els => els.map(e => e.dataset.pick)")
+    lit_after = page.locator(".fd-picker [aria-selected=true]").count()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    row("Enter does nothing when the highlighted place has gone, and the highlight clears", lit_gamma == GAMMA and GAMMA not in left and OMEGA in left and lit_after == 0 and not posts_to(mode, "cards/f4/move") and page.locator(".fd-picker").is_visible(), (lit_gamma, left, lit_after, mode["posts"][-1:]))
+    ctx.close()
+
     # One split send keeps the lane it started with, even when the lane is changed while the first card is out.
     ctx, page, mode, errors = open_page(browser, url, hold="cards")
     page.wait_for_timeout(200)
