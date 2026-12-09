@@ -2298,14 +2298,20 @@ function lowOpen(open) {
   barEl().classList.toggle('is-low-open', open);
   $('fd-bar-more').setAttribute('aria-expanded', String(open));
 }
+// A phone header may wrap, so there "does not fit" also means a control has dropped off the first row.
+// The view tabs and the opened search have rows of their own by design.
+function offRow(bar) {
+  const low = bar.classList.contains('is-low') ? [] : [...$('fd-bar-low').children];
+  const mids = [...bar.children, ...low].filter((e) => e.offsetParent && !e.matches('.fd-views, .fd-search')).map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
+  return mids.length > 1 && Math.max(...mids) - Math.min(...mids) > 4;
+}
 function fitBar() {
   const bar = barEl();
   bar.classList.remove('is-low', 'is-find');
-  if (matchMedia('(min-width: 821px)').matches) {
-    const over = () => bar.scrollWidth > bar.clientWidth + 1;
-    if (over()) bar.classList.add('is-low');
-    if (over()) bar.classList.add('is-find');
-  }
+  const over = () => bar.scrollWidth > bar.clientWidth + 1 || offRow(bar);
+  if (over()) bar.classList.add('is-low');
+  // On a phone search is already an icon, so only the wider bar has this second step.
+  if (matchMedia('(min-width: 821px)').matches && over()) bar.classList.add('is-find');
   if (!bar.classList.contains('is-low')) lowOpen(false);
 }
 $('fd-bar-more').addEventListener('click', () => lowOpen(!barEl().classList.contains('is-low-open')));

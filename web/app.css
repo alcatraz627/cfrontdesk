@@ -61,14 +61,15 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
    and then search folds to its icon, so the bar stays one row at any width or text size (the page measures it). */
 .fd-bar-low { display: contents; }
 .fd-more-btn { display: none; }
+/* The phone header follows the same rule: its first row never wraps, so rare controls go under More there too. */
+.fd-bar.is-low .fd-more-btn { display: inline-flex; }
+.fd-bar.is-low .fd-more-btn[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+.fd-bar.is-low .fd-bar-low { display: none; position: absolute; top: calc(100% + 6px); right: 16px; z-index: 2; align-items: center; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+.fd-bar.is-low.is-low-open .fd-bar-low { display: flex; }
 @media (min-width: 821px) {
   .kit-bar { z-index: 9; }
   .fd-bar { flex-wrap: nowrap; }
   .fd-bar > *, .fd-bar-low > * { flex: none; }
-  .fd-bar.is-low .fd-more-btn { display: inline-flex; }
-  .fd-bar.is-low .fd-more-btn[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
-  .fd-bar.is-low .fd-bar-low { display: none; position: absolute; top: calc(100% + 6px); right: 16px; z-index: 2; align-items: center; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
-  .fd-bar.is-low.is-low-open .fd-bar-low { display: flex; }
   .fd-bar.is-find .fd-find-btn { display: inline-flex; }
   .fd-bar.is-find .fd-search { display: none; }
   .fd-bar.is-find .fd-search.is-open, .fd-bar.is-find .fd-search:focus-within { display: flex; position: absolute; left: 16px; right: 16px; top: 50%; z-index: 2; transform: translateY(-50%); background: var(--surface); box-shadow: var(--shadow-md); }
@@ -381,7 +382,9 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 /* Phone: slim header with collapsed search, flush tabs, compact place strip, thumb capture box, sheet detail. */
 @media (max-width: 820px) {
   .kit-bar { position: static; }
-  .fd-bar { gap: 4px; padding: 2px 8px 0; }
+  .fd-bar { position: relative; gap: 4px; padding: 2px 8px 0; }
+  /* Under More, the rare controls drop from the first row, just below its More button and above the view tabs. */
+  .fd-bar.is-low .fd-bar-low { top: calc(var(--control) + 6px); right: 8px; z-index: 7; }
   .kit-title { font-size: 14.5px; gap: 5px; }
   .fd-health { margin-left: auto; font-size: 11.5px; gap: 4px; }
   .fd-find-btn { display: inline-flex; padding: 0 8px; gap: 4px; font-size: 11.5px; color: var(--text-2); }
