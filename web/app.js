@@ -2174,7 +2174,11 @@ function closeSettings(back = true) {
   if (!state.settings) return;
   state.settings = null;
   drawAll();
-  if (back && settingsFrom && document.contains(settingsFrom)) settingsFrom.focus({ preventScroll: true });
+  if (!back) return;
+  // Focus goes back to what opened the window. When that is folded away now (Settings under the bar's More), it goes to More.
+  const shown = (el) => el && document.contains(el) && el.getClientRects().length > 0;
+  const to = shown(settingsFrom) ? settingsFrom : shown($('fd-bar-more')) ? $('fd-bar-more') : null;
+  if (to) to.focus({ preventScroll: true });
 }
 function Settings() {
   const s = state.settings;
