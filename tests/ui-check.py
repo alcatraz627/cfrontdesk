@@ -633,6 +633,25 @@ def read_notes(url, browser):
     sent = [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
     row("opening an answer tells the desk it was read, so every screen agrees", mark in sent, sent)
     ctx.close()
+    # The desk refuses the first send; the mark must still reach it on the next load.
+    ctx, page, mode, errors = open_page(browser, url, fail_post=True)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_timeout(200)
+    mode["fail_post"] = False
+    mode["posts"].clear()
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    page.wait_for_timeout(200)
+    resent = [m for p in posts_to(mode, "reads") for m in p[1].get("marks", [])]
+    row("a read mark the desk refused is sent again on the next load", mark in resent, resent)
+    mode["data"] = copy.deepcopy(FULL)
+    mode["data"]["waiting"]["reads"] = [mark]
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    page.wait_for_timeout(200)
+    kept = page.evaluate("JSON.parse(localStorage.getItem('fd-seen') || '[]')")
+    row("once the desk holds a mark, this browser stops keeping it", mark not in kept, kept)
+    ctx.close()
     read_elsewhere = copy.deepcopy(FULL)
     read_elsewhere["waiting"]["reads"] = [mark]
     ctx, page, mode, errors = open_page(browser, url, data=read_elsewhere)

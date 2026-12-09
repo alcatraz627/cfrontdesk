@@ -95,7 +95,9 @@ const state = {
   settled: false,
   armed: null,
 };
-const seen = new Set(stored('fd-seen', []));
+// Marks read in this browser, kept until the desk has them; `seen` adds the desk's own list for display.
+const mine = new Set(stored('fd-seen', []));
+const seen = new Set(mine);
 
 // small helpers
 
@@ -256,19 +258,24 @@ async function act(fn) {
   refresh();
 }
 // What the owner has read is kept on the desk, so the phone, the terminal and this page agree.
-// This browser's own list stays as a fallback for when the desk cannot be reached.
+// A mark is kept in this browser until the desk has it, and sent again on each load until then.
 const markSeen = (it) => {
   if (!it || !it.unread) return;
   seen.add(it.mark);
-  store('fd-seen', [...seen].slice(-500));
-  api('/api/reads', { marks: [it.mark] }).catch(() => { /* kept locally; sent again with the next carry-over */ });
+  mine.add(it.mark);
+  store('fd-seen', [...mine].slice(-500));
+  api('/api/reads', { marks: [it.mark] }).catch(() => { /* sent with the next load */ });
 };
-// Marks read in this browser before the desk kept them are sent once, so answers already read stay read everywhere.
-function carryOverReads(onDesk) {
+let syncing = false;
+function syncReads(onDesk) {
   for (const m of onDesk) seen.add(m);
-  if (stored('fd-seen-carried', false)) return;
-  const mine = [...seen].filter((m) => !onDesk.includes(m)).slice(-500);
-  (mine.length ? api('/api/reads', { marks: mine }) : Promise.resolve()).then(() => store('fd-seen-carried', true)).catch(() => { /* tried again next load */ });
+  const held = new Set(onDesk);
+  // Marks the desk already holds no longer need keeping here.
+  for (const m of [...mine]) if (held.has(m)) mine.delete(m);
+  store('fd-seen', [...mine].slice(-500));
+  if (syncing || !mine.size) return;
+  syncing = true;
+  api('/api/reads', { marks: [...mine].slice(0, 500) }).catch(() => { /* tried again next load */ }).finally(() => { syncing = false; });
 }
 function select(key, opts) {
   state.sel = key;
@@ -1438,7 +1445,7 @@ async function refresh() {
     const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
     unchanged = read === lastRead;
     lastRead = read;
-    carryOverReads(waiting.reads || []);
+    syncReads(waiting.reads || []);
     state.data = { waiting, cards: cards.cards, projects: projects.projects, health, closed: closed.cards, recent: recent.recent };
     state.loadedAt = new Date();
     state.failed = false;
