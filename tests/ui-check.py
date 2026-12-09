@@ -703,6 +703,19 @@ def read_notes(url, browser):
     page.wait_for_selector(".fd-row")
     kind = page.locator(".fd-kind[aria-checked='true']").inner_text().strip()
     row("words typed after a sent note come back as the kind they were typed as", kind == "Task", kind)
+    # Another tab's unsent note keeps its kind when this empty tab picks a different kind.
+    page.locator("#fd-text").fill("")
+    page.wait_for_timeout(100)
+    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify('a note from the other tab')); localStorage.setItem('fd-scratch-kind', JSON.stringify('note'))")
+    page.locator(".fd-kind", has_text="Steer").click()
+    other = page.evaluate("JSON.parse(localStorage.getItem('fd-scratch-kind'))")
+    row("picking a kind in an empty box leaves another tab's unsent kind alone", other == "note", other)
+    # Words the older page left, with no kind saved, come back as a note: it always started as one.
+    page.evaluate("localStorage.setItem('fd-scratch', JSON.stringify('FYI, the deploy finished')); localStorage.removeItem('fd-scratch-kind')")
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    kind = page.locator(".fd-kind[aria-checked='true']").inner_text().strip()
+    row("words the older page left come back as a note", kind == "Note", kind)
     ctx.close()
 
     read_elsewhere = copy.deepcopy(FULL)

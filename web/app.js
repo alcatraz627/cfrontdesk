@@ -75,7 +75,8 @@ const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
   // Words left unsent in the box keep the kind they were written as, so a restored note is not sent as a task.
-  verb: stored('fd-scratch', '').trim() && KINDS.some((k) => k.verb === stored('fd-scratch-kind', '')) ? stored('fd-scratch-kind', 'task') : 'task',
+  // Words with no kind saved come from the older page, which always started as a note, so they come back as one.
+  verb: !stored('fd-scratch', '').trim() ? 'task' : KINDS.some((k) => k.verb === stored('fd-scratch-kind', '')) ? stored('fd-scratch-kind', 'task') : 'note',
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -469,7 +470,7 @@ function openRef(n) {
 
 // Unsent words are kept with the kind they are being written as, and only that kind comes back with them.
 function saveScratch(text) { store('fd-scratch', text); store('fd-scratch-kind', text.trim() ? state.verb : null); }
-function setVerb(verb, focus) { state.verb = verb; if (stored('fd-scratch', '').trim()) store('fd-scratch-kind', verb); drawCapture(); if (focus) $('fd-text').focus(); }
+function setVerb(verb, focus) { state.verb = verb; if ($('fd-text') && $('fd-text').value.trim()) store('fd-scratch-kind', verb); drawCapture(); if (focus) $('fd-text').focus(); }
 function setPlace(place) { state.place = place; store('fd-place', place); drawCapture(); }
 
 // Typing a mark first picks the kind, and @name aims the card, so neither needs the mouse.
