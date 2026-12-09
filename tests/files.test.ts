@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { looksSecret } from "../src/files.ts";
 import { makeRig, type Rig } from "./rig.ts";
 
 let rig: Rig;
@@ -102,5 +103,15 @@ describe("files from an agent", () => {
     const got = await replyWith(names.map((n) => join(proj, n)).join(" and ") + ` and ${join(proj, "notes.md")}.`);
     const reply = got.thread.find((e: any) => e.kind === "reply");
     expect(got.files[reply.msgId].map((f: any) => f.name)).toEqual(["notes.md"]);
+  });
+
+  test("a link named like a secret, or a folder named like one above the project, is refused; a word that only contains one is not", async () => {
+    writeFileSync(join(proj, "settings.conf"), "PASSWORD=hunter2");
+    symlinkSync(join(proj, "settings.conf"), join(proj, ".env"));
+    writeFileSync(join(proj, "tokenization.md"), "how words are split");
+    const got = await replyWith(`See ${join(proj, ".env")} and ${join(proj, "tokenization.md")}.`);
+    const reply = got.thread.find((e: any) => e.kind === "reply");
+    expect(got.files[reply.msgId].map((f: any) => f.name)).toEqual(["tokenization.md"]);
+    expect(looksSecret("/Users/me/.aws/project/config.json")).toBe(true);
   });
 });
