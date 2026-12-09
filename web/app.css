@@ -663,7 +663,8 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 @media (min-width: 821px) {
   .fd-capture { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .fd-capture > #fd-text { order: 0; flex: 1 1 200px; min-width: 160px; margin: 0; padding: 7px 0; }
-  .fd-capture > .fd-capture-top { order: 1; flex-wrap: nowrap; gap: 5px; }
+  /* The chip row wraps rather than overflow: at Large text with long names, no control may leave the box. */
+  .fd-capture > .fd-capture-top { order: 1; flex-wrap: wrap; gap: 5px; min-width: 0; max-width: 100%; }
   .fd-capture > .fd-capture-foot { order: 2; flex-wrap: nowrap; gap: 2px; margin: 0 0 0 auto; padding: 0; border-top: 0; }
   .fd-capture .fd-capture-foot .kit-icon-only { width: calc(28px * var(--c)); }
   .fd-capture > .fd-suggest, .fd-capture > .fd-preview { order: 3; flex-basis: 100%; }

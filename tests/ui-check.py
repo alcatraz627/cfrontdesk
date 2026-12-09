@@ -1498,6 +1498,29 @@ def redesign_notes(url, browser):
     shot(page, "capture-long-alias-dark-1024", full=False)
     ctx.close()
 
+    # No capture control may start outside the capture box, at any width or text size: the control row wraps instead.
+    long_place = "/Users/someone/Code/" + "p" * 100
+    huge = copy.deepcopy(FULL)
+    huge["projects"]["projects"] = [dict(slug="p" * 100, path=long_place, live=[dict(alias=long_alias, status="live")], open=1, held=0), huge["projects"]["projects"][1]]
+    huge["projects"]["sessions"] = [dict(alias=long_alias, cwd=long_place, status="live")]
+    HUGE_CONTROLS = """() => { const box = document.querySelector('.fd-capture').getBoundingClientRect();
+      return [...document.querySelectorAll('.fd-capture button')].filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(Math.min(r.left + r.width / 2, innerWidth - 1), r.top + r.height / 2);
+        return {name: (b.id || b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24), out: r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth, blocked: !(hit && b.contains(hit))}; })
+        .filter(c => c.out || c.blocked); }"""
+    for width in (821, 1024):
+        for scheme in ("dark", "light"):
+            ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg", scheme=scheme, data=huge)
+            page.wait_for_timeout(300)
+            page.locator("#fd-agent").click()
+            page.locator(f".fd-menu [data-pick='{long_alias}']").click()
+            page.wait_for_timeout(200)
+            stray = page.evaluate(HUGE_CONTROLS)
+            row(f"at Large text and {width} a 106-character alias and a 100-character place keep every capture control inside the box ({scheme})", not stray and page.locator("#fd-place").is_visible(), stray)
+            if scheme == "dark" or width == 821:
+                shot(page, f"capture-long-chips-large-{scheme}-{width}", full=False)
+            ctx.close()
+
     # Show fewer folds a list even while one of its hidden rows is the picked card.
     many = copy.deepcopy(FULL)
     for n in range(8):
