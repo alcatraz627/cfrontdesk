@@ -452,17 +452,25 @@ def pick_place():
         known = call("GET", "/api/projects")["projects"]
     except DeskError:
         return None
-    rows = ["%s\t%s\t%s" % (p["slug"], p["path"], ", ".join(x["alias"] for x in p["live"]) or "no live session") for p in known]
-    rows += ["unsorted\t\tLeave unsorted", "draft\t\tKeep as a draft"]
-    picked = subprocess.run(["fzf", "--reverse", "--height=40%", "--delimiter=\t", "--with-nth=1,3", "--prompt=place > ",
-                             "--header=enter: send there   esc: leave unsorted"],
-                            input="\n".join(rows), stdout=subprocess.PIPE, text=True)
-    if picked.returncode != 0 or not picked.stdout.strip():
+    flat = lambda text: " ".join(str(text).split())
+    # Each row starts with its number, so a tab or odd character in a name or path cannot change what is picked.
+    choices = [(p["path"], "%s\t%s" % (flat(p["slug"]), flat(", ".join(x["alias"] for x in p["live"]) or "no live session"))) for p in known]
+    choices += [(None, "Leave unsorted\t"), ("draft", "Keep as a draft\t")]
+    rows = ["%d\t%s" % (i, label) for i, (_, label) in enumerate(choices)]
+    try:
+        picked = subprocess.run(["fzf", "--reverse", "--height=40%", "--delimiter=\t", "--with-nth=2,3", "--prompt=place > ",
+                                 "--header=enter: send there   esc: leave unsorted"],
+                                input="\n".join(rows), stdout=subprocess.PIPE, text=True)
+    except OSError:
         return None
-    slug, path = (picked.stdout.rstrip("\n").split("\t") + [""])[:2]
-    if slug == "draft" and not path:
-        return "draft"
-    return path or None
+    # The chosen row is the last line, even when the owner's fzf settings print the query first.
+    lines = [l for l in picked.stdout.splitlines() if l.strip()]
+    if picked.returncode != 0 or not lines:
+        return None
+    number = lines[-1].split("\t", 1)[0]
+    if not number.isdigit() or int(number) >= len(choices):
+        return None
+    return choices[int(number)][0]
 
 
 def cmd_add(args):
@@ -470,7 +478,8 @@ def cmd_add(args):
     if not words.text:
         raise DeskError("nothing written, so no card was made")
     piped = " ".join(args.text).strip() == "-" or not sys.stdin.isatty()
-    if not AGENT and not args.project and not args.draft and not piped and sys.stdout.isatty() and not STATE["dry"]:
+    # A place or session given on the command line, even an empty one, is the owner's answer already.
+    if not AGENT and args.project is None and args.session is None and not args.draft and not piped and sys.stdout.isatty() and not STATE["dry"]:
         where = pick_place()
         if where == "draft":
             args.draft = True

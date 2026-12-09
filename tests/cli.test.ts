@@ -548,6 +548,25 @@ describe("choosing where a new card goes", () => {
     expect((await cards()).find((c) => c.text === "just a note").project).toBeNull();
   });
 
+  test("Keep as a draft still works when the owner's fzf settings print the query first", async () => {
+    await withTerminal(["sh", "-c", 'FZF_DEFAULT_OPTS=--print-query "$1" add for later; echo "finished $?"; read hold', "sh", DESK], async (key, frame) => {
+      await frame("Keep as a draft");
+      key("draft");
+      key("Enter");
+      await frame("finished 0");
+    });
+    expect((await cards()).find((c) => c.text === "for later").state).toBe("draft");
+  });
+
+  test("a session or an empty place on the command line skips the list", async () => {
+    await withTerminal(["sh", "-c", '"$1" add -s worker to a session; "$1" add -p "" no place; echo "finished $?"; read hold', "sh", DESK], async (_key, frame) => {
+      await frame("finished 0", "Leave unsorted");
+    });
+    const all = await cards();
+    expect(all.find((c) => c.text === "to a session").session).toBe("worker");
+    expect(all.find((c) => c.text === "no place").project).toBeNull();
+  });
+
   test("an agent at a terminal never gets the list and saves a draft", async () => {
     await withTerminal(["sh", "-c", 'CLAUDECODE=1 "$1" add from an agent; echo "finished $?"; read hold', "sh", DESK], async (_key, frame) => {
       await frame("finished 0", "Leave unsorted");
