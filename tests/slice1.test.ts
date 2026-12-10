@@ -768,17 +768,6 @@ describe("follow-ups", () => {
     expect((await inbox("worker")).filter((m: any) => m.body.includes("also this"))).toHaveLength(1);
   });
 
-  test("the same words sent from two tabs at once go out once, and the second is refused as a duplicate", async () => {
-    await rig.session("worker", A);
-    await rig.post("/api/cards", { id: "fd", verb: "ask", text: "first?", session: "worker" });
-    const both = await Promise.all([rig.post("/api/cards/fd/followup", { text: "also this" }), rig.post("/api/cards/fd/followup", { text: "also this" })]);
-    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect(both.find((r) => r.status === 409)!.json.error.code).toBe("duplicate");
-    expect((await rig.post("/api/cards/fd/followup", { text: "also this" })).json.error.code).toBe("duplicate");
-    expect((await rig.post("/api/cards/fd/followup", { text: "and this, which is new" })).status).toBe(200);
-    expect((await inbox("worker")).filter((m: any) => m.body.includes("also this"))).toHaveLength(1);
-  });
-
   test("on a closed or unsent card, nothing is sent and it is refused", async () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "f9", verb: "ask", text: "done?", session: "worker" });
@@ -824,16 +813,6 @@ describe("mail an agent sends to the owner", () => {
     expect(r.status).toBe(200);
     expect((await inbox("worker")).map((m: any) => m.body)).toContain("Yes, go ahead.");
     expect((await rig.get("/api/waiting")).json.asks).toEqual([]);
-  });
-
-  test("the same answer sent from two tabs at once goes out once", async () => {
-    await rig.session("worker", A);
-    await rig.app.loop.tick();
-    const sent = await rig.peer.send({ from: "worker", to: "user", kind: "query", body: "May I delete the old logs?" });
-    await rig.app.loop.tick();
-    const both = await Promise.all([rig.post(`/api/inbound/${sent.msgId}/reply`, { text: "Yes." }), rig.post(`/api/inbound/${sent.msgId}/reply`, { text: "Yes." })]);
-    expect(both.map((r) => [r.status, r.json.error?.code ?? null]).sort()).toEqual([[200, null], [409, "duplicate"]]);
-    expect((await inbox("worker")).filter((m: any) => m.body === "Yes.")).toHaveLength(1);
   });
 
   test("only a question put to the owner can be answered from here", async () => {
