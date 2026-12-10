@@ -85,14 +85,24 @@ function stored(key, fallback) {
 }
 function store(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private mode */ } }
 
-// Drafts: every box the owner writes words in keeps them in this browser as they are typed, under
-// fd-draft:<box>:<id> (the card, or the place for a place name), and gives them back whenever that box opens for that
-// id. Only the owner ends a draft, by sending, saving or discarding it; a reload, a crash, a second reload or a
-// closed tab leaves it where it is. The capture box keeps its own record, fd-scratch.
+// Drafts: every box the owner writes words in keeps them as they are typed, and gives them back whenever that box
+// opens for that card (or place, for a place name). Only the owner ends a draft, by sending, saving or discarding it.
+// This tab's words live in memory first, so a browser that refuses the write (storage full, private mode) never costs
+// a word here; the copy in storage, fd-draft:<box>:<id>, is what a reload or a closed tab leaves behind. The capture
+// box keeps its own record, fd-scratch.
 const DRAFTS = 'fd-draft:';
-function draftRead(box, id) { try { return localStorage.getItem(DRAFTS + box + ':' + id) || ''; } catch (e) { return ''; } }
+const drafts = new Map();
+const draftKey = (box, id) => DRAFTS + box + ':' + id;
+function draftRead(box, id) {
+  const k = draftKey(box, id);
+  if (drafts.has(k)) return drafts.get(k);
+  try { return localStorage.getItem(k) || ''; } catch (e) { return ''; }
+}
 function draftWrite(box, id, text) {
-  try { if (text && text.trim()) localStorage.setItem(DRAFTS + box + ':' + id, text); else localStorage.removeItem(DRAFTS + box + ':' + id); } catch (e) { /* private mode */ }
+  const k = draftKey(box, id);
+  const has = !!(text && text.trim());
+  if (has) drafts.set(k, text); else drafts.delete(k);
+  try { if (has) localStorage.setItem(k, text); else localStorage.removeItem(k); } catch (e) { /* private mode */ }
 }
 const draftDrop = (box, id) => draftWrite(box, id, '');
 

@@ -2730,6 +2730,25 @@ def edge_notes(url, browser):
     row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
         len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
 
+    # This tab's words live in memory first and storage second: a browser that refuses the write (storage full) costs no
+    # word here. The frame is the follow-up box with storage refusing every write, after leaving the card and coming back.
+    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    full_storage = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        page.evaluate("void (Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') })")
+        open_row("card:f2")(page)
+        page.locator(follow_box).fill("Words typed while the browser refuses to store them")
+        open_row("card:f4")(page)
+        open_row("card:f2")(page)
+        back = page.locator(follow_box).input_value()
+        shot(page, f"drafts-storage-full-{scheme}-1440", full=False)
+        full_storage[scheme] = (back == "Words typed while the browser refuses to store them" and page.evaluate("localStorage.getItem('fd-draft:followup:f2')") is None and not errors, back, errors)
+        ctx.close()
+    row("with storage full, words typed in a box are still there after leaving the card and coming back",
+        all(v[0] for v in full_storage.values()), {k: v for k, v in full_storage.items() if not v[0]} or sorted(full_storage))
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)
