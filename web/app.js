@@ -448,9 +448,10 @@ function heldVersions(it) {
 }
 // The version of the card as the owner's screen drew it: the pane's thread read, else the row's.
 const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : it.version;
-// Every close the page sends goes through here and names the version of the card as drawn. The desk refuses when the
-// card has changed since (a reply, a follow-up, a move: anything) or a message on it is still going out, so nothing
-// closes over what the owner has not seen. Close all passes the version it was armed on.
+// Every close the page sends goes through here and names the version of the card as drawn, once every read of the
+// card agrees on it. The desk refuses when the card has changed since (a reply, a follow-up, a move: anything) or a
+// message on it is still going out, so nothing closes over what the owner has not seen. Close all passes the version
+// it was armed on.
 async function closeCard(it, version = drawnVersion(it)) {
   const shown = shownReply(it);
   const changed = () => Object.assign(new Error('the card changed'), { status: 409, code: 'changed', shown });
@@ -478,6 +479,7 @@ function notClosedWhy(it, e, fresh) {
 }
 // A refused close leaves the card open and reads it again, so the owner sees what came in before closing again.
 async function refused(it, e, word) {
+  if (e.code === 'reload') { askReload(word); return; }
   const fresh = e.code === 'changed' || e.code === 'sending' ? await loadThread(it.card.id) : null;
   flash(word + ' ' + notClosedWhy(it, e, fresh), true);
 }
@@ -1015,15 +1017,20 @@ window.addEventListener('resize', () => { if (picker.opts) placeAt(); });
 document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target instanceof Element && e.target.closest('.fd-picker'))) placeAt(); }, true);
 
 // The toast at the bottom of the window: what just happened, or what went wrong.
-const toast = { text: '', bad: false, fresh: false, timer: 0 };
-function flash(text, bad) {
+// A toast can carry one action, such as Reload; it then stays until it is pressed or another toast replaces it.
+const toast = { text: '', bad: false, fresh: false, timer: 0, action: null };
+function flash(text, bad, action) {
   clearTimeout(toast.timer);
   // Long enough to read; a failure stays a little longer.
-  toast.timer = setTimeout(() => { toast.text = ''; drawFloat(); }, bad ? 7000 : 4000);
-  Object.assign(toast, { text, bad: !!bad, fresh: true });
+  if (!action) toast.timer = setTimeout(() => { toast.text = ''; drawFloat(); }, bad ? 7000 : 4000);
+  Object.assign(toast, { text, bad: !!bad, fresh: true, action: action || null });
   drawFloat();
 }
-const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (toast.fresh ? ' is-new' : '')} id="fd-sent" role="status" aria-live="polite" onAnimationEnd=${() => { toast.fresh = false; drawFloat(); }}>${toast.text || null}</p>`;
+const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (toast.fresh ? ' is-new' : '') + (toast.text && toast.action ? ' has-act' : '')} id="fd-sent" role="status" aria-live="polite" onAnimationEnd=${() => { toast.fresh = false; drawFloat(); }}>${toast.text
+  ? [html`<span>${toast.text}</span>`, toast.action ? button(toast.action.label, toast.action.icon, toast.action.run, { cls: 'fd-toast-act', act: toast.action.act }) : null]
+  : null}</p>`;
+// A desk newer than this page refuses its closes with `reload`; the page says so and offers the reload.
+const askReload = (word) => flash(word + ' Reload to close.', true, { label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
 
 // rows, shared by the list and the board
 
@@ -1217,8 +1224,8 @@ function closeAll(list) {
   act(async () => {
     let n = 0;
     const failed = [];
-    // Each close names the version its row drew when Close all was armed, and the desk decides: a card that changed
-    // since stays open, and one closed elsewhere meanwhile closes again quietly and counts as closed.
+    // Each close names the version its row drew when Close all was armed. A card that changed since, in the page's
+    // reads or on the desk, stays open; one closed elsewhere meanwhile closes again quietly and counts as closed.
     for (const [id, msgId, version] of pairs) {
       const it = armedItems.get(id);
       try { await closeCard(it, version); n += 1; } catch (e) { e.shown = msgId || null; failed.push([it, e]); }
@@ -1230,8 +1237,11 @@ function closeAll(list) {
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
     if (n) said.push('Closed ' + cards(n) + '.');
-    if (failed.length) said.push('Not closed: ' + cards(failed.length) + '. ' + why);
-    if (said.length) flash(said.join(' '), !!failed.length);
+    // A desk newer than this page refuses with `reload`; then the toast asks for that instead of giving a reason.
+    const reload = failed.some(([, e]) => e.code === 'reload');
+    if (failed.length) said.push('Not closed: ' + cards(failed.length) + '.' + (reload ? '' : ' ' + why));
+    if (reload) askReload(said.join(' '));
+    else if (said.length) flash(said.join(' '), !!failed.length);
   });
 }
 // Held cards of one place go to another place together, through the same picker as Move.

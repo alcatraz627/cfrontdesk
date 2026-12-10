@@ -130,11 +130,12 @@ def row(name, ok, detail=""):
 
 
 def version_of(d, cid):
-    """The stand-in desk's version of a card. Like the desk's, it moves with any change to the card, its thread or its
-    newest reply, so no row has to remember to bump it."""
+    """The stand-in desk's version of a card. Like the desk's, it moves with any change to the card, its thread, its
+    newest reply or the clerk's suggestion for it, so no row has to remember to bump it."""
     found = next((c for c in d.get("cards", {}).get("cards", []) + d.get("closed", {}).get("cards", []) if c["id"] == cid), None) or {}
     last = next((r["last"] for r in d.get("waiting", {}).get("replies", []) if r["card"]["id"] == cid), None)
-    held = [{k: v for k, v in found.items() if k != "version"}, THREADS.get(cid, []), last]
+    hint = d.get("waiting", {}).get("hints", {}).get(cid)
+    held = [{k: v for k, v in found.items() if k != "version"}, THREADS.get(cid, []), last, hint]
     return zlib.crc32(json.dumps(held, sort_keys=True).encode())
 
 
@@ -231,6 +232,10 @@ def serve(page, mode):
                 shut = mode.setdefault("shut", set())
                 refuse = lambda status, code: route.fulfill(status=status, content_type="application/json", body=json.dumps(dict(error=dict(code=code, message="refused by the stand-in desk"))))
                 closed_now = cid in shut or any(c["id"] == cid and c["state"] == "closed" for c in desk["cards"]["cards"] + desk["closed"]["cards"])
+                # A page from before versions sends `seen` and is asked to reload. A test can stand in for a desk newer
+                # than this page, which asks the same of it.
+                if ("seen" in got and "version" not in got) or mode.get("reload"):
+                    return refuse(409, "reload")
                 if "version" in got:
                     v = got["version"]
                     if not isinstance(v, int) or isinstance(v, bool):
@@ -2238,6 +2243,56 @@ def edge_notes(url, browser):
             ctx.close()
     row("when the open-cards and waiting lists disagree about a card, its row's Mark done, Close all and e send no close, and once they agree the row shows the gate or the correction",
         len(got) == 6 and all(all(v[:3]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:3])} or got)
+
+    # A desk newer than the open page answers its closes with `reload`. Every way to close then says to reload, with a
+    # Reload button that stays until pressed, and the card stays open; Reload loads the page again.
+    def reload_by(page, how):
+        if how in triggers:
+            triggers[how][0](page)
+        elif how == "a row's Mark done":
+            page.locator(".fd-row[data-sel='card:f2']").click()
+            page.wait_for_timeout(300)
+            page.locator(".fd-row[data-sel='card:r1']").hover()
+            press_if(page.locator(".fd-row[data-sel='card:r1'] button[aria-label='Mark done']"))
+        elif how == "Close all":
+            mark_all(page).click()
+            page.wait_for_timeout(200)
+            press_if(close_btn(page))
+            page.wait_for_timeout(100)
+            press_if(close_btn(page))
+        else:
+            page.locator(".fd-row[data-sel='card:f2']").click()
+            page.wait_for_timeout(300)
+            page.evaluate("document.activeElement.blur()")
+            page.keyboard.press("x")
+            page.keyboard.press("x")
+    got = {}
+    for i, how in enumerate(("the pane's Done", "e", "a row's Mark done", "Close all", "x x")):
+        scheme = ("dark", "light")[i % 2]
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme, reload=True)
+        page.wait_for_timeout(300)
+        before = page.evaluate(picked)
+        reload_by(page, how)
+        page.wait_for_timeout(500)
+        if i < 2:
+            shot(page, f"reload-prompt-{scheme}-1440", full=False)
+        said = toast(page)
+        if how == "the pane's Done":
+            page.wait_for_timeout(7500)
+        stays = "Reload to close." in toast(page)
+        btn = page.locator("#fd-sent [data-act='reload']")
+        has_btn = btn.count() == 1 and btn.is_visible() and "Reload" in btn.inner_text()
+        kept = page.evaluate(picked)
+        page.evaluate("window.__beforeReload = 1")
+        if has_btn:
+            btn.click()
+            page.wait_for_selector(".fd-row")
+            page.wait_for_timeout(200)
+        reloaded = page.evaluate("window.__beforeReload === undefined")
+        got[how] = ("Reload to close." in said and said.startswith("Not "), stays, has_btn, kept in (before, "card:f2"), reloaded, said)
+        ctx.close()
+    row("when the desk asks the page to reload, Done, e, a row's Mark done, Close all and x x each say Reload to close with a Reload button that stays, and it reloads the page",
+        len(got) == 5 and all(all(v[:5]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:5])} or got)
 
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})

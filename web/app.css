@@ -567,6 +567,8 @@ textarea.fd-prop-input { resize: vertical; line-height: 1.45; }
 .fd-sent { position: fixed; left: 50%; bottom: 20px; z-index: 60; max-width: min(520px, calc(100vw - 32px)); margin: 0; padding: 10px 14px; transform: translateX(-50%); font-size: var(--fd-small); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); overflow-wrap: anywhere; pointer-events: none; }
 .fd-sent:empty { display: none; }
 .fd-sent.is-bad { color: var(--err-line); border-color: var(--err-line); }
+.fd-sent.has-act { display: flex; align-items: center; gap: 12px; padding-right: 8px; pointer-events: auto; }
+.fd-sent .fd-toast-act { flex: none; gap: 6px; color: var(--text); }
 .fd-sent.is-new { animation: fd-toast 220ms ease-out; }
 @keyframes fd-toast { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
