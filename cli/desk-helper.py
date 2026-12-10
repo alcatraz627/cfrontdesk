@@ -485,7 +485,88 @@ def pick_place():
     return choices[int(number)][0]
 
 
+def known_place(word):
+    """A place the desk already knows, by name or folder. A queued card for an unknown place would never reach anyone."""
+    known = call("GET", "/api/projects")["projects"]
+    folder = os.path.abspath(os.path.expanduser(word)).rstrip("/") or "/"
+    for p in known:
+        if word in (p["slug"], p["path"]) or folder == p["path"]:
+            return p["path"]
+    raise DeskError("no place called %s on the desk. Places: %s. Ask the owner to add it." % (word, ", ".join(p["slug"] for p in known) or "none yet"))
+
+
+def check_owner_quote(quote):
+    """Ask claude-ipc's quote rule whether the owner typed these words in this agent's session.
+
+    Returns the owner's whole turn that holds them. Every refusal is a DeskError: nothing is saved without a pass.
+    """
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session:
+        raise DeskError("--quote needs a Claude Code session to read the owner's words from, and this process is not in one. Nothing was saved.")
+    bun = shutil.which("bun") or os.path.join(os.path.expanduser("~"), ".bun", "bin", "bun")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owner-quote.ts")
+    try:
+        ran = subprocess.run([bun, script, session, quote], capture_output=True, text=True, timeout=20)
+        verdict = json.loads(ran.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        raise DeskError("the owner's words could not be checked, so nothing was saved. Is bun installed?")
+    if not verdict.get("ok"):
+        raise DeskError("--quote: %s. Nothing was saved. Quote the owner's words exactly, or ask them." % verdict.get("detail", "the check refused it"))
+    return verdict["turn"]
+
+
+def squash(text):
+    return " ".join(str(text).split())
+
+
+def cmd_queue(args):
+    """File work for a later session as a draft: the goal, why now, pointers and lane, with the owner's words that asked for it."""
+    if not AGENT:
+        raise BadArgument("--queue is for agents. At a terminal, write the card yourself with add")
+    if " ".join(args.text).strip():
+        raise BadArgument("--queue lays the card out from --goal, --why, --ref and --quote, so it takes no words")
+    for flag, value in (("--project", args.project), ("--goal", args.goal), ("--why", args.why), ("--lane", args.lane)):
+        if not value or not squash(value):
+            raise BadArgument("--queue needs %s" % flag)
+    goal, why = squash(args.goal), squash(args.why)
+    refs = [squash(r) for r in args.ref]
+    if not all(refs):
+        raise BadArgument("--ref cannot be empty")
+    if not args.quote or not args.quote.strip():
+        raise DeskError("--queue needs --quote, the owner's own words from this session that asked for it. Nothing was saved.")
+    folder = known_place(args.project)
+    turn = check_owner_quote(args.quote.strip())
+    for c in call("GET", "/api/cards?open=1&project=%s" % urllib.parse.quote(folder))["cards"]:
+        said = c.get("text") or ""
+        if QUEUED_MARK in said and squash(said.split("\n", 1)[0]).casefold() == goal.casefold():
+            raise DeskError("that goal is already queued for %s as FD-%d. Nothing was saved." % (base(folder), c["ref"]))
+    lines = [goal, "", "Why now: " + why, "Lane: " + args.lane]
+    if refs:
+        lines += ["", "References:"] + ["- " + r for r in refs]
+    lines += ["", 'The owner asked for this, in their words: "%s"' % squash(args.quote)]
+    if squash(turn) != squash(args.quote):
+        lines.append('From their whole message: "%s"' % squash(turn)[:600])
+    lines += ["", "%s%s." % (QUEUED_MARK, BY)]
+    made = post("/api/cards", {"verb": "task", "text": "\n".join(lines), "by": BY, "draft": True, "project": folder, "lane": args.lane})
+    if made is None:
+        return
+    card = made["card"]
+    print("Queued FD-%d as a draft for the owner to send." % card["ref"], file=sys.stderr)
+    print(json.dumps(card, indent=2) if args.json else "%s\n%s" % (row_text(card), paint(DIM, whereabouts(card))))
+
+
+# Closes every queued card's text, so a later queue can tell its own kind from a card someone typed.
+QUEUED_MARK = "Queued for a later session by "
+
+
 def cmd_add(args):
+    if args.queue:
+        return cmd_queue(args)
+    for flag in ("goal", "why", "quote"):
+        if getattr(args, flag):
+            raise BadArgument("--%s belongs to --queue" % flag)
+    if args.ref:
+        raise BadArgument("--ref belongs to --queue")
     words = text_from(args, "", "new-card")
     if not words.text:
         raise DeskError("nothing written, so no card was made")
@@ -675,8 +756,9 @@ VERB_HELP = {
              [f"{PROGRAM} list", f"{PROGRAM} list --project frontdesk", f"{PROGRAM} list --state draft", f"{PROGRAM} list --all --json"]),
     "show": (f"{PROGRAM} show FD-12 [--json | --plain]", "One card: its place, its words and the whole thread. 12 and FD-12 both work. Reading it marks its answer read on every screen; --json, the form scripts use, does not.",
              [f"{PROGRAM} show FD-12", f"{PROGRAM} show 12 --json"]),
-    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-l LANE] [-d] [--json] [--dry-run] [text...]", "Write a card. KIND is task (default), note, ask, steer or side (a side task the agent hands to a helper). LANE is the kind of model to use, such as opus or fable; the desk's default when left out. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin.",
-            [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add"]),
+    "add": (f"{PROGRAM} add [-p PLACE] [-s SESSION] [-v KIND] [-l LANE] [-d] [--json] [--dry-run] [text...]\n       {PROGRAM} add --queue -p PLACE --goal G --why W -l LANE [--ref R]... --quote WORDS", "Write a card. KIND is task (default), note, ask, steer or side (a side task the agent hands to a helper). LANE is the kind of model to use, such as opus or fable; the desk's default when left out. Agents always save drafts. At a terminal with no -p or -d, a list opens to pick its place, leave it unsorted, or keep it as a draft. With no text, $EDITOR opens; '-' or a pipe reads stdin. --queue (agents only) parks work the owner asked to do in a later session: the card is laid out from the goal, why now, references and lane, and it is refused unless --quote is the owner's own words typed in this session, checked as claude-ipc send --quote checks them. The place must already be on the desk, and the same goal is not queued twice for one place.",
+            [f"{PROGRAM} add -p frontdesk -v task 'fix the search box'", f"{PROGRAM} add -d 'think about the journal'", f"echo 'check the logs' | {PROGRAM} add -v ask -", f"{PROGRAM} add",
+             f"{PROGRAM} --as worker add --queue -p frontdesk --goal 'port the page' --why 'needs its own session' -l opus --ref docs/plan.md --quote 'do that in its own session later'"]),
     "edit": (f"{PROGRAM} edit FD-12 [--verb V] [--project P] [--lane L] [--dry-run] [text...]", "Rewrite an unsent draft. With no text, $EDITOR opens on its words.",
              [f"{PROGRAM} edit FD-12", f"{PROGRAM} edit FD-12 'better words'", f"{PROGRAM} edit FD-12 --project frontdesk"]),
     "send": (f"{PROGRAM} send FD-12 [-y] [--dry-run]", "Send a draft. Asks first; -y answers yes when there is no terminal.", [f"{PROGRAM} send FD-12", f"{PROGRAM} send FD-12 -y"]),
@@ -943,7 +1025,10 @@ def parsers():
 
     verb("list", cmd_list, "--project", "--state", "--all", "--json")
     verb("show", cmd_show, "--json", card=True)
-    verb("add", cmd_add, "--project", "--session", "--verb", "--lane", "--draft", "--json", "--dry-run", text=True).set_defaults(verb="task")
+    add = verb("add", cmd_add, "--project", "--session", "--verb", "--lane", "--draft", "--json", "--dry-run", "--goal", "--why", "--quote", text=True)
+    add.set_defaults(verb="task")
+    add.add_argument("--queue", action="store_true")
+    add.add_argument("--ref", action="append", default=[], type=literal_word)
     verb("edit", cmd_edit, "--verb", "--project", "--lane", "--dry-run", text=True, card=True)
     verb("send", cmd_send, "-y", "--dry-run", card=True)
     verb("close", cmd_close, "-y", "--dry-run", card=True)
