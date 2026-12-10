@@ -97,18 +97,24 @@ export function installedKeys(dir: string): string[] {
 }
 
 /**
- * Wrong passwords are counted, and after five in ten minutes pairing stops answering until
- * the ten minutes are up, so the page cannot be used to guess the login password.
+ * Pairing attempts are counted, and after five failed or unfinished ones in ten minutes pairing stops
+ * answering until the ten minutes are up, so the page cannot be used to guess the login password.
+ * Each attempt is counted before its password is checked, so attempts sent together cannot slip past
+ * the limit while their checks are still running; a right password takes its own attempt back.
  */
 export class Attempts {
-  private misses: number[] = [];
+  private tries: { at: number }[] = [];
   constructor(private now: () => number = () => Date.now()) {}
-  blocked(): boolean {
+  /** Count an attempt, or return null when the limit is already reached. Pass what it returns to `passed` on success. */
+  begin(): { at: number } | null {
     const since = this.now() - 10 * 60_000;
-    this.misses = this.misses.filter((t) => t > since);
-    return this.misses.length >= 5;
+    this.tries = this.tries.filter((t) => t.at > since);
+    if (this.tries.length >= 5) return null;
+    const t = { at: this.now() };
+    this.tries.push(t);
+    return t;
   }
-  miss(): void {
-    this.misses.push(this.now());
+  passed(t: { at: number }): void {
+    this.tries = this.tries.filter((x) => x !== t);
   }
 }

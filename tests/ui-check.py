@@ -201,7 +201,7 @@ def serve(page, mode):
             # Pairing, as the desk does it (src/http.ts): the stand-in password installs the key, any other is refused.
             # The key goes on to the real desk this check started, so what the page signs can be checked there.
             if req.method == "GET":
-                return route.fulfill(content_type="application/json", body=json.dumps(dict(keys=mode.setdefault("keys", []), owner="held")))
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(keys=mode.setdefault("keys", []), owner="held", signs=mode.get("signs", dict(followups=True, answers=True)))))
             got = json.loads(req.post_data or "{}")
             mode["posts"].append((path, {k: v for k, v in got.items() if k != "password"}))
             if got.get("password") != "right-password":
@@ -2725,7 +2725,7 @@ def edge_notes(url, browser):
         dict(name="proposal", key="fd-draft:proposal:r1", open=open_proposal, fields=[("[data-draft='prop-title:r1']", "A title changed before the page was reloaded"), ("[data-draft='prop-body:r1']", "A body changed before the page was reloaded")], clear=lambda p: p.locator("#fd-detail [data-act='proposal-file']").click(), frame="proposal"),
         dict(name="place-name (manager)", key=f"fd-draft:place-name:{B}", open=open_manager_name, fields=[("#fd-detail .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
         dict(name="place-name (picker)", key=f"fd-draft:place-name:{B}", open=open_picker_name, fields=[(".fd-picker .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
-        dict(name="approval", key="fd-draft:approval:m21", open=open_row("ask:m21"), data=APPROVALS, fields=[("#fd-detail textarea[data-keeps='approval']", "A comment written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-approval [data-act='approve']").click()),
+        dict(name="answer (approval)", key="fd-draft:answer:m21", open=open_row("ask:m21"), data=APPROVALS, fields=[("#fd-detail .fd-approval textarea[data-keeps='answer']", "A comment written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-approval [data-act='approve']").click()),
     ]
     kept = {}
     for scheme in ("dark", "light"):
@@ -3889,7 +3889,7 @@ def trust_notes(url, browser):
     shot(page, "trust-approval-tiles-dark-1440", full=False)
     tile.click()
     page.wait_for_selector("#fd-detail .fd-approval")
-    page.locator("#fd-detail [data-keeps='approval']").fill("After the 3pm deploy.")
+    page.locator("#fd-detail .fd-approval textarea").fill("After the 3pm deploy.")
     shot(page, "trust-approval-open-dark-1440", full=False)
     page.locator("#fd-detail .fd-approval [data-act='approve']").click()
     page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Approved')")
@@ -3905,6 +3905,45 @@ def trust_notes(url, browser):
     row("approval: Reject from the list sends the owner's signed answer, and the real desk takes it",
         no.get("text") == "Rejected." and (no.get("sig") or {}).get("key_id") and no_taken["status"] == 200, (no, no_taken))
     row("no script errors on approval cards", not errors, errors)
+    ctx.close()
+
+    # A comment written in the open card goes with Approve pressed on the tile, and words kept as an answer draft for the
+    # same request (before it showed as an approval) come back in the comment box.
+    ctx, page, mode, errors = open_page(browser, url, data=APPROVALS, init="try{sessionStorage.setItem('fd-draft:answer:m22','Keep a backup first.')}catch(e){}")
+    pair(page)
+    page.locator(".fd-row[data-sel='ask:m22']").click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    kept = page.locator("#fd-detail .fd-approval textarea").input_value()
+    page.locator("#fd-detail .fd-approval textarea").fill("Only after the backup completes.")
+    page.locator(".fd-tilecard[data-sel='ask:m22'] [data-act='approve']").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Approved')")
+    sent = posts_to(mode, "inbound/m22/reply")[-1][1]
+    row("approval: an answer draft kept for the request comes back in the comment box", kept == "Keep a backup first.", kept)
+    row("approval: Approve on the tile carries the comment written in the open card", sent.get("text") == "Approved.\n\nOnly after the backup completes.", sent)
+    ctx.close()
+
+    # On a desk whose claude-ipc cannot check signed follow-ups and answers, a paired page sends them exactly as before: no signature.
+    ctx, page, mode, errors = open_page(browser, url, data=APPROVALS, signs=dict(followups=False, answers=False))
+    pair(page)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_selector("#fd-detail [data-keeps='followup']")
+    page.locator("#fd-detail [data-keeps='followup']").fill("plain follow-up")
+    page.locator("#fd-detail .fd-reply-box .fd-send").click()
+    page.wait_for_timeout(300)
+    page.locator(".fd-tilecard[data-sel='ask:m21'] [data-act='reject']").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Rejected')")
+    plain_fu = posts_to(mode, "cards/r1/followup")[-1][1]
+    plain_an = posts_to(mode, "inbound/m21/reply")[-1][1]
+    row("signing: with a claude-ipc that cannot check them, follow-ups and answers from a paired page go unsigned, exactly as before",
+        plain_fu == {"text": "plain follow-up"} and plain_an == {"text": "Rejected."}, (plain_fu, plain_an))
+    # A card copied from a paired page is signed as a card, whatever claude-ipc checks of follow-ups.
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.locator("#fd-detail .fd-morebtn").click()
+    page.locator(".fd-more-menu [data-act='copy']").click()
+    page.locator(f".fd-picker [data-pick='{B}']").click()
+    page.wait_for_timeout(300)
+    copied = posts_to(mode, "cards/r1/copy")[-1][1]
+    row("signing: a card copied from a paired page names the copy and signs it", copied.get("id") and (copied.get("sig") or {}).get("key_id") and copied.get("project") == B, copied)
     ctx.close()
     for scheme in ("dark", "light"):
         for width in (1440, 390):

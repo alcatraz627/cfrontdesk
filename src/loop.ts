@@ -55,10 +55,13 @@ export function cardBody(card: Card): string {
 }
 
 /**
- * Who a signed follow-up on a card is for: the session the card names, or else its project folder.
+ * Who a signed follow-up on a card is for: the session or project folder the card itself was sent to
+ * (`card.scope`), or for a card sent before that was kept, the session it names, else its project.
  * These stay put while the card moves between agents, so the page signs the same scope the desk checks.
  */
-export function replyScope(card: Pick<Card, "project" | "session">): { project: string | null; session: string | null } {
+export function replyScope(card: Pick<Card, "project" | "session" | "scope">): { project: string | null; session: string | null } {
+  // The thread belongs to where the card itself went; a card filed elsewhere since keeps its thread there.
+  if (card.scope) return card.scope;
   return card.session ? { project: null, session: card.session } : { project: card.project, session: null };
 }
 
@@ -306,10 +309,15 @@ export class Loop {
     const lastLive = (p: Peer): boolean => p.alias === lastAgent && p.live && (!signed || inScope(p));
     const to = lastAgent && peers.some(lastLive) ? lastAgent : !signed ? card.routedTo : scope.session ?? projectAddress(scope.project as string);
     const id = signed?.id ?? `fu-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    // Each follow-up carries its own id, so the card's id names one message only: the card itself.
-    const own = { id, verb: "followup", parent: card.id, lane: card.lane };
+    // Where claude-ipc checks signed parents, each follow-up carries its own id, so the card's id names one message
+    // only: the card itself, which a signed follow-up names as its parent. An older claude-ipc gets the card's own stamp,
+    // as before.
+    const followups = (await this.bus.signs?.())?.followups === true;
+    const own = followups ? { id, verb: "followup", parent: card.id, lane: card.lane } : stamp({ ...card, sig: null });
     const body = signed ? `Owner follow-up ${id} on ${card.id}\n\n${text}${this.trailer(text)}` : `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`;
-    const sent = await this.bus.send({ to, kind: "query", body, conversationId: card.conversationId, card: signed ? { ...own, ...scope, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig } : own });
+    // A note opens no conversation of its own, so a signed follow-up on one joins the note's message, as claude-ipc binds it.
+    const conversationId = signed && card.verb === "note" ? card.routedMsg : card.conversationId;
+    const sent = await this.bus.send({ to, kind: "query", body, conversationId, card: signed ? { ...own, ...scope, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig } : own });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
     // The card may have moved while the question was going out. Its state now is what counts, not the one read before.
     const now = this.store.get(cardId);
@@ -329,10 +337,9 @@ export class Loop {
   }
 
   /**
-   * Answer something an agent asked the owner.
-   *
-   * Signed on a paired page, the answer goes to the asker as the owner's own card, naming the
-   * question it answers, in that question's conversation. Unsigned, it is an ordinary reply.
+   * Answer something an agent asked the owner, always as the broker's reply to that question, so the
+   * question closes and the asker's hooks wake it. Signed on a paired page, the reply carries the owner's
+   * card naming the question it answers; unsigned, it is the plain reply it always was.
    */
   async answer(asked: Inbound, text: string, signed?: SignedReply): Promise<void> {
     if (!signed) {
@@ -341,7 +348,7 @@ export class Loop {
     }
     const body = `Owner answer ${signed.id} on ${asked.msgId}\n\n${text}${this.trailer(text)}`;
     const card = { id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig };
-    await this.bus.send({ to: asked.from, kind: "inform", body, card });
+    await this.bus.reply(asked.msgId, body, card);
   }
 
   private async readMail(peers: Peer[]): Promise<void> {

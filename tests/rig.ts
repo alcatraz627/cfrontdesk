@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, type App } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
-import { IpcBus } from "../src/ipc.ts";
+import { IpcBus, type Bus } from "../src/ipc.ts";
 
 const IPC = loadConfig().ipcSrc;
 
@@ -53,7 +53,10 @@ let seq = 0;
  * On a claude-ipc with owner sessions the broker requires identity tokens, as the live one will,
  * and the desk starts set up with its owner token unless `owner` is false.
  */
-export function makeRig(extra: (home: string) => Record<string, string> = () => ({}), opts: { owner?: boolean } = {}): Rig {
+export function makeRig(
+  extra: (home: string) => Record<string, string> = () => ({}),
+  opts: { owner?: boolean; checkPassword?: (p: string) => Promise<boolean>; bus?: (real: IpcBus) => Bus } = {},
+): Rig {
   const home = mkdtempSync(join(tmpdir(), "frontdesk-rig-"));
   if (!home.startsWith(tmpdir())) throw new Error("rig home is not under the temp folder");
   mkdirSync(join(home, "run"), { recursive: true });
@@ -87,7 +90,8 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
     mkdirSync(cfg.home, { recursive: true, mode: 0o700 });
     writeFileSync(join(cfg.home, "owner-token"), registry.openOwnerSession("frontdesk", true, 3600), { mode: 0o600 });
   }
-  const app = createApp(cfg, new IpcBus(cfg), { autoTick: false, checkPassword: async (p: string) => p === TEST_PASSWORD });
+  const real = new IpcBus(cfg);
+  const app = createApp(cfg, opts.bus ? opts.bus(real) : real, { autoTick: false, checkPassword: opts.checkPassword ?? (async (p: string) => p === TEST_PASSWORD) });
   const peer = new Client(sock, undefined, tokens);
   // Where owner sessions exist, `user` answers only to the owner token, so the owner's mailbox is read with frontdesk's.
   let owner = peer;

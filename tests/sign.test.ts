@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
 import { loadConfig } from "../src/config.ts";
-import { makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
+import { IpcClient, makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
 let rig: Rig;
@@ -80,7 +80,7 @@ describe("signed cards", () => {
     expect((await rig.post("/api/cards", { verb: "note", text: "A\uD800Z" })).status).toBe(400);
   });
 
-  test("a signed card cannot be rewritten without a new signature, and an unsigned follow-up goes out unsigned under its own id", async () => {
+  test("a signed card cannot be rewritten without a new signature, and an unsigned follow-up goes out unsigned", async () => {
     await rig.post("/api/cards", signedBody(fields({ id: "held1", nonce: "n-held" })));
     const edit = await rig.post("/api/cards/held1/edit", { text: "something else" });
     expect([edit.status, edit.json.error.code]).toEqual([409, "signed"]);
@@ -92,11 +92,46 @@ describe("signed cards", () => {
     expect(first.contextPtr.card.sig).toMatchObject({ key_id: "day" });
     expect(first.contextPtr.card.text).toBe("add a retry");
     await rig.post("/api/cards/go1/followup", { text: "and one more thing" });
-    const later = (await rig.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.parent === "go1");
-    expect(later.body).toContain("and one more thing");
-    expect(later.contextPtr.card).toMatchObject({ verb: "followup", parent: "go1" });
-    expect(later.contextPtr.card.id).not.toBe("go1");
-    expect(later.contextPtr.card.sig).toBeUndefined();
+    const later = (await rig.peer.check("worker", false)).messages.find((m: any) => m.body.includes("and one more thing"));
+    expect(later.body).toBe("Owner follow-up on card go1\n\nand one more thing");
+    // Where claude-ipc checks signed parents, a follow-up has its own id; elsewhere it carries the card's stamp, as before.
+    if ((await rig.app.bus.signs?.())?.followups) expect(later.contextPtr.card).toMatchObject({ verb: "followup", parent: "go1" });
+    else expect(later.contextPtr.card).toMatchObject({ id: "go1", verb: "ask", sig: null });
+    expect(later.contextPtr.card.sig ?? null).toBeNull();
+  });
+
+  test("a draft send, an edit or a re-aim with a spent nonce changes nothing; a replaced nonce stays spent", async () => {
+    const parts = (b: Record<string, unknown>) => ({ created: b.created, expires: b.expires, nonce: b.nonce, sig: b.sig });
+    await rig.post("/api/cards", signedBody(fields({ id: "used", nonce: "n-used" })));
+    await rig.post("/api/cards", { id: "d1", verb: "task", text: "add a retry", project: "/work/alpha", draft: true });
+    const created = (await rig.get("/api/cards/d1")).json.card.created;
+    const send = await rig.post("/api/cards/d1/send", parts(signedBody(fields({ id: "d1", created, nonce: "n-used" }))));
+    expect([send.status, send.json.error.code]).toEqual([409, "nonce_reused"]);
+    expect((await rig.get("/api/cards/d1")).json.card.state).toBe("draft");
+
+    await rig.post("/api/cards", signedBody(fields({ id: "h1", nonce: "n-h1" })));
+    const edit = await rig.post("/api/cards/h1/edit", { text: "add two retries", ...parts(signedBody(fields({ id: "h1", text: "add two retries", nonce: "n-used" }))) });
+    expect([edit.status, edit.json.error.code]).toEqual([409, "nonce_reused"]);
+    expect((await rig.get("/api/cards/h1")).json.card.text).toBe("add a retry");
+    const move = await rig.post("/api/cards/h1/move", { project: "/work/beta", ...parts(signedBody(fields({ id: "h1", project: "/work/beta", nonce: "n-used" }))) });
+    expect([move.status, move.json.error.code]).toEqual([409, "nonce_reused"]);
+    expect((await rig.get("/api/cards/h1")).json.card.project).toBe("/work/alpha");
+
+    // h1 re-aimed with a fresh nonce: its old one may not sign anything else.
+    expect((await rig.post("/api/cards/h1/move", { project: "/work/beta", ...parts(signedBody(fields({ id: "h1", project: "/work/beta", nonce: "n-h1b" }))) })).status).toBe(200);
+    const reuse = await rig.post("/api/cards", signedBody(fields({ id: "h2", nonce: "n-h1" })));
+    expect([reuse.status, reuse.json.error.code]).toEqual([409, "nonce_reused"]);
+  });
+
+  test("a copy made on a paired page is signed over the copied words and its new place", async () => {
+    await rig.post("/api/cards", { id: "orig", verb: "task", text: "add a retry", project: "/work/alpha" });
+    const ref = (await rig.get("/api/cards/orig")).json.card.ref;
+    const copy = signedBody(fields({ id: "copy1", project: "/work/beta", text: `add a retry\n\nCopied from FD-${ref}.`, nonce: "n-copy1" }));
+    const r = await rig.post("/api/cards/orig/copy", { project: "/work/beta", id: copy.id, created: copy.created, expires: copy.expires, nonce: copy.nonce, sig: copy.sig });
+    expect(r.status).toBe(200);
+    expect([r.json.card.id, r.json.card.project, r.json.card.sig?.key_id]).toEqual(["copy1", "/work/beta", "day"]);
+    const forged = await rig.post("/api/cards/orig/copy", { project: "/work/gamma", id: "copy2", created: copy.created, expires: copy.expires, nonce: "n-copy2", sig: copy.sig });
+    expect(forged.status).toBe(422);
   });
 
   test("a signed card moved before it goes out keeps a signature only with a fresh one over the new place", async () => {
@@ -200,6 +235,34 @@ describe("pairing a browser", () => {
     expect([locked.status, locked.json.error.code]).toEqual([429, "too_many"]);
   });
 
+  test("attempts sent together are counted before their passwords are checked: the sixth never reaches the check", async () => {
+    let checks = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((ok) => (release = ok));
+    const slow = makeRig(() => ({}), { checkPassword: async () => { checks += 1; await gate; return false; } });
+    try {
+      const key = spki(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+      const all = Array.from({ length: 6 }, (_, i) => slow.post("/api/pair", { password: `guess ${i}`, key, browser: "chrome" }));
+      await Bun.sleep(150);
+      release();
+      const codes = (await Promise.all(all)).map((r) => r.json.error.code).sort();
+      expect(checks).toBe(5);
+      expect(codes).toEqual(["bad_password", "bad_password", "bad_password", "bad_password", "bad_password", "too_many"]);
+    } finally {
+      slow.stop();
+    }
+  });
+
+  test.if(OWNER_SESSIONS)("pairing renews an owner session the broker no longer accepts", async () => {
+    await rig.session("worker", "/work/alpha");
+    // Setup run elsewhere replaces frontdesk's session; the desk still holds the old token.
+    await new IpcClient(rig.sock).unlockOwner(TEST_PASSWORD, { label: "frontdesk", keep: true });
+    expect((await rig.get("/api/pair")).json.owner).toBe("missing");
+    const key = spki(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+    expect((await rig.post("/api/pair", { password: TEST_PASSWORD, key, browser: "chrome" })).json.owner).toBe("held");
+    expect((await rig.post("/api/cards", { id: "after", verb: "ask", text: "port?", session: "worker" })).json.card.state).toBe("routed");
+  });
+
   test.if(OWNER_SESSIONS)("on a desk with no owner session yet, pairing also opens it", async () => {
     const bare = makeRig(() => ({}), { owner: false });
     try {
@@ -264,24 +327,7 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect(await frame(plain, "worker", A)).toContain("⟨query from user · unverified · unsigned");
   });
 
-  test.if(OWNER_SESSIONS)("an answer typed on a paired desk reaches the agent who asked as the owner's verified words", async () => {
-    await desk.session("worker", "/work/alpha");
-    await desk.app.loop.tick();
-    const q = await desk.peer.send({ from: "worker", to: "user", kind: "query", body: "May I delete the old cache folder?" });
-    await desk.app.loop.tick();
-    const ans = fields({ id: "an1", verb: "answer", parent: q.msgId, project: null, session: "worker", text: "Yes, delete it.", nonce: "n-an1" });
-    const wrongAsker = await desk.post(`/api/inbound/${q.msgId}/reply`, sign({ ...ans, session: "someone-else" }));
-    expect([wrongAsker.status, wrongAsker.json.error.code]).toEqual([422, "bad_signature"]);
-    expect((await desk.post(`/api/inbound/${q.msgId}/reply`, sign(ans))).status).toBe(200);
-    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "an1");
-    const seen = await frame(got, "worker", "/work/alpha");
-    expect(seen).toContain("⟨inform from user · owner, verified · signed card");
-    expect(seen).toContain(`Parent ${q.msgId}: May I delete the old cache folder?`);
-    expect(got.conversationId).toBe(q.conversationId);
-    expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
-  });
-
-  test.if(OWNER_SESSIONS)("an approval asked for with claude-ipc's request: Approve and Reject both reach the asker as the owner's, comment carried", async () => {
+  test.if(OWNER_SESSIONS)("an answer or approval goes back as the broker's reply to the request: the request closes and the asker is woken", async () => {
     await desk.session("worker", "/work/alpha");
     await desk.app.loop.tick();
     // The colleague rule's way to ask: claude-ipc send --to user --kind request "<what and why>".
@@ -291,16 +337,87 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect((await desk.get("/api/waiting")).json.asks.map((a: any) => `${a.msgId} ${a.kind}`).sort()).toEqual([`${push.msgId} request`, `${drop.msgId} request`].sort());
     const answer = (id: string, parent: string, text: string) => sign(fields({ id, verb: "answer", parent, project: null, session: "worker", text, nonce: `n-${id}` }));
     expect((await desk.post(`/api/inbound/${push.msgId}/reply`, answer("ap1", push.msgId, "Approved.\n\nAfter the 3pm deploy."))).status).toBe(200);
-    expect((await desk.post(`/api/inbound/${drop.msgId}/reply`, answer("ap2", drop.msgId, "Rejected.\n\nKeep it until the export lands."))).status).toBe(200);
+    expect((await desk.post(`/api/inbound/${drop.msgId}/reply`, { text: "Rejected.\n\nKeep it until the export lands." })).status).toBe(200);
     const mail = (await desk.peer.check("worker", false)).messages;
-    const yes = await frame(mail.find((m: any) => m.contextPtr?.card?.id === "ap1"), "worker", "/work/alpha");
-    const no = await frame(mail.find((m: any) => m.contextPtr?.card?.id === "ap2"), "worker", "/work/alpha");
-    expect(yes).toContain("owner, verified · signed card");
-    expect(yes).toContain("Approved.\n\nAfter the 3pm deploy.");
-    expect(yes).toContain(`Parent ${push.msgId}: Push the release branch to main?`);
-    expect(no).toContain("owner, verified · signed card");
-    expect(no).toContain("Rejected.\n\nKeep it until the export lands.");
+    const yes = mail.find((m: any) => m.corrId === push.msgId);
+    const no = mail.find((m: any) => m.corrId === drop.msgId);
+    // A response to the request is what wakes the asker (the watcher and the turn-end hook wake on responses), and it closes the ask.
+    expect([yes.kind, yes.terminal, no.kind, no.terminal]).toEqual(["response", true, "response", true]);
+    expect(yes.body).toContain("Approved.\n\nAfter the 3pm deploy.");
+    expect(no.body).toBe("Rejected.\n\nKeep it until the export lands.");
+    expect((await desk.owner.status(push.msgId, "user")).awaiting.state).toBe("responded");
+    expect((await desk.owner.status(drop.msgId, "user")).awaiting.state).toBe("responded");
+    expect(mail.filter((m: any) => m.kind === "inform")).toEqual([]);
     expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
+    // This claude-ipc cannot yet take the owner's card on a reply, so the signature is not sent, and the asker reads it unsigned.
+    if (!(await desk.app.bus.signs?.())?.answers) expect(await frame(yes, "worker", "/work/alpha")).toContain("unverified · unsigned");
+  });
+
+  test("where claude-ipc takes the owner's card on a reply, a signed answer rides on that reply, naming the request it answers", async () => {
+    const replies: unknown[][] = [];
+    const signsAll = makeRig(() => ({ FRONTDESK_OWNER_KEYS: keysDir }), {
+      bus: (real) => Object.assign(Object.create(real), { signs: async () => ({ followups: true, answers: true }), reply: async (...a: unknown[]) => { replies.push(a); } }),
+    });
+    try {
+      await signsAll.session("worker", "/work/alpha");
+      await signsAll.app.loop.tick();
+      const push = await signsAll.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
+      await signsAll.app.loop.tick();
+      const ans = fields({ id: "ap9", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", nonce: "n-ap9" });
+      expect((await signsAll.post(`/api/inbound/${push.msgId}/reply`, sign(ans))).status).toBe(200);
+      expect(replies).toHaveLength(1);
+      const [corrId, body, card] = replies[0] as [string, string, Record<string, unknown>];
+      expect([corrId, body]).toEqual([push.msgId, `Owner answer ap9 on ${push.msgId}\n\nApproved.`]);
+      expect(card).toMatchObject({ id: "ap9", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", sig: { key_id: "desk-test" } });
+    } finally {
+      signsAll.stop();
+    }
+  });
+
+  test("follow-ups and answers are signed only where claude-ipc checks what they are about", async () => {
+    // claude-ipc-trust checks a follow-up's parent but cannot yet take a card on a reply; main checks neither.
+    expect(await desk.app.bus.signs?.()).toEqual(OWNER_SESSIONS ? { followups: true, answers: false } : { followups: false, answers: false });
+    await desk.session("worker", "/work/alpha");
+    await desk.post("/api/cards", { id: "g1", verb: "ask", text: "Which port?", session: "worker" });
+    const [asked] = (await desk.peer.check("worker", false)).messages;
+    await desk.peer.reply({ from: "worker", corrId: asked.id, body: "3999", terminal: true });
+    await desk.app.loop.tick();
+    const fu = fields({ id: "gfu", verb: "followup", parent: "g1", project: null, session: "worker", text: "And the ledger?", nonce: "n-gfu" });
+    expect((await desk.post("/api/cards/g1/followup", sign(fu))).status).toBe(200);
+    const sent = (await desk.peer.check("worker", false)).messages.find((m: any) => m.body.includes("And the ledger?"));
+    if (OWNER_SESSIONS) {
+      expect(sent.contextPtr.card).toMatchObject({ id: "gfu", sig: { key_id: "desk-test" } });
+    } else {
+      // Exactly as before signing existed: the card's own stamp, no signature, the old heading.
+      expect(sent.body).toBe("Owner follow-up on card g1\n\nAnd the ledger?");
+      expect(sent.contextPtr.card).toMatchObject({ id: "g1", verb: "ask", sig: null });
+    }
+  });
+
+  test.if(OWNER_SESSIONS)("a signed follow-up goes to the agent whose thread it is, even after the card is filed elsewhere", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.session("other", "/work/beta");
+    await desk.post("/api/cards", { id: "t1", verb: "ask", text: "Which port?", project: "/work/alpha" });
+    const [asked] = (await desk.peer.checkProject("/work/alpha", false, "worker")).messages;
+    await desk.peer.reply({ from: "worker", corrId: asked.id, body: "3999", terminal: true });
+    await desk.app.loop.tick();
+    expect((await desk.post("/api/cards/t1/move", { project: "/work/beta" })).json.card).toMatchObject({ project: "/work/beta", scope: { project: "/work/alpha", session: null } });
+    const fu = fields({ id: "tfu", verb: "followup", parent: "t1", project: "/work/alpha", session: null, text: "And the ledger?", nonce: "n-tfu" });
+    expect((await desk.post("/api/cards/t1/followup", sign(fu))).status).toBe(200);
+    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "tfu");
+    expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
+    expect((await desk.peer.check("other", false)).messages).toEqual([]);
+  });
+
+  test.if(OWNER_SESSIONS)("a signed follow-up on a note joins the note's thread, after an unsigned one too", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.post("/api/cards", { id: "n1", verb: "note", text: "The hub moved to 3999.", session: "worker" });
+    await desk.post("/api/cards/n1/followup", { text: "Tell the ledger too." });
+    const fu = fields({ id: "nfu", verb: "followup", parent: "n1", project: null, session: "worker", text: "And the readme.", nonce: "n-nfu" });
+    const r = await desk.post("/api/cards/n1/followup", sign(fu));
+    expect(r.status).toBe(200);
+    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "nfu");
+    expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
   });
 });
 

@@ -75,6 +75,12 @@ export interface Card {
   lane: string | null;
   /** The message that last sent the card itself, as against a follow-up. */
   routedMsg: string | null;
+  /**
+   * Who the card's thread belongs to: the session or project folder the card itself was last sent to.
+   * A signed follow-up is signed for this, so moving the card's filing later does not move the thread.
+   * Null on a card never sent, or sent before this was kept.
+   */
+  scope: { project: string | null; session: string | null } | null;
 }
 
 /**
@@ -194,6 +200,8 @@ interface CardRow {
   lane: string | null;
   routed_msg: string | null;
   version: number | null;
+  scope_project: string | null;
+  scope_session: string | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -219,6 +227,7 @@ function toCard(r: CardRow): Card {
     writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
     lane: r.lane ?? null,
     routedMsg: r.routed_msg ?? null,
+    scope: r.scope_project || r.scope_session ? { project: r.scope_project ?? null, session: r.scope_session ?? null } : null,
   };
 }
 
@@ -279,6 +288,7 @@ export class CardStore {
     if (!cols.some((c) => c.name === "lane")) this.db.exec("ALTER TABLE cards ADD COLUMN lane TEXT");
     if (!cols.some((c) => c.name === "routed_msg")) this.db.exec("ALTER TABLE cards ADD COLUMN routed_msg TEXT");
     if (!cols.some((c) => c.name === "version")) this.db.exec("ALTER TABLE cards ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
+    if (!cols.some((c) => c.name === "scope_project")) this.db.exec("ALTER TABLE cards ADD COLUMN scope_project TEXT; ALTER TABLE cards ADD COLUMN scope_session TEXT");
     // The database keeps the version, so no writer can change a card or its thread without moving it.
     this.db.exec(`
       CREATE TRIGGER IF NOT EXISTS card_version_card AFTER UPDATE ON cards WHEN NEW.version = OLD.version
@@ -438,7 +448,7 @@ export class CardStore {
   }
 
   /** Refuse a nonce any signed card, follow-up or answer has used, so a signed message cannot be replayed through the desk. */
-  private nonceFree(nonce: string): void {
+  nonceFree(nonce: string): void {
     const clash = (this.db.query("SELECT id FROM cards WHERE nonce = ?").get(nonce) ?? this.db.query("SELECT id FROM reply_nonces WHERE nonce = ?").get(nonce)) as { id: string } | null;
     if (clash) throw new CardError("nonce_reused", `nonce already used by ${clash.id}`);
   }
@@ -456,7 +466,11 @@ export class CardStore {
    */
   resign(id: string, signed: { expires: number; nonce: string; sig: Signature } | null): Card {
     const card = this.get(id);
-    if (signed && signed.nonce !== card.nonce) this.nonceFree(signed.nonce);
+    if (signed && signed.nonce !== card.nonce) {
+      this.nonceFree(signed.nonce);
+      // The nonce being replaced stays spent: nothing signed may use it again.
+      if (card.nonce) this.db.query("INSERT OR IGNORE INTO reply_nonces (nonce, id, ts) VALUES (?, ?, ?)").run(card.nonce, card.id, this.now());
+    }
     this.db
       .query("UPDATE cards SET expires = ?, nonce = ?, sig = ?, updated = ? WHERE id = ?")
       .run(signed ? signed.expires : card.expires, signed ? signed.nonce : card.nonce, signed ? JSON.stringify(signed.sig) : null, this.now(), id);
@@ -510,7 +524,12 @@ export class CardStore {
         this.now(),
         id,
       );
-    if (patch.sentMsg) this.db.query("UPDATE cards SET routed_msg = ? WHERE id = ?").run(patch.sentMsg, id);
+    if (patch.sentMsg) {
+      // The card itself went out: its thread now belongs to where it went.
+      const to = patch.routedTo ?? card.routedTo ?? "";
+      const scope: [string | null, string | null] = to.startsWith("proj:") ? [to.slice("proj:".length), null] : [null, to || null];
+      this.db.query("UPDATE cards SET routed_msg = ?, scope_project = ?, scope_session = ? WHERE id = ?").run(patch.sentMsg, scope[0], scope[1], id);
+    }
     return this.get(id);
   }
 

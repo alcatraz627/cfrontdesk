@@ -30,6 +30,8 @@ const nobody: Bus = {
   deliveries: async () => [],
   reply: async () => {},
   cancel: async () => {},
+  // This desk checks every signature the page makes, as a desk on a claude-ipc that checks them all would.
+  signs: async () => ({ followups: true, answers: true }),
 };
 
 const cfg = loadConfig({ FRONTDESK_HOME: mkdtempSync(join(tmpdir(), "frontdesk-web-")) });

@@ -12,7 +12,7 @@ import { basename, isAbsolute, join, normalize } from "node:path";
 import { CardError, VERBS, type Card, type CardStore, type NewCard, type State, STATES, type Verb, type Writer } from "./cards.ts";
 import { DEFAULT_LANES, type Lanes } from "./config.ts";
 import { INLINE, type Files } from "./files.ts";
-import type { Bus, Peer } from "./ipc.ts";
+import { NO_SIGNS, type Bus, type Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { replyScope, within, type Loop, type SignedReply } from "./loop.ts";
 import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
@@ -319,7 +319,10 @@ function signedText(raw: unknown): string {
  */
 function reaim(d: Pick<Deps, "store" | "ownerKeys">, before: Card, raw: unknown, to: { project: string | null; session: string | null }, change: () => void): void {
   const signed = signedParts(raw, false);
-  if (signed) mustVerify({ id: before.id, verb: before.verb, ...to, text: before.text, created: before.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+  if (signed) {
+    mustVerify({ id: before.id, verb: before.verb, ...to, text: before.text, created: before.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+    if (signed.nonce !== before.nonce) d.store.nonceFree(signed.nonce);
+  }
   change();
   const after = d.store.get(before.id);
   if (signed) d.store.resign(after.id, signed);
@@ -414,21 +417,21 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     // browser's public key is installed so what it sends carries their signature. The password
     // is checked and dropped; no message here repeats it.
     if (path === "/api/pair" && req.method === "GET") {
-      return json({ keys: installedKeys(d.ownerKeys), owner: d.bus.owner ? await d.bus.owner().catch(() => "missing") : "unsupported" });
+      // `signs` tells the page which messages claude-ipc can check signed; the rest go unsigned, as they always did.
+      return json({ keys: installedKeys(d.ownerKeys), owner: d.bus.owner ? await d.bus.owner().catch(() => "missing") : "unsupported", signs: (await d.bus.signs?.()) ?? NO_SIGNS });
     }
     if (path === "/api/pair" && write) {
       // The phone reaches the desk through the csync agent; pairing is only for a browser on this Mac.
       if (req.headers.get("x-forwarded-for")) throw new HttpError(403, "not_here", "pair from a browser on this Mac");
-      if (attempts.blocked()) throw new HttpError(429, "too_many", "too many wrong passwords; try again in ten minutes");
       const b = (await body(req)) as Record<string, unknown> | null;
       const password = b?.password;
       if (typeof password !== "string" || !password || typeof b?.key !== "string" || typeof b?.browser !== "string") {
         throw new HttpError(400, "bad_pair", "pairing needs the password, the public key and the browser's name");
       }
-      if (!(await (d.checkPassword ?? checkLoginPassword)(password))) {
-        attempts.miss();
-        throw new HttpError(401, "bad_password", "that is not the login password");
-      }
+      const attempt = attempts.begin();
+      if (!attempt) throw new HttpError(429, "too_many", "too many wrong passwords; try again in ten minutes");
+      if (!(await (d.checkPassword ?? checkLoginPassword)(password))) throw new HttpError(401, "bad_password", "that is not the login password");
+      attempts.passed(attempt);
       let keyId: string;
       try {
         keyId = installKey(d.ownerKeys, b.key, b.browser);
@@ -436,7 +439,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         if (e instanceof PairError) throw new HttpError(400, e.code, e.message);
         throw e;
       }
-      // The same password opens frontdesk's owner session when it has none, so setup is one step.
+      // The same password opens frontdesk's owner session when it has none, or when the broker no longer
+      // accepts the one it holds, so setup is one step.
       let owner = d.bus.owner ? await d.bus.owner().catch(() => "missing" as const) : "unsupported";
       if (owner === "missing" && d.bus.unlockOwner) {
         owner = (await d.bus.unlockOwner(password)) === "unlocked" ? "held" : "missing";
@@ -592,7 +596,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
       const raw = await body(req);
-      const signed = signedParts(raw, true);
+      // A claude-ipc that cannot check a follow-up's parent would read the signature as forged, so there it goes unsigned.
+      const signed = (await d.bus.signs?.())?.followups ? signedParts(raw, true) : null;
       if (!signed) {
         const card = await d.loop.followUp(seg[2], textOf(raw));
         return json({ card, thread: d.store.thread(card.id) });
@@ -619,6 +624,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (signed) {
         const next = { id: before.id, verb: patch.verb ?? before.verb, project: patch.project === undefined ? before.project : patch.project, session: patch.session === undefined ? before.session : patch.session, text: patch.text ?? before.text };
         mustVerify({ ...next, created: before.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+        // Checked before the words change, so a refused signature leaves the card as it was.
+        if (signed.nonce !== before.nonce) d.store.nonceFree(signed.nonce);
       }
       const card = d.store.edit(seg[2], patch, writerOf(req, d.hosts, b));
       if (signed) d.store.resign(card.id, signed);
@@ -630,7 +637,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // A paired page signs a draft as it sends it, over the words and place the desk holds.
       const signed = signedParts(await body(req, true), false);
       const draft = d.store.get(seg[2]);
-      if (signed) mustVerify({ id: draft.id, verb: draft.verb, project: draft.project, session: draft.session, text: draft.text, created: draft.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+      if (signed) {
+        mustVerify({ id: draft.id, verb: draft.verb, project: draft.project, session: draft.session, text: draft.text, created: draft.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+        // Checked before the draft goes out, so a refused signature never lets it go unsigned.
+        d.store.nonceFree(signed.nonce);
+      }
       d.store.move(seg[2], "captured");
       if (signed) d.store.resign(seg[2], signed);
       await d.loop.tick();
@@ -682,7 +693,10 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         await d.loop.tick();
         return json({ card: d.store.get(card.id) });
       }
-      const copy = await takeCard(d, { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where, lane: card.lane }, writerOf(req, d.hosts, b), { laneFallback: true });
+      // A paired page names the copy and signs it: the copied words, the new place and no session.
+      const signedCopy = signedParts(b, true);
+      const copyOf = { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where, lane: card.lane, ...(signedCopy ? { id: signedCopy.id, session: null, created: signedCopy.created, expires: signedCopy.expires, nonce: signedCopy.nonce, sig: signedCopy.sig } : {}) };
+      const copy = await takeCard(d, copyOf, writerOf(req, d.hosts, b), { laneFallback: true });
       return json(copy);
     }
 
@@ -767,7 +781,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (seg[1] === "inbound" && seg[2] && seg[3] === "reply" && write) {
       const raw = await body(req);
-      const signed = signedParts(raw, true);
+      // A signed answer rides on the broker's reply; where claude-ipc cannot take a card there, it goes as the plain reply.
+      const signed = (await d.bus.signs?.())?.answers ? signedParts(raw, true) : null;
       const text = signed ? signedText(raw) : textOf(raw);
       // Only a question that was really put to the owner can be answered here.
       const asked = d.store.findInbound(seg[2]);

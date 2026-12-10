@@ -235,7 +235,9 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()
 // Signing: a browser paired with the desk signs what the owner sends from it, so agents can tell the owner's own words
 // from anyone else's. The key pair is made here and kept in this browser's IndexedDB. Its private half cannot be read
 // out, even by this page; only the public half went to the desk, at pairing, after the macOS login password.
-const trust = { key: null, keyId: null, installed: null };
+// `signs` says which messages the desk's claude-ipc can check signed: follow-ups and answers sign what they are
+// about, which an older claude-ipc cannot check, so there they go unsigned as they always did.
+const trust = { key: null, keyId: null, installed: null, signs: { followups: false, answers: false } };
 function keyStore(mode, fn) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('fd-trust', 1);
@@ -253,7 +255,11 @@ function keyStore(mode, fn) {
 async function loadTrust() {
   try { const kept = await keyStore('readonly', (s) => s.get('owner')); if (kept) { trust.key = kept.key; trust.keyId = kept.keyId; } } catch (err) { /* no key store in this browser */ }
   if (!trust.key) return;
-  try { trust.installed = (await api('/api/pair')).keys.includes(trust.keyId); } catch (err) { /* asked again on the next load */ }
+  try {
+    const r = await api('/api/pair');
+    trust.installed = r.keys.includes(trust.keyId);
+    trust.signs = r.signs || { followups: false, answers: false };
+  } catch (err) { /* asked again on the next load */ }
 }
 const paired = () => !!(trust.key && trust.installed);
 const hexOf = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -291,17 +297,17 @@ async function newCard(f, asDraft) {
   const card = { id: newId(), ...f, text: f.text.trim() };
   return api('/api/cards', { ...card, draft: asDraft, ...(asDraft ? {} : await signing(card)) });
 }
-// A follow-up names the card it is on and the session or project the card is for (src/loop.ts replyScope).
+// A follow-up names the card it is on and who its thread belongs to (src/loop.ts replyScope).
 async function sendFollowUp(card, text) {
   const id = newId();
-  const scope = card.session ? { project: null, session: card.session } : { project: card.project, session: null };
-  const signed = await signing({ id, verb: 'followup', parent: card.id, ...scope, text });
+  const scope = card.scope || (card.session ? { project: null, session: card.session } : { project: card.project, session: null });
+  const signed = trust.signs.followups ? await signing({ id, verb: 'followup', parent: card.id, ...scope, text }) : {};
   return api('/api/cards/' + card.id + '/followup', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
 // An answer names the question it answers and the agent who asked it.
 async function sendAnswer(ask, text) {
   const id = newId();
-  const signed = await signing({ id, verb: 'answer', parent: ask.msgId, project: null, session: ask.from, text });
+  const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, project: null, session: ask.from, text }) : {};
   return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
 const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
@@ -309,8 +315,11 @@ const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
 // with a comment if they like. The answer is the owner's signed answer, so the agent can act on it as theirs.
 const isApproval = (it) => it.type === 'ask' && it.ask.kind === 'request';
 const decisionText = (approve, comment) => (approve ? 'Approved.' : 'Rejected.') + (comment && comment.trim() ? '\n\n' + comment.trim() : '');
-const decide = (ask, approve, comment) => act(async () => {
+// From the list, a comment already written in the open card's box goes with the decision, and its draft ends.
+const decide = (ask, approve) => act(async () => {
+  const comment = draftRead('answer', ask.msgId);
   await sendAnswer(ask, decisionText(approve, comment));
+  draftSent('answer', ask.msgId, comment);
   flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
 });
 function browserWord() {
@@ -324,6 +333,7 @@ async function pairBrowser(password) {
   const r = await api('/api/pair', { password, key: base64(spki), browser: browserWord() });
   await keyStore('readwrite', (s) => s.put({ key, keyId: r.keyId, ts: Date.now() }, 'owner'));
   Object.assign(trust, { key, keyId: r.keyId, installed: true });
+  await loadTrust();
   return r;
 }
 
@@ -1865,16 +1875,18 @@ function ApprovalBox({ ask }) {
     setBusy(true);
     setErr('');
     try {
-      await sendAnswer(ask, decisionText(approve, area.current.value));
-      draftDrop('approval', ask.msgId);
+      const comment = area.current.value;
+      await sendAnswer(ask, decisionText(approve, comment));
+      draftSent('answer', ask.msgId, comment);
       flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
       refresh();
     } catch (e) { setErr('Not sent. ' + e.message); }
     setBusy(false);
   };
-  useLayoutEffect(() => { area.current.value = draftRead('approval', ask.msgId); }, []);
+  // The same draft an answer to this request kept, so words written before it showed as an approval come back.
+  useLayoutEffect(() => { area.current.value = draftRead('answer', ask.msgId); }, []);
   return html`<div class="fd-approval">
-    <textarea ref=${area} class="fd-draft" data-keeps="approval" rows="1" aria-label="Comment, optional" placeholder="Comment, optional" data-draft="detail" onInput=${() => draftWrite('approval', ask.msgId, area.current.value)}></textarea>
+    <textarea ref=${area} class="fd-draft" data-keeps="answer" rows="1" aria-label="Comment, optional" placeholder="Comment, optional" data-draft="detail" onInput=${() => draftWrite('answer', ask.msgId, area.current.value)}></textarea>
     <div class="fd-approval-foot">
       <p class="fd-err" role="alert">${err || null}</p>
       ${paired() ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>` : null}
@@ -1930,7 +1942,9 @@ function PlacesSheet() {
 // The menu opens in the page's floating layer, like every other menu, so the open card behind it is inert.
 function moreMenu(card) {
   const go = (how, to) => to && act(async () => {
-    const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project, ...(how === 'move' && unsentCard(card) ? await signCard(card, { project: to.project, session: null }) : {}) });
+    const copyId = newId();
+    const copySigned = how === 'copy' ? await signing({ id: copyId, verb: card.verb, project: to.project, session: null, text: card.text + '\n\nCopied from FD-' + card.ref + '.' }) : {};
+    const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project, ...(how === 'move' && unsentCard(card) ? await signCard(card, { project: to.project, session: null }) : {}), ...(copySigned.sig ? { id: copyId, ...copySigned } : {}) });
     flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
   });
   const anchor = () => document.querySelector('#fd-detail .fd-morebtn');
