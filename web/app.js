@@ -427,9 +427,11 @@ const shownReply = (it) => drawn.get(it.key) || (it.reply && it.reply.msgId) || 
 // Every close the page sends goes through here, and always names what the owner was shown: a reply id, or null for
 // no reply. The desk refuses when a newer reply has come in, the card went back to its agent, or a message on it is
 // still going out, so nothing closes over an answer the owner has not seen. Close all passes the reply it was armed on.
-async function closeCard(it, seen) {
+// A withdraw says so: it takes back an ask in any state, so a card back with its agent is no reason to refuse it.
+async function closeCard(it, { seen, withdraw } = {}) {
   const named = seen === undefined ? shownReply(it) : seen;
-  try { return await api('/api/cards/' + it.card.id + '/close', { seen: named }); } catch (e) { e.seen = named; throw e; }
+  const body = withdraw ? { seen: named, intent: 'withdraw' } : { seen: named };
+  try { return await api('/api/cards/' + it.card.id + '/close', body); } catch (e) { e.seen = named; throw e; }
 }
 // Why the desk kept a card open, in the toast's words.
 const notClosedWhy = (it, e) => e.code === 'newer_reply' ? (e.seen === null ? 'An answer came in.' : 'A newer reply came in.')
@@ -469,7 +471,7 @@ function withdraw(it) {
   state.armed = null;
   // Arming takes seconds, and an answer can land in them: the desk then refuses, and the card shows the answer.
   act(async () => {
-    try { await closeCard(it); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
+    try { await closeCard(it, { withdraw: true }); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
   });
 }
 async function loadThread(id) {
@@ -1181,7 +1183,7 @@ function closeAll(list) {
       // A newer reply that lands while the closes are going out leaves its card open and new, and is counted.
       const it = findItem('card:' + id);
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') { skipped += 1; continue; }
-      try { await closeCard(it, msgId); n += 1; } catch (e) { failed.push([it, e]); }
+      try { await closeCard(it, { seen: msgId }); n += 1; } catch (e) { failed.push([it, e]); }
     }
     // The toast accounts for every armed card: closed, refused by the desk, or skipped because it changed.
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');

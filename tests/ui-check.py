@@ -181,7 +181,8 @@ def serve(page, mode):
             if closing:
                 # The desk's close rules (src/http.ts): seen is the reply the owner was shown, or null for none. A closed
                 # card closes again quietly; otherwise the close is refused when seen is not the newest reply, when a
-                # reply was named but the card went back to its agent, or while a message on the card is going out.
+                # reply was named but the card went back to its agent (a withdraw is let through), or while a message
+                # on the card is going out.
                 # "desk" is what the desk holds when it is ahead of the page's last read; a refusal hands it to the next
                 # read, as the page would see after a poll.
                 cid, got = closing.group(1), json.loads(req.post_data or "{}")
@@ -197,7 +198,7 @@ def serve(page, mode):
                     newest = next((r["last"]["msgId"] for r in desk["waiting"]["replies"] if r["card"]["id"] == cid), None)
                     newest = newest or next((e["msgId"] for e in reversed(THREADS.get(cid, [])) if e["kind"] == "reply"), None)
                     now_state = next((c["state"] for c in desk["cards"]["cards"] if c["id"] == cid), None)
-                    code = ("newer_reply" if newest != seen else "not_answered" if seen is not None and now_state != "answered"
+                    code = ("newer_reply" if newest != seen else "not_answered" if seen is not None and got.get("intent") != "withdraw" and now_state != "answered"
                             else "sending" if cid in mode.get("sending", ()) else None)
                     if code:
                         mode["data"] = desk
@@ -1997,7 +1998,7 @@ def edge_notes(url, browser):
     page.keyboard.press("x")
     page.wait_for_timeout(300)
     row("a close refused because the card went back to its agent leaves it open and out again; a card with no reply closes naming none",
-        close_bodies(mode, "r1") == [dict(seen="m9")] and "back with worker-7c" in said and kept == "card:r1" and no_done and close_bodies(mode, "f2") == [dict(seen=None)], (close_bodies(mode, "r1"), said, kept, no_done, close_bodies(mode, "f2")))
+        close_bodies(mode, "r1") == [dict(seen="m9")] and "back with worker-7c" in said and kept == "card:r1" and no_done and close_bodies(mode, "f2") == [dict(seen=None, intent="withdraw")], (close_bodies(mode, "r1"), said, kept, no_done, close_bodies(mode, "f2")))
     ctx.close()
 
     # A close that names no reply, because none was drawn, is refused once the card has one. Three ways to get there:
@@ -2043,7 +2044,7 @@ def edge_notes(url, browser):
             THREADS["f2"] = saved_f2
     mark = got.get("Mark done on an answer the list has not drawn")
     ok = mark[0] == [dict(seen=None)] and "Not closed. An answer came in." in mark[1] and mark[2] == "new" and all(
-        got[h][0] == [dict(seen=None)] and "Not withdrawn. An answer came in." in got[h][1] and got[h][2] == "card:f2" and "checks for the column" in got[h][3] and got[h][4] == 1
+        got[h][0] == [dict(seen=None, intent="withdraw")] and "Not withdrawn. An answer came in." in got[h][1] and got[h][2] == "card:f2" and "checks for the column" in got[h][3] and got[h][4] == 1
         for h in ("the pane's Confirm withdraw", "x x"))
     row("a close naming no reply is refused once an answer exists, by Mark done on an undrawn answer, Confirm withdraw or x x: the card stays open and shows the answer", ok, got)
 
@@ -2056,6 +2057,31 @@ def edge_notes(url, browser):
         close_bodies(mode, "r1") == [dict(seen="m9")] and "Not closed. A message is still going out." in toast(page) and page.evaluate(picked) == "card:r1" and page.locator("#fd-detail [data-act='done']").count() == 1,
         (close_bodies(mode, "r1"), toast(page), page.evaluate(picked)))
     ctx.close()
+
+    # A card answered and then followed up is back with its agent; withdrawing it names the reply drawn and says it is
+    # a withdraw, so the desk lets it close.
+    followed = copy.deepcopy(went_back)
+    got = {}
+    for how in ("the pane's Withdraw", "x x"):
+        THREADS["r1"] = [*saved, entry("r1", "m15", "sent", "user", "And the staging port?", 30)]
+        try:
+            ctx, page, mode, errors = open_page(browser, url, data=followed)
+            page.locator(".fd-row[data-sel='card:r1']").click()
+            page.wait_for_timeout(400)
+            if how == "x x":
+                page.evaluate("document.activeElement.blur()")
+                page.keyboard.press("x")
+                page.keyboard.press("x")
+            else:
+                page.locator("#fd-detail .fd-actions button", has_text="Withdraw").click()
+                page.locator("#fd-detail .fd-actions button", has_text="Confirm withdraw").click()
+            page.wait_for_timeout(500)
+            got[how] = (close_bodies(mode, "r1"), toast(page))
+            ctx.close()
+        finally:
+            THREADS["r1"] = saved
+    row("withdrawing a card that was answered and then followed up names the reply drawn as a withdraw, and closes",
+        all(v[0] == [dict(seen="m9", intent="withdraw")] and "Not" not in v[1] for v in got.values()), got)
 
     # Close all always disarms on its second press, and any close that fails says how many did, with why.
     def close_all_twice(page):
