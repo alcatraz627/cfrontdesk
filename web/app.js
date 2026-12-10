@@ -2372,9 +2372,17 @@ function fitBar() {
   // On a phone search is already an icon, so only the wider bar has this second step.
   if (matchMedia('(min-width: 821px)').matches && over()) bar.classList.add('is-find');
   if (!bar.classList.contains('is-low')) lowOpen(false);
-  // A control that had focus and is now folded away hands it to More, so the keyboard is not dropped on the page.
+  const shown = (el) => el.getClientRects().length > 0;
+  // The Display menu closes when the refit hides its button under a closed More: open out of sight, it would hold the keys.
+  if (!$('fd-size-menu').hidden && !shown($('fd-size'))) sizeMenu(false);
+  // Focus on a control the refit hid moves to the one that now holds it, so the keyboard is not dropped on the page:
+  // inside Display, to the Display button if it shows, else to More; More itself, gone, to the first control it held.
   const more = $('fd-bar-more');
-  if (had instanceof HTMLElement && had !== more && bar.contains(had) && !had.getClientRects().length && more.getClientRects().length) more.focus();
+  if (!(had instanceof HTMLElement) || !bar.contains(had) || shown(had)) return;
+  const holder = had === more ? [...$('fd-bar-low').querySelectorAll('button')].find(shown)
+    : had.closest('.fd-size-wrap') && shown($('fd-size')) ? $('fd-size')
+    : shown(more) ? more : null;
+  if (holder) holder.focus();
 }
 $('fd-bar-more').addEventListener('click', () => lowOpen(!barEl().classList.contains('is-low-open')));
 $('fd-bar-low').addEventListener('click', (e) => {

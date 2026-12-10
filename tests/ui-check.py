@@ -2407,6 +2407,42 @@ def edge_notes(url, browser):
         ctx.close()
     row("when the bar folds the control that has focus under More, focus moves to More", all(v == (True, True, "fd-bar-more") for v in got.values()), got)
 
+    # A refit that hides the Display button closes its menu, so / still opens Find; focus inside the menu goes to More.
+    got = {}
+    for how in ("focus in the menu", "focus on the page"):
+        ctx, page, mode, errors = open_page(browser, url, width=1440, height=900, size="lg")
+        page.wait_for_timeout(200)
+        page.locator("#fd-size").click()
+        opened = page.locator("#fd-size-menu").is_visible()
+        if how == "focus on the page":
+            page.evaluate("document.activeElement.blur()")
+        page.set_viewport_size(dict(width=1024, height=900))
+        page.wait_for_timeout(250)
+        low = page.evaluate("document.querySelector('.fd-bar').classList.contains('is-low')")
+        shut = page.evaluate("document.getElementById('fd-size-menu').hidden")
+        focus = page.evaluate("document.activeElement.id || document.activeElement.tagName")
+        page.keyboard.press("/")
+        page.wait_for_timeout(100)
+        got[how] = (opened, low, shut, focus, page.evaluate("document.activeElement.id"))
+        ctx.close()
+    row("narrowing the window until Display folds under More closes the Display menu; / then opens Find, and focus from the menu goes to More",
+        got.get("focus in the menu") == (True, True, True, "fd-bar-more", "fd-search") and got.get("focus on the page", ())[:3] == (True, True, True) and got["focus on the page"][4] == "fd-search", got)
+
+    # A refit that removes More hands its focus to the first control it held, now in the bar.
+    got = {}
+    for how in ("More closed", "More open"):
+        ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, size="lg")
+        page.wait_for_timeout(200)
+        if how == "More open":
+            page.locator("#fd-bar-more").click()
+        page.locator("#fd-bar-more").focus()
+        low = page.evaluate("document.querySelector('.fd-bar').classList.contains('is-low')")
+        page.set_viewport_size(dict(width=1440, height=900))
+        page.wait_for_timeout(250)
+        got[how] = (low, page.evaluate("document.querySelector('.fd-bar').classList.contains('is-low')"), page.evaluate("document.activeElement.id || document.activeElement.tagName"))
+        ctx.close()
+    row("widening the window until More goes hands its focus to Keyboard shortcuts, with More closed or open", all(v == (True, False, "fd-keys") for v in got.values()), got)
+
     # Text size, from the bar's menu, re-fits the bar at once, both ways.
     FIT = """() => { const bar = document.querySelector('.fd-bar'); const t = document.querySelector('[data-kit-theme]'); const r = t.getBoundingClientRect();
       return {over: bar.scrollWidth - bar.clientWidth, right: t.offsetParent ? Math.round(r.right) : 0, low: bar.classList.contains('is-low')}; }"""
