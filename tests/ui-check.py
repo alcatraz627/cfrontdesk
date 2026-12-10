@@ -1967,6 +1967,38 @@ def edge_notes(url, browser):
         close_bodies(mode, "r1") == [dict(seen="m9")] and "back with worker-7c" in said and kept == "card:r1" and no_done and close_bodies(mode, "f2") == [{}], (close_bodies(mode, "r1"), said, kept, no_done, close_bodies(mode, "f2")))
     ctx.close()
 
+    # Close all always disarms on its second press, and any close that fails says how many did, with why.
+    def close_all_twice(page):
+        mark_all(page).click()
+        page.wait_for_timeout(200)
+        close_btn(page).click()
+        page.wait_for_timeout(100)
+        close_btn(page).click()
+        page.wait_for_timeout(400)
+    ctx, page, mode, errors = open_page(browser, url, fail_close={"r1"})
+    close_all_twice(page)
+    at_once, said = text_of(page, ".fd-group[data-group='read'] [data-act='close-all']"), toast(page)
+    page.wait_for_timeout(5200)
+    poll(page)
+    later = text_of(page, ".fd-group[data-group='read'] [data-act='close-all']")
+    row("when the only close fails, Close all disarms at once, stays disarmed past five seconds, and the toast counts the failure",
+        closes(mode) == ["cards/r1/close"] and at_once == "Close all 1" and later == "Close all 1" and "Not closed: 1 card" in said and "refused" in said, (closes(mode), at_once, later, said))
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, data=two, fail_close={"b1"})
+    close_all_twice(page)
+    said, left = toast(page), text_of(page, ".fd-group[data-group='read'] [data-act='close-all']")
+    # The stand-in keeps a closed card in its list, so the label is read for being disarmed, not for its count.
+    row("when one of two closes fails, the toast says one closed and one did not, and Close all is disarmed",
+        closes(mode) == ["cards/b1/close", "cards/r1/close"] and "Closed 1 card." in said and "Not closed: 1 card" in said and left.startswith("Close all"), (closes(mode), said, left))
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, data=two)
+    mode["desk"] = two_fixed
+    close_all_twice(page)
+    said, b1_group = toast(page), group_of(page, "card:b1")
+    row("a Close all close refused for a newer reply counts as not closed, and that card comes back new",
+        "Closed 1 card." in said and "Not closed: 1 card" in said and "newer reply" in said and b1_group == "new", (said, b1_group))
+    ctx.close()
+
     # While any menu, popover or dialog is open, card keys do nothing. Each surface is tried on a fresh page with r1 open,
     # so one key that slips through cannot hide what the next surface does.
     def blur(page):

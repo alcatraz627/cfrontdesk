@@ -1144,21 +1144,27 @@ function closeAll(list) {
     setTimeout(() => { if (armedFor === mine && state.armed === scope) { state.armed = null; drawAll(); } }, 5000);
     return;
   }
+  // The second press always ends the arming, and the label says so at once, whatever the closes then do.
   state.armed = null;
+  drawAll();
   // A poll can land between the last draw and this press; what is on screen now must still be what was armed.
-  if (closeScope(readShown()) !== scope) { drawAll(); return; }
+  if (closeScope(readShown()) !== scope) return;
   const pairs = armedPairs;
   armedPairs = [];
   act(async () => {
     let n = 0;
+    const failed = [];
     for (const [id, msgId] of pairs) {
       // A newer reply that lands while the closes are going out leaves its card open and new.
       const it = findItem('card:' + id);
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') continue;
-      try { await api('/api/cards/' + id + '/close', { seen: msgId }); } catch (e) { continue; }
-      n += 1;
+      try { await api('/api/cards/' + id + '/close', { seen: msgId }); n += 1; } catch (e) { failed.push([it, e]); }
     }
-    if (n) flash(n === 1 ? 'Closed 1 card.' : 'Closed ' + n + ' cards.');
+    const closed = n === 1 ? 'Closed 1 card.' : 'Closed ' + n + ' cards.';
+    if (failed.length) {
+      const [it, e] = failed[failed.length - 1];
+      flash((n ? closed + ' ' : '') + 'Not closed: ' + failed.length + (failed.length === 1 ? ' card. ' : ' cards. ') + notClosedWhy(it, e), true);
+    } else if (n) flash(closed);
   });
 }
 // Held cards of one place go to another place together, through the same picker as Move.
