@@ -2265,38 +2265,53 @@ def edge_notes(url, browser):
     ok = all("Not closed: 1 card. A newer reply came in." in v[0] and v[1] == f"card:{'r1' if c == 'alone' else 'b1'}" and "Correction" in v[2]
              and ("Closed 1 card." in v[0]) == (c != "alone") for (s_, c), v in got.items())
     row("after Close all is refused for the open card, its correction leads the pane ahead of a later progress note", ok and len(got) == 4, got)
-    # A card that changes while the first close is out is skipped, and the toast counts it: a correction lands on it,
-    # or it is closed on the phone and leaves the list.
+    # A card that changes while the first close is out still has its close sent with the version it was armed on, and
+    # the desk decides: a correction on it keeps it open and is counted as not closed; closed on the phone meanwhile,
+    # it closes again quietly and counts as closed. Each case in both colour modes.
     got = {}
     for how in ("a correction", "closed elsewhere"):
-        ctx, page, mode, errors = open_page(browser, url, data=two, hold="/close")
-        mark_all(page).click()
-        page.wait_for_timeout(200)
-        close_btn(page).click()
-        page.wait_for_timeout(100)
-        close_btn(page).click()
-        page.wait_for_timeout(300)
-        held = mode.get("held")
-        first = held[0].request.url.split("/api/", 1)[1] if held else ""
-        other = "b1" if first == "cards/r1/close" else "r1"
-        changed = copy.deepcopy(two)
-        if how == "a correction":
-            for r in changed["waiting"]["replies"]:
-                if r["card"]["id"] == other:
-                    r["last"] = entry(other, "mfix", "reply", "worker-7c", "Correction: it changed.", 5)
-        else:
-            changed["cards"]["cards"] = [c for c in changed["cards"]["cards"] if c["id"] != other]
-            changed["waiting"]["replies"] = [r for r in changed["waiting"]["replies"] if r["card"]["id"] != other]
-        mode["data"] = changed
-        poll(page)
-        mode["hold"] = None
-        if held:
-            held[0].fulfill(content_type="application/json", body=json.dumps(dict(card=dict(id=first.split("/")[1], state="closed"))))
-        page.wait_for_timeout(500)
-        got[how] = (first, closes(mode), toast(page))
-        ctx.close()
-    row("a card that changes while Close all is out is counted in the toast as left open, by a correction or by closing elsewhere",
-        all(v[0] and len(v[1]) == 1 and "Closed 1 card." in v[2] and "Left open: 1 card that changed." in v[2] for v in got.values()), got)
+        for scheme in ("dark", "light"):
+            ctx, page, mode, errors = open_page(browser, url, data=two, scheme=scheme, hold="/close")
+            mark_all(page).click()
+            page.wait_for_timeout(200)
+            close_btn(page).click()
+            page.wait_for_timeout(100)
+            close_btn(page).click()
+            for _ in range(40):
+                if "held" in mode:
+                    break
+                page.wait_for_timeout(50)
+            held = mode.get("held")
+            held_first = held[0].request.url.split("/api/cards/", 1)[1].split("/")[0] if held else ""
+            other = "b1" if held_first == "r1" else "r1"
+            changed = copy.deepcopy(two)
+            before = THREADS[other]
+            fixed = entry(other, "mfix", "reply", "worker-7c", "Correction: it changed.", 5)
+            if how == "a correction":
+                THREADS[other] = [*before, fixed]
+                for r in changed["waiting"]["replies"]:
+                    if r["card"]["id"] == other:
+                        r["last"] = fixed
+            else:
+                gone = next(c for c in changed["cards"]["cards"] if c["id"] == other)
+                changed["cards"]["cards"] = [c for c in changed["cards"]["cards"] if c["id"] != other]
+                changed["waiting"]["replies"] = [r for r in changed["waiting"]["replies"] if r["card"]["id"] != other]
+                changed["closed"]["cards"].append({**gone, "state": "closed"})
+            try:
+                mode["data"] = changed
+                poll(page)
+                mode["hold"] = None
+                if held:
+                    held[0].fulfill(content_type="application/json", body=json.dumps(dict(card=dict(id=held_first, state="closed"))))
+                page.wait_for_timeout(600)
+            finally:
+                THREADS[other] = before
+            got[(how, scheme)] = (bool(held), closes(mode), toast(page))
+            ctx.close()
+    ok = all(v[0] and v[1] == ["cards/b1/close", "cards/r1/close"] and (
+        "Closed 1 card. Not closed: 1 card. A newer reply came in." in v[2] if h == "a correction" else "Closed 2 cards." in v[2] and "Not closed" not in v[2])
+        for (h, _), v in got.items())
+    row("a card that changes while Close all is out is counted as not closed after a correction, and as closed when it was closed elsewhere", ok and len(got) == 4, got)
 
     # While any menu, popover or dialog is open, card keys do nothing. Each surface is tried on a fresh page with r1 open,
     # so one key that slips through cannot hide what the next surface does.

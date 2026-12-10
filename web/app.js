@@ -1196,26 +1196,25 @@ function closeAll(list) {
   if (closeScope(readShown()) !== scope) return;
   const pairs = armedPairs;
   armedPairs = [];
+  const armedItems = new Map(list.map((it) => [it.card.id, it]));
   act(async () => {
     let n = 0;
-    let skipped = 0;
     const failed = [];
+    // Each close names the version its row drew when Close all was armed, and the desk decides: a card that changed
+    // since stays open, and one closed elsewhere meanwhile closes again quietly and counts as closed.
     for (const [id, msgId, version] of pairs) {
-      // A newer reply that lands while the closes are going out leaves its card open and new, and is counted.
-      const it = findItem('card:' + id);
-      if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') { skipped += 1; continue; }
+      const it = armedItems.get(id);
       try { await closeCard(it, version); n += 1; } catch (e) { e.shown = msgId || null; failed.push([it, e]); }
     }
     // A card the desk refused is read again, and when it is the open one its newest reply leads, as after a refused Done.
     let why = '';
     for (const [it, e] of failed) { const fresh = e.code === 'changed' || e.code === 'sending' ? await reread(it) : null; why = notClosedWhy(it, e, fresh); }
-    // The toast accounts for every armed card: closed, refused by the desk, or skipped because it changed.
+    // The toast accounts for every armed card: closed, or refused by the desk with why.
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
     if (n) said.push('Closed ' + cards(n) + '.');
     if (failed.length) said.push('Not closed: ' + cards(failed.length) + '. ' + why);
-    if (skipped) said.push('Left open: ' + cards(skipped) + ' that changed.');
-    if (said.length) flash(said.join(' '), !!(failed.length || skipped));
+    if (said.length) flash(said.join(' '), !!failed.length);
   });
 }
 // Held cards of one place go to another place together, through the same picker as Move.
