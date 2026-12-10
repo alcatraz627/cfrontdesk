@@ -1536,7 +1536,7 @@ function View() {
   const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
   const clear = () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(); };
   const note = state.filter || state.query.trim() ? html`<p class="fd-filter" key="filter">
-    <span>${(where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')}</span>
+    <span>${where ? html`Showing only <span class="fd-filter-name fd-fade-x" title=${where}>${where}</span>.` : 'Showing only cards that match your search.'}${hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : ''}</span>
     ${button('Show everything', 'all', clear)}
   </p>` : null;
   const view = state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown);

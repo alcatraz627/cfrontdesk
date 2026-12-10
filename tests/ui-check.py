@@ -2978,6 +2978,21 @@ def edge_notes(url, browser):
                 shot(page, f"capture-use-long-large-{scheme}-821", full=False)
             ctx.close()
 
+    # The note that says a place is the only one shown caps a long place name and fades it, so the note stays inside its box.
+    NOTE_EDGES = """() => { const n = document.querySelector('.fd-filter'), b = n.getBoundingClientRect();
+        const name = n.querySelector('.fd-filter-name');
+        const out = [...n.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > b.right + 0.5).map((e) => e.className || e.tagName);
+        return { out, right: b.right, noteScroll: n.scrollWidth - n.clientWidth, faded: !!name && name.classList.contains('is-long'), text: n.innerText.split('\\n')[0] }; }"""
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=821, height=900, size="lg", scheme=scheme, data=far)
+        page.locator(f".fd-placecard[data-place='{long_place}']").click()
+        page.wait_for_timeout(250)
+        edges = page.evaluate(NOTE_EDGES)
+        row(f"at Large text and 821 the Showing only note for a 100-character place stays inside its box and fades the name ({scheme})",
+            not edges["out"] and edges["noteScroll"] <= 0 and edges["faded"] and edges["text"].startswith("Showing only ") and page.locator(".fd-filter .kit-btn").is_visible(), edges)
+        shot(page, f"filter-note-long-large-{scheme}-821", full=False)
+        ctx.close()
+
     # Widening both panes stops where the middle column still fits the capture box at the current text size.
     def widen(page):
         page.locator("[data-resize='rail']").focus()

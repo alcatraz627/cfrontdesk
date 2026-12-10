@@ -143,6 +143,9 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 
 .fd-filter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-2); margin: 0; padding: var(--gap-1) var(--gap-1) var(--gap-1) var(--gap-3); font-size: var(--fd-small); color: var(--text); background: var(--info-soft); border: 1px solid var(--info-line); border-radius: var(--radius-sm); }
 .fd-filter .kit-btn { margin-left: auto; }
+.fd-filter > span { min-width: 0; }
+/* A long place name stops at a set width and fades, like the capture chips', so the note stays inside its box. */
+.fd-filter-name { display: inline-block; max-width: 28ch; vertical-align: bottom; }
 
 /* Rows: state and content come first; bookkeeping sits quietly underneath. */
 .fd-group { margin-top: var(--gap-2); }
