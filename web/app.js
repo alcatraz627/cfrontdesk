@@ -120,7 +120,6 @@ const state = {
   showQuiet: false,
   opened: false, // the pane has opened on the newest answer once, at the first load
   earlier: new Set(), // earlier messages in the open card the owner unfolded
-  showMore: false, // the open card's More menu
   settings: null, // { tab, query } while the settings window is open
 };
 // Each read the desk has not taken yet is kept under its own key, so tabs never overwrite each other's.
@@ -395,9 +394,9 @@ function leave() {
   if (!state.keep.delete(was)) markSeen(findItem(was));
   drawn.delete(was);
 }
-function deselect() { leave(); state.sel = null; state.showMore = false; }
+function deselect() { leave(); state.sel = null; closeCardMenu(); }
 function select(key, opts) {
-  if (state.sel !== key) { leave(); state.earlier = new Set(); state.showMore = false; }
+  if (state.sel !== key) { leave(); state.earlier = new Set(); closeCardMenu(); }
   state.sel = key;
   state.armed = null;
   state.showKeys = false;
@@ -856,9 +855,10 @@ function closeMenu(back = true) {
 function placeMenu() {
   if (!menu.opts) return;
   const r = menu.anchor.getBoundingClientRect();
-  menuEl.style.minWidth = Math.max(180, Math.round(r.width)) + 'px';
+  menuEl.style.minWidth = Math.max(menu.opts.min || 180, Math.round(r.width)) + 'px';
   const w = menuEl.offsetWidth;
-  menuEl.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+  // A menu opened from a button at the right edge lines up with that button's right edge.
+  menuEl.style.left = Math.max(8, Math.min(menu.opts.end ? r.right - w : r.left, innerWidth - w - 8)) + 'px';
   const h = menuEl.offsetHeight;
   menuEl.style.top = (r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, r.top - 6 - h)) + 'px';
 }
@@ -871,7 +871,7 @@ function Menu() {
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
     else if (e.key === 'Tab') closeMenu(false);
   };
-  return html`<div ref=${(el) => { menuEl = el; }} class="fd-menu" role="menu" aria-label=${o ? o.label : 'Menu'} hidden=${!o} onKeyDown=${keys}>
+  return html`<div ref=${(el) => { menuEl = el; }} class=${'fd-menu' + (o && o.cls ? ' ' + o.cls : '')} role="menu" aria-label=${o ? o.label : 'Menu'} hidden=${!o} onKeyDown=${keys}>
     ${o ? o.items.map((it) => html`<button type="button" role=${it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked=${it.checked === undefined ? null : String(!!it.checked)} class="fd-menu-item" data-pick=${it.id} data-act=${it.act || null} onClick=${() => { closeMenu(false); it.pick(); }}>${it.lead || icon(it.glyph)}<span class="fd-menu-word">${it.label}</span>${it.hint ? html`<span class="fd-menu-hint">${it.hint}</span>` : null}${it.checked === undefined ? null : icon('check', 'fd-check')}</button>`) : null}
   </div>`;
 }
@@ -1670,29 +1670,23 @@ function PlacesSheet() {
 }
 
 // Move, Copy and a gcc proposal are rare, so they sit under one More menu in the open card, named in words.
+// The menu opens in the page's floating layer, like every other menu, so the open card behind it is inert.
 function moreMenu(card) {
   const go = (how, to) => to && act(async () => {
     const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project });
     flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
   });
   const anchor = () => document.querySelector('#fd-detail .fd-morebtn');
-  const shut = () => { state.showMore = false; drawAll(); };
-  const item = (label, glyph, act, fn) => html`<button type="button" role="menuitem" class="fd-menu-item" data-act=${act} onClick=${(e) => { e.stopPropagation(); fn(); }}>${icon(glyph)}<span class="fd-menu-word">${label}</span></button>`;
-  const opener = (how, word, glyph) => item(word + ' to another place', glyph, how, () => { shut(); placePicker(anchor(), { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }); });
-  const keys = (e) => {
-    const items = [...e.currentTarget.querySelectorAll('[role="menuitem"]')];
-    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (step) { e.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus(); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shut(); anchor().focus(); }
-  };
+  const opener = (how, word, glyph) => ({ id: how, act: how, label: word + ' to another place', glyph,
+    pick: () => placePicker(anchor(), { title: word + ' ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => go(how, to) }) });
+  const items = [opener('move', 'Move', 'folder'), opener('copy', 'Copy', 'copy'), { id: 'proposal', act: 'proposal', label: 'Draft a gcc proposal', glyph: 'goal', pick: () => openProposal(card) }];
+  const open = !!(menu.opts && menu.opts.card === card.id);
   return html`<span class="fd-morewrap">
-    <button type="button" class="kit-btn fd-morebtn" aria-haspopup="menu" aria-expanded=${String(state.showMore)} onClick=${(e) => { e.stopPropagation(); state.showMore = !state.showMore; drawAll(); const first = document.querySelector('#fd-detail .fd-more-menu [role="menuitem"]'); if (first) first.focus(); }}><span>More</span>${icon('chevron', 'fd-chev')}</button>
-    ${state.showMore ? html`<div class="fd-more-menu fd-menu" role="menu" aria-label="More for this card" onKeyDown=${keys}>
-      ${opener('move', 'Move', 'folder')}${opener('copy', 'Copy', 'copy')}${item('Draft a gcc proposal', 'goal', 'proposal', () => { shut(); openProposal(card); })}
-    </div>` : null}
+    <button type="button" class="kit-btn fd-morebtn" aria-haspopup="menu" aria-expanded=${String(open)} onClick=${(e) => openMenu(e.currentTarget, { label: 'More for this card', cls: 'fd-more-menu', end: true, min: 230, card: card.id, items })}><span>More</span>${icon('chevron', 'fd-chev')}</button>
   </span>`;
 }
-document.addEventListener('pointerdown', (e) => { if (state.showMore && e.target instanceof Element && !e.target.closest('.fd-morewrap')) { state.showMore = false; drawAll(); } });
+// The open card's More menu belongs to that card: leaving the card closes it.
+function closeCardMenu() { if (menu.opts && menu.opts.card) closeMenu(false); }
 
 // A card not yet sent opens as something to rewrite: its kind, its words, its place, and Save, Send or Discard.
 function Editor({ it }) {
@@ -2097,7 +2091,7 @@ async function refresh() {
 
 // The small popups that take the keyboard while open: the menus, the place picker, the text size menu, the bar's
 // More and an open card's More. No page shortcut fires under one.
-const popupOpen = () => !!(menu.opts || picker.opts || state.showMore || !$('fd-size-menu').hidden || barEl().classList.contains('is-low-open'));
+const popupOpen = () => !!(menu.opts || picker.opts || !$('fd-size-menu').hidden || barEl().classList.contains('is-low-open'));
 // Every layer that can sit over the open card: the popups, the settings window, the keys and places sheets that
 // take the card's pane, and the hover card. Card shortcuts check this one thing, so none can act on a card
 // the owner cannot see.
@@ -2108,7 +2102,7 @@ const layerOpen = () => !!(popupOpen() || state.settings || state.showKeys || st
 const INERT_PARTS = ['.kit-bar', '#fd-rail', '#fd-main', '#fd-detail', '#fd-modal'];
 function syncInert() {
   const open = [
-    menu.opts && menuEl, picker.opts && pickerEl, state.showMore && document.querySelector('#fd-detail .fd-more-menu'),
+    menu.opts && menuEl, picker.opts && pickerEl,
     !$('fd-size-menu').hidden && $('fd-size-menu'), barEl().classList.contains('is-low-open') && $('fd-bar-low'),
     state.settings && $('fd-modal'), (state.showKeys || state.showPlaces) && $('fd-detail'),
   ].filter(Boolean);
@@ -2138,7 +2132,6 @@ document.addEventListener('keydown', (e) => {
     if (!$('fd-size-menu').hidden) { sizeMenu(false); $('fd-size').focus(); return; }
     if (barEl().classList.contains('is-low-open')) { lowOpen(false); $('fd-bar-more').focus(); return; }
     if (menu.opts) { closeMenu(); return; }
-    if (state.showMore) { state.showMore = false; drawAll(); return; }
     if (picker.opts) { closePicker(); return; }
     if (state.showKeys || state.showPlaces) { state.showKeys = false; state.showPlaces = false; drawAll(); return; }
     if (state.sel) { deselect(); drawAll(); }

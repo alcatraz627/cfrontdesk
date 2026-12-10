@@ -500,12 +500,12 @@ def owner_notes(url, browser):
     page.keyboard.press("Escape")
     page.locator(".fd-row[data-sel='card:r1']").click()
     page.locator("#fd-detail .fd-morebtn").click()
-    page.locator("#fd-detail [data-act='move']").click()
+    page.locator(".fd-more-menu [data-act='move']").click()
     offered = page.locator(".fd-picker .fd-pick-opt").evaluate_all("els => els.map(e => e.dataset.pick)")
     page.locator(f".fd-picker [data-pick='{B}']").click()
     page.wait_for_timeout(150)
     page.locator("#fd-detail .fd-morebtn").click()
-    page.locator("#fd-detail [data-act='copy']").click()
+    page.locator(".fd-more-menu [data-act='copy']").click()
     page.locator(f".fd-picker [data-pick='{B}']").click()
     page.wait_for_timeout(150)
     row("Move and Copy open the place picker, without the card's own place, and no page has a plain select", offered == [B] and page.locator("select").count() == 0, offered)
@@ -1177,7 +1177,7 @@ def main(url, browser):
     det.locator(".fd-md-ref").first.click()
     row("a card number inside a thread opens that card", page.locator("#fd-detail .fd-ref").first.inner_text() == f"FD-{REPLY['ref']}" and ANSWER in page.locator("#fd-detail").inner_text())
     det.locator(".fd-morebtn").click()
-    det.locator("[data-act='proposal']").click()
+    page.locator(".fd-more-menu [data-act='proposal']").click()
     page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
     det.locator("[data-proposal] [role=radio]", has_text="sonnet").click()
     shot(page, "proposal-pick-dark-1440", full=False)
@@ -1703,8 +1703,9 @@ def redesign_notes(url, browser):
     row("the open card's newest answer starts within 150px of the pane's top", 0 < gap <= 150, gap)
     tools = page.locator("#fd-detail .fd-detail-tools button").count()
     page.locator("#fd-detail .fd-morebtn").click()
-    items = page.locator("#fd-detail .fd-more-menu [role=menuitem]").all_inner_texts()
+    items = page.locator(".fd-more-menu [role=menuitem]").all_inner_texts()
     row("Move, Copy and a gcc proposal sit under one More menu, named in words", tools == 1 and [i.strip() for i in items] == ["Move to another place", "Copy to another place", "Draft a gcc proposal"], (tools, items))
+    page.wait_for_timeout(400)
     shot(page, "pane-more-open-dark-1440", full=False)
     page.keyboard.press("Escape")
     early = page.locator("#fd-detail .fd-earlier-item")
@@ -2474,6 +2475,52 @@ def edge_notes(url, browser):
         ctx.close()
     bad = [t for t in tried if t[1] != "card:r1" or t[2]]
     row("with any menu or picker open, e, u and j leave the open card alone", len(tried) == 5 and not bad, bad or tried)
+
+    # The open card's More menu opens in the page's floating layer, so the card behind it is inert: Shift+Tab never
+    # reaches its buttons while the menu is open, a button cannot take focus, and a click only closes the menu. On an
+    # answer the button behind is Done; on a card out with an agent it is Withdraw.
+    MENU_STATE = """(sel) => { const m = document.querySelector('.fd-more-menu:not([hidden])'); const a = document.activeElement;
+        return {open: !!m, inMenu: !!(m && m.contains(a)), onTarget: !!(a && a.matches(sel)), inert: document.querySelector('#fd-detail').inert}; }"""
+    more_targets = (("an answer", "card:r1", "#fd-detail [data-act='done']"), ("a card with an agent", "card:f2", "#fd-detail .fd-actions button"))
+    got = {}
+    for i, (case, key, target) in enumerate(more_targets):
+        for j, how in enumerate(("Shift+Tab then Enter", "focus then Enter", "a click")):
+            scheme = ("dark", "light")[(i + j) % 2]
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+            page.locator(f".fd-row[data-sel='{key}']").click()
+            page.wait_for_timeout(300)
+            page.locator("#fd-detail .fd-morebtn").click()
+            page.wait_for_timeout(100)
+            opened = page.evaluate(MENU_STATE, target)
+            if how == "Shift+Tab then Enter":
+                page.wait_for_timeout(400)
+                shot(page, f"card-more-open-inert-{case.split()[1]}-{scheme}-1440", full=False)
+            strays = []
+            if how == "Shift+Tab then Enter":
+                for _ in range(12):
+                    page.keyboard.press("Shift+Tab")
+                    now_ = page.evaluate(MENU_STATE, target)
+                    if not now_["open"]:
+                        break
+                    if not now_["inMenu"]:
+                        strays.append(page.evaluate("document.activeElement.textContent.trim().slice(0, 20)"))
+                    if now_["onTarget"]:
+                        page.keyboard.press("Enter")
+                        break
+            elif how == "focus then Enter":
+                page.evaluate(f"document.querySelector(\"{target}\").focus()")
+                strays = [1] if page.evaluate(MENU_STATE, target)["onTarget"] else []
+                page.keyboard.press("Enter")
+            else:
+                box = page.locator(target).first.bounding_box()
+                page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            page.wait_for_timeout(400)
+            after = page.evaluate(MENU_STATE, target)
+            armed_now = page.locator("#fd-detail .fd-actions button", has_text="Confirm withdraw").count()
+            got[(case, how)] = (opened["open"] and opened["inert"] and opened["inMenu"], not strays, closes(mode) == [], armed_now == 0, page.evaluate(picked) == key, not after["open"] or after["inert"], strays)
+            ctx.close()
+    row("with the open card's More menu open, the card behind is inert: Shift+Tab, focus and Enter, or a click never reach its Done or Withdraw",
+        len(got) == 6 and all(all(v[:6]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:6])} or got)
 
     # The same holds for a layer that takes the card's place: the keys sheet, however it was opened and wherever focus
     # sits, and the settings window. The card stays picked behind it, so a key that slipped through would close it.

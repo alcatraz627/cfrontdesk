@@ -812,7 +812,6 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-morebtn { gap: 4px; min-height: calc(26px * var(--c)); padding: 0 8px; color: var(--text-2); }
 .fd-menu { position: fixed; z-index: 45; display: grid; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
 .fd-menu[hidden] { display: none; }
-.fd-more-menu.fd-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; min-width: 230px; }
 .fd-menu-item { display: flex; align-items: center; gap: 10px; min-height: var(--control); padding: 0 10px; font: inherit; font-size: var(--fd-small); color: var(--text); text-align: left; white-space: nowrap; background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer; }
 .fd-menu-item:hover, .fd-menu-item:focus-visible { background: var(--surface-2); outline: none; }
 .fd-menu-item[aria-checked="true"] { font-weight: 600; }
