@@ -85,6 +85,43 @@ function stored(key, fallback) {
 }
 function store(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private mode */ } }
 
+// Drafts: every box the owner writes words in keeps them as they are typed, and gives them back whenever that box
+// opens for that card (or place, for a place name). Only the owner ends a draft, by sending, saving or discarding it.
+// The words belong to this tab alone: they are kept in the tab's session storage under fd-draft:<box>:<id>, which a
+// reload of the tab, or the browser reopening it, gives back, and which no other tab ever reads or changes. They are
+// held in memory first, so a browser that refuses the write still has them on screen, and the box says a reload would
+// lose them. The capture box keeps its own record, fd-scratch.
+const DRAFTS = 'fd-draft:';
+const drafts = new Map();
+const unsaved = new Set();
+const draftKey = (box, id) => DRAFTS + box + ':' + id;
+// Drafts that test builds kept in storage every tab shares are cleared, so none of them turns up in any tab.
+try { for (const k of Object.keys(localStorage)) if (k.startsWith(DRAFTS) || k === 'fd-words-before-reload') localStorage.removeItem(k); } catch (e) { /* private mode */ }
+function draftRead(box, id) {
+  const k = draftKey(box, id);
+  if (drafts.has(k)) return drafts.get(k);
+  try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; }
+}
+// Returns whether the tab's storage took the change, which is what a reload would give back.
+function draftWrite(box, id, text) {
+  const k = draftKey(box, id);
+  const has = !!(text && text.trim());
+  drafts.set(k, has ? text : '');
+  try { if (has) sessionStorage.setItem(k, text); else sessionStorage.removeItem(k); } catch (e) { unsaved.add(k); return false; }
+  unsaved.delete(k);
+  return true;
+}
+const draftSaved = (box, id) => !unsaved.has(draftKey(box, id));
+const draftDrop = (box, id) => draftWrite(box, id, '');
+// A send, a save or a filing ends the draft only while the box still holds the words that went out: words written
+// while they were on the way stay. A place name goes out trimmed.
+function draftSent(box, id, sent) {
+  const now = draftRead(box, id);
+  if (now && (box === 'place-name' ? now.trim() === sent.trim() : now === sent)) draftDrop(box, id);
+}
+// Shown beside a box whose words the tab's storage refused, until a write is taken.
+const unsavedNote = (saved) => saved ? null : html`<span class="fd-unsaved" role="status">Not saved for reload</span>`;
+
 const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
@@ -175,12 +212,22 @@ function dayWord(ts) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
+// The desk's build this page was served with (the desk puts it in the page itself), so a page left open across an
+// upgrade keeps naming its own build. Every write names it, and a desk upgraded since asks the page to reload
+// instead of accepting a write made on old rules.
+const pageBuild = (() => { const m = document.querySelector('meta[name="fd-build"]'); return m && m.content ? m.content : null; })();
 async function api(path, body, signal) {
-  const init = body === undefined ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1' }, body: JSON.stringify(body), signal };
+  const write = body !== undefined;
+  const init = !write ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1', ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: JSON.stringify(body), signal };
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code: j.error && j.error.code });
+  if (!r.ok) {
+    const code = j.error && j.error.code;
+    // A read the owner never pressed for is kept and sent again on the next load, so it asks nothing of them.
+    if (write && r.status === 409 && code === 'reload' && path !== '/api/reads') askReload('Not saved.', 'try again');
+    throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code });
+  }
   return j;
 }
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
@@ -510,7 +557,7 @@ function withdraw(it) {
   state.armed = null;
   // Arming takes seconds, and an answer can land in them: the desk then refuses, and the card shows the answer.
   act(async () => {
-    try { await closeCard(it); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
+    try { await closeCard(it); draftDrop('edit', it.card.id); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
   });
 }
 async function loadThread(id) {
@@ -616,9 +663,13 @@ function fileList(files) {
     : html`<a class="fd-file" href=${'/api/files/' + f.sha} target="_blank" rel="noopener">${icon('save')}<span class="fd-file-name">${f.name}</span><span class="fd-file-size">${sizeWord(f.size)}</span></a>`)}</div>`;
 }
 async function uploadFile(file) {
-  const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted') }, body: file });
+  const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted'), ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: file });
   const j = await r.json();
-  if (!r.ok) throw new Error((j.error && j.error.message) || 'The file was refused.');
+  if (!r.ok) {
+    // A stale page is stopped before it stores a file, and asked to reload, as for any other write.
+    if (r.status === 409 && j.error && j.error.code === 'reload') askReload('Not attached.', 'try again');
+    throw new Error((j.error && j.error.message) || 'The file was refused.');
+  }
   return j.markdown;
 }
 function insertAt(area, text) {
@@ -712,7 +763,10 @@ async function submit(asDraft) {
       flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
     } catch (e) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
-      flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
+      // A desk newer than this page refuses with `reload`; with some gone, the toast counts what went and what is still in the box.
+      const went = asDraft ? 'saved' : 'sent';
+      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' ' + went + '. ' + (all.length - done) + ' still in the box.', (asDraft ? 'save' : 'send') + ' the rest'); }
+      else flash((done ? done + ' of ' + all.length + ' ' + went + '. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
     saveScratch(box.value);
     refresh();
@@ -814,7 +868,7 @@ function Capture() {
       ${looking ? html`<button type="button" class="kit-btn fd-usechip" id="fd-use" data-tip=${'Send the next card to ' + lookingName} onClick=${() => { setPlace({ project: looking, session: null }); $('fd-text').focus(); }}>${tile(looking, 'is-small')}<span class="fd-chip-name fd-fade-x">${'Use ' + lookingName}</span></button>` : null}
     </div>`,
     // The empty box says what kind of card it will be and where it will go.
-    html`<textarea ref=${area} id="fd-text" rows="1" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}></textarea>`,
+    html`<textarea ref=${area} id="fd-text" data-keeps="scratch" rows="1" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}></textarea>`,
     html`<div id="fd-suggest" class="fd-suggest" role="listbox" aria-label="Cards with that number" hidden=${!suggest.picks.length}>${suggest.picks.map((it, i) => html`<div role="option" class="fd-suggest-opt" aria-selected=${String(i === suggest.at)} onPointerDown=${(e) => { e.preventDefault(); pickSuggest(i); }}><span class="fd-ref">${refWord(it.card)}</span><span class="fd-suggest-text">${plain(it.text)}</span></div>`)}</div>`,
     writer.preview,
     html`<div class="fd-capture-foot">
@@ -916,8 +970,18 @@ function drawPicker() {
   const on = pickerEl.querySelector('.fd-pick-list [aria-selected="true"]');
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
+// A new name for a place, in the picker and in the place manager alike: typed words are kept under the place until the
+// rename is made or the owner gives it up. Words equal to the current name are nothing to keep.
+const nameDraft = (p) => { const kept = draftRead('place-name', p.path); return kept && kept !== p.slug ? kept : p.slug; };
+const nameTyped = (p) => (e) => draftWrite('place-name', p.path, e.currentTarget.value === p.slug ? '' : e.currentTarget.value);
+const renamePlace = (p, name, then) => act(async () => {
+  await api('/api/places', { path: p.path, name });
+  draftSent('place-name', p.path, name);
+  if (then) then();
+});
 function RenameField({ p }) {
   const field = useRef(null);
+  const [saved, setSaved] = useState(() => draftSaved('place-name', p.path));
   useLayoutEffect(() => { field.current.focus(); field.current.select(); }, []);
   const keys = (e) => {
     if (e.key === 'Enter') {
@@ -925,12 +989,12 @@ function RenameField({ p }) {
       e.stopPropagation();
       const name = field.current.value.trim();
       picker.renaming = null;
-      if (name && name !== p.slug) act(() => api('/api/places', { path: p.path, name })).then(() => { if (picker.opts) drawPicker(); });
-      else drawPicker();
+      if (name && name !== p.slug) renamePlace(p, name).then(() => { if (picker.opts) drawPicker(); });
+      else { draftDrop('place-name', p.path); drawPicker(); }
       pickerInput.focus();
-    } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker.renaming = null; drawPicker(); pickerInput.focus(); }
+    } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); draftDrop('place-name', p.path); picker.renaming = null; drawPicker(); pickerInput.focus(); }
   };
-  return html`<input ref=${field} class="fd-pick-rename" defaultValue=${p.slug} aria-label=${'New name for ' + p.slug} onKeyDown=${keys}/>`;
+  return html`<input ref=${field} class="fd-pick-rename" data-keeps="place-name" defaultValue=${nameDraft(p)} aria-label=${'New name for ' + p.slug} onInput=${(e) => setSaved(nameTyped(p)(e))} onKeyDown=${keys}/>${unsavedNote(saved)}`;
 }
 function Picker() {
   const rows = picker.opts ? pickerRows() : [];
@@ -960,7 +1024,7 @@ function Picker() {
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); }
   };
   return html`<div ref=${(el) => { pickerEl = el; }} class="fd-picker" role="dialog" aria-label=${picker.title} hidden=${!picker.opts}>
-    <input ref=${(el) => { pickerInput = el; }} class="fd-pick-find" placeholder="Find or add a place" aria-label="Find or add a place" value=${picker.query} onInput=${(e) => { picker.query = e.currentTarget.value; highlight(0); drawPicker(); }} onKeyDown=${keys}/>
+    <input data-find="" ref=${(el) => { pickerInput = el; }} class="fd-pick-find" placeholder="Find or add a place" aria-label="Find or add a place" value=${picker.query} onInput=${(e) => { picker.query = e.currentTarget.value; highlight(0); drawPicker(); }} onKeyDown=${keys}/>
     <div class="fd-pick-list" role="listbox" aria-label="Places">${rows.map(opt)}</div>
   </div>`;
 }
@@ -1023,6 +1087,8 @@ document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target insta
 // A toast can carry one action, such as Reload; it then stays until it is pressed or another toast replaces it.
 const toast = { text: '', bad: false, fresh: false, timer: 0, action: null };
 function flash(text, bad, action) {
+  // Once the page is known to be out of date, nothing else the failed write reports matters until it is reloaded.
+  if (toast.text && toast.action && toast.action.act === 'reload' && !(action && action.act === 'reload')) return;
   clearTimeout(toast.timer);
   // Long enough to read; a failure stays a little longer.
   if (!action) toast.timer = setTimeout(() => { toast.text = ''; drawFloat(); }, bad ? 7000 : 4000);
@@ -1032,8 +1098,8 @@ function flash(text, bad, action) {
 const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (toast.fresh ? ' is-new' : '') + (toast.text && toast.action ? ' has-act' : '')} id="fd-sent" role="status" aria-live="polite" onAnimationEnd=${() => { toast.fresh = false; drawFloat(); }}>${toast.text
   ? [html`<span>${toast.text}</span>`, toast.action ? button(toast.action.label, toast.action.icon, toast.action.run, { cls: 'fd-toast-act', act: toast.action.act }) : null]
   : null}</p>`;
-// A desk newer than this page refuses its closes with `reload`; the page says so and offers the reload.
-const askReload = (word) => flash(word + ' Reload to close.', true, { label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
+// A desk newer than this page refuses its writes with `reload`; the page says so and offers the reload.
+const askReload = (word, then = 'close') => flash(word + ' Reload to ' + then + '.', true,{ label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
 
 // rows, shared by the list and the board
 
@@ -1252,6 +1318,7 @@ function closeAll(list) {
 // holds agrees on that version and still shows it held in that place; any other card stays where it is and is read
 // again. The desk refuses one that changed or is still going out. The toast gives each skipped card its own reason.
 const TOOK = 'an agent took it';
+const EXPIRED = 'it expired';
 const ELSEWHERE = 'it moved to another place';
 const GOING_OUT = 'it is still going out';
 const CHANGED = 'it changed';
@@ -1259,22 +1326,36 @@ function moveAll(drawn, to) {
   return act(async () => {
     let moved = 0;
     const left = [];
-    for (const { it, version } of drawn) {
+    // A desk newer than this page refuses with `reload`: the cards from that one on are not moved, and the toast counts both.
+    let stale = 0;
+    for (const [at, { it, version }] of drawn.entries()) {
+      if (stale) break;
+      const skip = (why) => left.push(refWord(it.card) + ' (' + why + ')');
       const now = findItem(it.key);
-      if (!now || groupOf(now) !== 'held') { left.push(TOOK); continue; }
-      if ((now.card.project || '') !== (it.card.project || '')) { left.push(ELSEWHERE); continue; }
-      if (!readsAgree(now, version)) { left.push(CHANGED); await loadThread(it.card.id); continue; }
+      if (!now || groupOf(now) !== 'held') {
+        // The open lists drop an expired card, so the page asks the desk what became of it before blaming an agent.
+        const fresh = await loadThread(it.card.id);
+        skip((fresh && fresh.card ? fresh.card : now && now.card || {}).state === 'expired' ? EXPIRED : TOOK);
+        continue;
+      }
+      if ((now.card.project || '') !== (it.card.project || '')) { skip(ELSEWHERE); continue; }
+      // A card changed since the page last read it may have expired in that time; the follow-up read says which.
+      const changed = async () => { const fresh = await loadThread(it.card.id); skip(fresh && fresh.card && fresh.card.state === 'expired' ? EXPIRED : CHANGED); };
+      if (!readsAgree(now, version)) { await changed(); continue; }
       try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
+        if (e.code === 'reload') { stale = drawn.length - at; continue; }
         if (e.code !== 'changed' && e.code !== 'sending') throw e;
-        left.push(e.code === 'sending' ? GOING_OUT : CHANGED);
-        await loadThread(it.card.id);
+        if (e.code === 'changed') await changed();
+        else { skip(GOING_OUT); await loadThread(it.card.id); }
       }
     }
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
-    const why = [...new Set(left)];
     const said = [];
     if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
-    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (why.length > 1 ? why.slice(0, -1).join(', ') + ' or ' + why[why.length - 1] : why[0]) + '.');
+    if (stale) { said.push(cards(left.length + stale) + ' not moved.'); askReload(said.join(' '), 'try again'); return; }
+    // The toast names five skipped cards at most and counts the rest, so it fits on a phone.
+    const named = left.length > 5 ? [...left.slice(0, 5), (left.length - 5) + ' more'] : left;
+    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named[named.length - 1] : named[0]) + '.');
     flash(said.join(' '), !!left.length);
   });
 }
@@ -1520,7 +1601,7 @@ function View() {
   const where = state.filter === 'unsorted' ? 'unsorted cards' : state.filter ? baseName(state.filter) : '';
   const clear = () => { state.filter = null; state.query = ''; $('fd-search').value = ''; drawAll(); };
   const note = state.filter || state.query.trim() ? html`<p class="fd-filter" key="filter">
-    <span>${(where ? 'Showing only ' + where + '.' : 'Showing only cards that match your search.') + (hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : '')}</span>
+    <span>${where ? html`Showing only <span class="fd-filter-name fd-fade-x" title=${where}>${where}</span>.` : 'Showing only cards that match your search.'}${hidden > 0 ? ' ' + hidden + (hidden === 1 ? ' more needs you elsewhere.' : ' more need you elsewhere.') : ''}</span>
     ${button('Show everything', 'all', clear)}
   </p>` : null;
   const view = state.view === 'table' ? tableView(shown) : state.view === 'board' ? boardView(shown) : state.view === 'recent' ? recentView() : state.view === 'journal' ? journalView() : listView(shown);
@@ -1624,30 +1705,30 @@ function useWriter(area) {
   return { tools, preview, boxProps, onInput: () => { if (open) redraw((n) => n + 1); } };
 }
 
-// Half-written replies, kept per card while the owner looks at another one.
-const replies = new Map();
-// A reply or follow-up box under a card. What is written stays with that card until it is sent.
-function ReplyBox({ keep, placeholder, label, send }) {
+// A reply or follow-up box under a card (`box` says which, `id` is the card or question it belongs to). What is
+// written stays in its draft until it is sent.
+function ReplyBox({ box, id, placeholder, label, send }) {
   const area = useRef(null);
   const [blank, setBlank] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [saved, setSaved] = useState(() => draftSaved(box, id));
   const writer = useWriter(area);
   useLayoutEffect(() => {
-    const kept = replies.get(keep) || '';
+    const kept = draftRead(box, id);
     area.current.value = kept;
     setBlank(kept.trim() === '');
   }, []);
-  const typed = () => { replies.set(keep, area.current.value); setBlank(area.current.value.trim() === ''); writer.onInput(); };
+  const typed = () => { setSaved(draftWrite(box, id, area.current.value)); setBlank(area.current.value.trim() === ''); writer.onInput(); };
   const go = async () => {
     if (blank || busy) return;
     setBusy(true);
     setErr('');
     const sent = area.current.value;
-    try { await send(sent.trim()); }
-    catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
+    try { await send(sent.trim()); } catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
     // Only what was sent is cleared: a newer message written while this one was out stays.
-    if ((replies.get(keep) || '') === sent) replies.delete(keep);
+    draftSent(box, id, sent);
+    setSaved(draftSaved(box, id));
     if (area.current && area.current.value === sent) { area.current.value = ''; setBlank(true); }
     // The box may have closed while the message was out; the desk still reads the change straight away.
     refresh();
@@ -1655,10 +1736,11 @@ function ReplyBox({ keep, placeholder, label, send }) {
   };
   const keys = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !blank && !busy) { e.preventDefault(); go(); } };
   return html`<div class="fd-reply-box">
-    <textarea ref=${area} class="fd-draft" rows="1" aria-label=${placeholder} placeholder=${placeholder} data-draft="detail" onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}></textarea>
+    <textarea ref=${area} class="fd-draft" data-keeps=${box} rows="1" aria-label=${placeholder} placeholder=${placeholder} data-draft="detail" onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}></textarea>
     ${writer.preview}
     <div class="fd-reply-foot">
       ${writer.tools}
+      ${unsavedNote(saved)}
       <p class="fd-err" role="alert">${err || null}</p>
       <button type="button" class="kit-btn fd-send" disabled=${blank || busy} onClick=${go}>${icon('send')}<span>${label}</span>${kbd('⌘↵')}</button>
     </div>
@@ -1676,21 +1758,22 @@ function KeysSheet() {
 function PlacesSheet() {
   const places = (state.data && state.data.projects) || [];
   const [renaming, setRenaming] = useState(null);
+  const [nameSaved, setNameSaved] = useState(true);
   const field = useRef(null);
   const finished = useRef(false);
-  useLayoutEffect(() => { if (renaming && field.current) { finished.current = false; field.current.focus(); field.current.select(); } }, [renaming]);
+  useLayoutEffect(() => { if (renaming && field.current) { finished.current = false; field.current.focus(); field.current.select(); setNameSaved(draftSaved('place-name', renaming)); } }, [renaming]);
   const rename = (p) => {
     if (finished.current) return;
     finished.current = true;
     const name = field.current.value.trim();
-    if (!name || name === p.slug) { setRenaming(null); return; }
-    act(async () => { await api('/api/places', { path: p.path, name }); flash('Renamed to ' + name + '.'); }).then(() => setRenaming(null));
+    if (!name || name === p.slug) { draftDrop('place-name', p.path); setRenaming(null); return; }
+    renamePlace(p, name, () => flash('Renamed to ' + name + '.')).then(() => setRenaming(null));
   };
   const nameCell = (p) => renaming === p.path
-    ? html`<input ref=${field} class="fd-pick-rename" defaultValue=${p.slug} aria-label=${'New name for ' + p.slug} onKeyDown=${(e) => {
+    ? html`<input ref=${field} class="fd-pick-rename" data-keeps="place-name" defaultValue=${nameDraft(p)} aria-label=${'New name for ' + p.slug} onInput=${(e) => setNameSaved(nameTyped(p)(e))} onKeyDown=${(e) => {
       if (e.key === 'Enter') { e.preventDefault(); rename(p); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished.current = true; setRenaming(null); }
-    }} onBlur=${() => rename(p)}/>`
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished.current = true; draftDrop('place-name', p.path); setRenaming(null); }
+    }} onBlur=${() => rename(p)}/>${unsavedNote(nameSaved)}`
     : html`<button type="button" class="fd-placerow-name" data-tip="Rename" aria-label=${'Rename ' + p.slug} onClick=${() => setRenaming(p.path)}>${p.slug}${icon('pencil', 'fd-placerow-pen')}</button>`;
   const merge = (p) => button('Merge into', 'folder', (e) => placePicker(e.currentTarget, { title: 'Merge ' + p.slug + ' into', exclude: [p.path], current: null, onPick: (to) => to && act(async () => {
     const r = await api('/api/places/merge', { from: p.path, into: to.project });
@@ -1733,8 +1816,22 @@ function Editor({ it }) {
   // picker, say) still sends this draft's own words.
   const hold = useRef((el) => { if (el) area.current = el; }).current;
   const writer = useWriter(area);
-  const save = (patch) => act(() => api('/api/cards/' + card.id + '/edit', patch));
-  const sendNow = () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.current.value }); await api('/api/cards/' + card.id + '/send', {}); });
+  const [saved, setSaved] = useState(() => draftSaved('edit', card.id));
+  // Words not yet saved come back into the box; the box keeps them as they are typed, and only a save, a send or a
+  // discard ends them. Words equal to what the card holds are nothing to keep.
+  useLayoutEffect(() => {
+    const kept = draftRead('edit', card.id);
+    if (kept && kept !== card.text && area.current) { area.current.value = kept; writer.onInput(); }
+    else if (kept) draftDrop('edit', card.id);
+  }, []);
+  const typed = () => { setSaved(draftWrite('edit', card.id, area.current.value === card.text ? '' : area.current.value)); writer.onInput(); };
+  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftSent('edit', card.id, patch.text); });
+  const sendNow = () => act(async () => {
+    const text = area.current.value;
+    await api('/api/cards/' + card.id + '/edit', { text });
+    await api('/api/cards/' + card.id + '/send', {});
+    draftSent('edit', card.id, text);
+  });
   const keys = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.current.value }); }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && it.stage === 'draft') { e.preventDefault(); sendNow(); }
@@ -1743,9 +1840,10 @@ function Editor({ it }) {
   return [
     html`<div class="fd-kinds" role="radiogroup" aria-label="Kind of card">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === card.verb)} onClick=${() => save({ verb: k.verb, text: area.current.value })}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>`,
     html`<div class="fd-reply-box">
-      <textarea ref=${hold} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-draft=${'edit:' + card.id} onInput=${writer.onInput} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
+      <textarea ref=${hold} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-keeps="edit" data-draft=${'edit:' + card.id} onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
       ${writer.preview}
       ${writer.tools}
+      ${unsavedNote(saved)}
     </div>`,
     html`<p class="fd-label">Place</p>`,
     html`<div class="fd-chips">${placeButton(card.project || null, 'Place for ' + refWord(card), { unsorted: true, onPick: (to) => save({ project: to ? to.project : null, session: null, text: area.current.value }) })}</div>`,
@@ -1762,12 +1860,33 @@ function Editor({ it }) {
 const PROPOSAL_KINDS = ['hooks', 'scripts', 'skills', 'config', 'docs', 'other'];
 const PROPOSAL_EFFORTS = ['small', 'medium', 'large'];
 function setProposal(patch) { state.proposal = patch && { ...state.proposal, ...patch }; drawAll(); }
+// The proposal's fields are kept as one draft under the card, from the moment the model hands them over, so what the
+// owner wrote or changed (and what the model cost) is there when the proposal opens again, even after a reload.
+function proposalKept(id) {
+  try {
+    const d = JSON.parse(draftRead('proposal', id));
+    return d && typeof d.title === 'string' && typeof d.body === 'string' && Array.isArray(d.tags) ? d : null;
+  } catch (e) { return null; }
+}
+const proposalFields = (id, patch) => {
+  const read = (name) => { const el = document.querySelector('[data-draft="prop-' + name + ':' + id + '"]'); return el ? el.value : ''; };
+  return { title: read('title'), body: read('body'), category: read('category'), effort: read('effort'), tags: read('tags').split(/[\s,]+/).filter(Boolean), ...patch };
+};
+const proposalKeep = (id, patch) => {
+  const f = proposalFields(id, patch);
+  const p = state.proposal && state.proposal.id === id ? state.proposal : {};
+  return draftWrite('proposal', id, JSON.stringify({ ...f, by: p.by || null, model: p.model || null }));
+};
 async function openProposal(card) {
+  const kept = proposalKept(card.id);
   state.proposal = { id: card.id, phase: 'pick', models: [], model: null, draft: null, error: null };
+  // Words kept from before open the editor at once; the models are read behind it for Write it again.
+  if (kept) { const { by, model, ...draft } = kept; setProposal({ phase: 'edit', draft, by: by || null, model: model || null }); }
   try {
     const { models } = await api('/api/proposals/models');
-    setProposal(models.length ? { models, model: models[0] } : { error: 'Drafting proposals is not set up on this desk.' });
-  } catch (e) { setProposal({ error: e.message }); }
+    if (!state.proposal || state.proposal.id !== card.id) return;
+    setProposal(models.length ? { models, model: kept && models.includes(kept.model) ? kept.model : models[0] } : kept ? {} : { error: 'Drafting proposals is not set up on this desk.' });
+  } catch (e) { if (state.proposal && state.proposal.id === card.id) setProposal({ error: e.message }); }
 }
 // Which model answered, at what effort and for how much, as one short line.
 function modelLine(by, fallback) {
@@ -1779,30 +1898,39 @@ async function draftIt(card) {
   setProposal({ phase: 'drafting', error: null });
   try {
     const { draft, by } = await api('/api/cards/' + card.id + '/proposal/draft', { model: p.model });
-    if (state.proposal && state.proposal.id === card.id) setProposal({ phase: 'edit', draft, by: by || null });
+    if (state.proposal && state.proposal.id === card.id) {
+      draftWrite('proposal', card.id, JSON.stringify({ ...draft, by: by || null, model: p.model }));
+      setProposal({ phase: 'edit', draft, by: by || null });
+    }
   } catch (e) { if (state.proposal) setProposal({ phase: 'pick', error: e.message }); }
 }
 async function fileIt(card) {
-  const read = (name) => { const el = document.querySelector('[data-draft="prop-' + name + ':' + card.id + '"]'); return el ? el.value : ''; };
-  const draft = { title: read('title'), body: read('body'), category: read('category'), effort: read('effort'), tags: read('tags').split(/[\s,]+/).filter(Boolean) };
+  // What the fields hold now is the kept draft, so it is what goes out and what a later change is told apart from.
+  proposalKeep(card.id);
+  const sent = draftRead('proposal', card.id);
+  const draft = proposalFields(card.id);
   setProposal({ phase: 'filing', error: null, draft });
   try {
     const r = await api('/api/cards/' + card.id + '/proposal/file', draft);
+    draftSent('proposal', card.id, sent);
     state.proposal = null;
     flash(r.said);
     drawAll();
-  } catch (e) { if (state.proposal) setProposal({ phase: 'edit', error: e.message }); }
+  } catch (e) {
+    if (state.proposal) setProposal({ phase: 'edit', error: e.message });
+  }
 }
 // A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
-function Choice({ name, label, options, value }) {
+function Choice({ name, label, options, value, picked }) {
   const [now, setNow] = useState(value);
   return html`<div class="fd-prop-field">
     <span class="fd-label">${label}</span>
-    <div class="fd-chips" role="radiogroup" aria-label=${label}>${options.map((o) => html`<button type="button" role="radio" class="kit-btn fd-chip" aria-checked=${String(o === now)} onClick=${() => setNow(o)}>${o}</button>`)}</div>
+    <div class="fd-chips" role="radiogroup" aria-label=${label}>${options.map((o) => html`<button type="button" role="radio" class="kit-btn fd-chip" aria-checked=${String(o === now)} onClick=${() => { setNow(o); picked(o); }}>${o}</button>`)}</div>
     <input type="hidden" data-draft=${name} value=${now}/>
   </div>`;
 }
 function ProposalPanel({ card }) {
+  const [saved, setSaved] = useState(() => draftSaved('proposal', card.id));
   const p = state.proposal && state.proposal.id === card.id ? state.proposal : null;
   if (!p) return null;
   const head = html`<div class="fd-detail-head"><p class="fd-label">gcc proposal from this card</p>${quick('Close the proposal', 'close', () => setProposal(null))}</div>`;
@@ -1820,20 +1948,22 @@ function ProposalPanel({ card }) {
   }
   const f = p.draft;
   const key = (name) => 'prop-' + name + ':' + card.id;
-  return html`<section class="fd-proposal" data-proposal=${p.phase} key="edit">
+  const keep = (patch) => setSaved(proposalKeep(card.id, patch));
+  return html`<section class="fd-proposal" data-proposal=${p.phase} key="edit" onInput=${() => keep()}>
     ${head}
     <p class="fd-quiet" data-by="1">${'Written by ' + modelLine(p.by, p.model) + '. Change anything that is wrong, then file it.'}</p>
-    <label class="fd-prop-field"><span class="fd-label">Title</span><input class="fd-prop-input" data-draft=${key('title')} defaultValue=${f.title}/></label>
-    <label class="fd-prop-field"><span class="fd-label">What to change and why</span><textarea class="fd-prop-input" rows="6" data-draft=${key('body')}>${f.body}</textarea></label>
+    <label class="fd-prop-field"><span class="fd-label">Title</span><input class="fd-prop-input" data-keeps="proposal" data-draft=${key('title')} defaultValue=${f.title}/></label>
+    <label class="fd-prop-field"><span class="fd-label">What to change and why</span><textarea class="fd-prop-input" data-keeps="proposal" rows="6" data-draft=${key('body')}>${f.body}</textarea></label>
     <div class="fd-prop-pair">
-      <${Choice} name=${key('category')} label="Part of the gcc" options=${PROPOSAL_KINDS} value=${f.category}/>
-      <${Choice} name=${key('effort')} label="Effort" options=${PROPOSAL_EFFORTS} value=${f.effort}/>
+      <${Choice} name=${key('category')} label="Part of the gcc" options=${PROPOSAL_KINDS} value=${f.category} picked=${(o) => keep({ category: o })}/>
+      <${Choice} name=${key('effort')} label="Effort" options=${PROPOSAL_EFFORTS} value=${f.effort} picked=${(o) => keep({ effort: o })}/>
     </div>
-    <label class="fd-prop-field"><span class="fd-label">Tags, separated by spaces</span><input class="fd-prop-input" data-draft=${key('tags')} defaultValue=${f.tags.join(' ')}/></label>
+    <label class="fd-prop-field"><span class="fd-label">Tags, separated by spaces</span><input class="fd-prop-input" data-keeps="proposal" data-draft=${key('tags')} defaultValue=${f.tags.join(' ')}/></label>
     ${err}
     <div class="fd-actions">
       ${button(p.phase === 'filing' ? 'Filing the proposal' : 'File the proposal', 'check', () => fileIt(card), { cls: 'fd-send', disabled: p.phase === 'filing', act: 'proposal-file' })}
-      ${button('Write it again', 'pencil', () => setProposal({ phase: 'pick', error: null }), { disabled: p.phase === 'filing' })}
+      ${button('Write it again', 'pencil', () => { setSaved(draftDrop('proposal', card.id)); setProposal({ phase: 'pick', error: null }); }, { disabled: p.phase === 'filing' })}
+      ${unsavedNote(saved && draftSaved('proposal', card.id))}
     </div>
   </section>`;
 }
@@ -1883,7 +2013,7 @@ function detailBody(it) {
         <p class="fd-back-who">${face(it.ask.from)}<span class="fd-back-name">${it.ask.from}</span>asks you<span class="fd-time">${ago(it.ts)}</span></p>
         <p class="fd-back-body">${it.ask.body}</p>
       </div>`,
-      html`<${ReplyBox} keep=${it.key} placeholder="Write your answer" label="Answer" send=${(text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text })}/>`,
+      html`<${ReplyBox} box="answer" id=${it.ask.msgId} placeholder="Write your answer" label="Answer" send=${(text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text })}/>`,
     ];
   }
   const card = it.card;
@@ -1972,7 +2102,7 @@ function detailBody(it) {
     html`<${ProposalPanel} card=${card}/>`,
     // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
     open ? html`<div class="fd-detail-foot">
-      ${card.routedTo && !held ? html`<${ReplyBox} keep=${it.key} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
+      ${card.routedTo && !held ? html`<${ReplyBox} box="followup" id=${card.id} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
       ${it.stage !== 'answered' ? html`<div class="fd-actions">${button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}</div>` : null}
     </div>` : null];
 }
@@ -2368,7 +2498,7 @@ function Settings() {
     <div class="fd-settings" role="dialog" aria-modal="true" aria-labelledby="fd-settings-title" onKeyDown=${keys}>
       <aside class="fd-settings-side">
         <h2 id="fd-settings-title">${icon('gear')}<span>Settings</span></h2>
-        <label class="fd-settings-find">${icon('search')}<input id="fd-settings-find" type="search" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off" value=${s.query} onInput=${(e) => { state.settings = { ...state.settings, query: e.currentTarget.value }; drawAll(); }}/></label>
+        <label class="fd-settings-find">${icon('search')}<input id="fd-settings-find" data-find="" type="search" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off" value=${s.query} onInput=${(e) => { state.settings = { ...state.settings, query: e.currentTarget.value }; drawAll(); }}/></label>
         <div class="fd-settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Setting groups">${SETTING_TABS.map((t) => {
           const n = q ? count(t.id) : 0;
           return html`<button type="button" role="tab" class="fd-settings-tab" data-tab=${t.id} aria-selected=${String(!q && s.tab === t.id)} tabindex=${!q && s.tab !== t.id ? '-1' : '0'} onClick=${() => pick(t.id)}>${icon(t.icon)}<span>${t.word}</span>${q ? html`<span class=${'fd-count' + (n ? ' is-hit' : '')} data-tip=${n ? SETTINGS.filter((it) => it.tab === t.id && settingHits(it, q)).map((it) => it.title).join(', ') : null} aria-label=${n + ' matching'}>${String(n)}</span>` : null}</button>`;

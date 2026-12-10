@@ -433,6 +433,7 @@ export class CardStore {
         w ? t : null,
         c.lane ?? null,
       );
+    this.touchNamed(c.text, c.id);
     return { card: this.get(c.id), created: true };
   }
 
@@ -578,6 +579,8 @@ export class CardStore {
         this.now(),
         id,
       );
+    // Both the old and new words count: a reference removed changes that card's links as much as one added.
+    this.touchNamed(card.text + "\n" + (to.text ?? ""), id);
     return this.get(id);
   }
 
@@ -628,7 +631,15 @@ export class CardStore {
     const r = this.db
       .query("INSERT OR IGNORE INTO entries (msg_id, card_id, kind, from_alias, body, ts) VALUES (?, ?, ?, ?, ?, ?)")
       .run(e.msgId, e.cardId, e.kind, e.from, e.body, e.ts);
+    if (r.changes > 0) this.touchNamed(e.body, e.cardId);
     return r.changes > 0;
+  }
+
+  /** Words that name other cards (FD-12) change those cards' Linked cards, so their versions move too. */
+  private touchNamed(words: string, self: string): void {
+    const refs = [...new Set([...words.matchAll(/\bFD-(\d{1,9})\b/gi)].map((m) => Number(m[1])))];
+    if (!refs.length) return;
+    this.db.query(`UPDATE cards SET version = version + 1 WHERE id != ? AND ref IN (${refs.map(() => "?").join(", ")})`).run(self, ...refs);
   }
 
   thread(cardId: string): Entry[] {

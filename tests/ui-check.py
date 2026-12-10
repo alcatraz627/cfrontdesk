@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, themes) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -101,6 +102,7 @@ SENTENCES = {"f1": "Not opened yet", "f2": "worker-7c", "f3": "ledger-2a", "f4":
 # Sentences that narrate instead of stating: the owner called these slop, so none may reach the screen.
 NARRATION = re.compile(r"whoever is working|Not seen yet|agents? working here|Nobody here|Kept until you choose|New cards go there|so it waits|cannot go on without you|Answering below|show up here|appear here until", re.I)
 MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
+BUILD = "b1f2c3d4e5a6"  # the desk's current page build; a run replaces it with the build the served page carries
 ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
 BAD_MARKS = []
@@ -174,6 +176,17 @@ def serve(page, mode):
     def api(route):
         req = route.request
         path = req.url.split("/api/", 1)[1]
+        # The desk's build rule (src/http.ts): a write naming a build other than the desk's current one is refused 409
+        # `reload` before anything else; a write with no build named (the terminal) passes. A test sets mode["build"]
+        # to stand in for a desk upgraded since the page loaded; "upgrade_after" is how many writes the old desk takes first.
+        if req.method == "POST" and path != "reads" and mode.get("upgrade_after") is not None:
+            if mode["upgrade_after"] <= 0:
+                mode["build"] = "c9d8e7f6a5b4"
+            else:
+                mode["upgrade_after"] -= 1
+        if req.method == "POST" and req.headers.get("x-fd-build") not in (None, mode.get("build", BUILD)):
+            mode.setdefault("refused_build", []).append(path)
+            return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="reload", message="the desk was updated; reload the page and try again"))))
         if req.method == "POST" and path == "files":
             name = req.headers.get("x-filename", "file")
             mode["posts"].append((path, dict(name=name, type=req.headers.get("content-type"))))
@@ -286,11 +299,14 @@ def serve(page, mode):
         key = next((k for k in ("waiting", "projects", "health", "recent") if path.startswith(k)), "closed" if "state=closed" in path else "cards")
         # A test can answer one list from other data, as when the desk changed between two of the page's list reads.
         d = (mode.get("lists") or {}).get(key, d)
-        route.fulfill(content_type="application/json", body=json.dumps(stamped(d, d[key])))
+        sent = stamped(d, d[key])
+        if key == "health":
+            sent["build"] = mode.get("build", BUILD)
+        route.fulfill(content_type="application/json", body=json.dumps(sent))
     page.route("**/api/**", api)
 
 
-def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, **mode_kw):
+def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, served_build=None, **mode_kw):
     ctx = browser.new_context(viewport=dict(width=width, height=height), color_scheme=scheme, has_touch=phone, is_mobile=phone)
     ctx.add_init_script(f"try{{localStorage.setItem('fd-size','{size}');localStorage.setItem('fd-view','\"{view}\"')}}catch(e){{}}")
     if look:
@@ -302,10 +318,30 @@ def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", d
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     serve(page, mode)
+    # The desk serves each load with its current build in the page's fd-build tag (src/http.ts), so a load after an
+    # upgrade (a test sets mode["build"]) carries the new one. served_build is the older build the first load carried.
+    older = [served_build] if served_build else []
+
+    def serve_page(route):
+        got = route.fetch()
+        build = older.pop() if older else mode.get("build", BUILD)
+        route.fulfill(response=got, body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + build, got.text()))
+    page.route(url, serve_page)
     page.goto(url)
     page.wait_for_selector(".fd-row, .fd-tr, .fd-event, .fd-jline, #fd-view .fd-empty:not(.fd-loading)")
     page.wait_for_timeout(80)
     return ctx, page, mode, errors
+
+
+def second_tab(ctx, url, mode):
+    """Another tab of the same browser (it shares local storage with the first, and has its own session storage), on the same stand-in desk."""
+    page = ctx.new_page()
+    serve(page, mode)
+    page.route(url, lambda route: route.fulfill(response=(got := route.fetch()), body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + mode.get("build", BUILD), got.text())))
+    page.goto(url)
+    page.wait_for_selector(".fd-row")
+    page.wait_for_timeout(80)
+    return page
 
 
 def shot(page, name, full=True):
@@ -1836,6 +1872,8 @@ def redesign_notes(url, browser):
     two_held = copy.deepcopy(FULL)
     two_held["cards"]["cards"].append(card("f7", "note", "The staging database backup runs at night.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
     took = lambda d, cid: [{**c, "state": "claimed", "reason": None, "routedTo": "ledger-2a"} if c["id"] == cid else c for c in d["cards"]["cards"]]
+    # The toast names each skipped card by its number, with its own reason beside it.
+    ref = lambda d, cid: "FD-%d" % next(c for c in d["cards"]["cards"] if c["id"] == cid)["ref"]
 
     def picked(d, pane=None):
         """Open the picker over d (a held place's button, or the pane's), return the page and mode, ready to pick A."""
@@ -1867,7 +1905,7 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("Send to another place leaves a card an agent took while the picker was open, and moves the rest on their drawn versions",
-        posts_to(mode, "cards/f4/move") == [] and posts_to(mode, "cards/f7/move") == [("cards/f7/move", {"project": A, "version": version_of(two_held, "f7")})] and "Moved 1 card to alpha." in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-3:], said))
+        posts_to(mode, "cards/f4/move") == [] and posts_to(mode, "cards/f7/move") == [("cards/f7/move", {"project": A, "version": version_of(two_held, "f7")})] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f4')} (an agent took it)." in said, (mode["posts"][-3:], said))
     shot(page, "held-move-partial-dark-1440", full=False)
     ctx.close()
 
@@ -1878,7 +1916,7 @@ def redesign_notes(url, browser):
     poll(page, mode, all_gone)
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
-    row("when every card in the place was taken nothing moves and the toast says none moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 2 cards where they are: an agent took it." in said, (mode["posts"][-2:], said))
+    row("when every card in the place was taken nothing moves and the toast says none moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and f"Left 2 cards where they are: {ref(two_held, 'f4')} (an agent took it) and {ref(two_held, 'f7')} (an agent took it)." in said, (mode["posts"][-2:], said))
     ctx.close()
 
     # The card changed on the desk before the page read it again: the desk refuses on the drawn version, and the toast counts it.
@@ -1889,7 +1927,7 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("a held card that changed on the desk while the picker was open is refused on its drawn version and counted as left",
-        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it changed." in said, (mode["posts"][-3:], said))
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f7')} (it changed)." in said, (mode["posts"][-3:], said))
     ctx.close()
 
     # The open card's own Send to another place has the same guard. An open held card an agent already tried (f8) has no
@@ -1902,7 +1940,7 @@ def redesign_notes(url, browser):
     poll(page, mode, tried_gone)
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
-    row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-2:], said))
+    row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and f"Left 1 card where it is: {ref(tried, 'f8')} (an agent took it)." in said, (mode["posts"][-2:], said))
     ctx.close()
     ctx, page, mode = picked(tried, pane="f8")
     pick_a(page)
@@ -1929,7 +1967,7 @@ def redesign_notes(url, browser):
             pick_a(page)
             said = page.locator("#fd-sent").inner_text()
             row(f"a held card whose thread read is newer than its list entry is not moved from {how}, and the toast says it changed (Z2)",
-                not posts_to(mode, "cards/f8/move") and ("Moved" not in said) == (how == "its own button") and "Left 1 card where it is: it changed." in said, (mode["posts"][-2:], said))
+                not posts_to(mode, "cards/f8/move") and ("Moved" not in said) == (how == "its own button") and f"Left 1 card where it is: {ref(tried, 'f8')} (it changed)." in said, (mode["posts"][-2:], said))
             ctx.close()
     finally:
         THREADS.pop("f8", None)
@@ -1941,14 +1979,14 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("an open held card whose first send is going out is left, the toast says so, and nothing is reported moved (Z3)",
-        len(posts_to(mode, "cards/f8/move")) == 1 and "Moved" not in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-2:], said))
+        len(posts_to(mode, "cards/f8/move")) == 1 and "Moved" not in said and f"Left 1 card where it is: {ref(tried, 'f8')} (it is still going out)." in said, (mode["posts"][-2:], said))
     ctx.close()
     ctx, page, mode = picked(two_held)
     mode["sending"] = {"f4"}
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("in a held place's move one card going out is left and the other still moves (Z3)",
-        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-3:], said))
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f4')} (it is still going out)." in said, (mode["posts"][-3:], said))
     ctx.close()
 
     # Z4: every skipped card is given its own reason: an agent took it, it was refiled to another place (still held,
@@ -1956,8 +1994,12 @@ def redesign_notes(url, browser):
     four = copy.deepcopy(two_held)
     four["cards"]["cards"].append(card("f9", "note", "The staging queue drains at six.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
     four["cards"]["cards"].append(card("f10", "note", "The staging cache is warm.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
+    # f11 expires on the desk: the open lists drop it, and only a read of the card says what became of it.
+    four["cards"]["cards"].append(card("f11", "note", "The staging certificate renews on Friday.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0, expires=NOW + 60))
     after = copy.deepcopy(four)
-    after["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in took(after, "f4")]
+    after["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in took(after, "f4") if c["id"] != "f11"]
+    desk_after = copy.deepcopy(after)
+    desk_after["cards"]["cards"].append({**next(c for c in four["cards"]["cards"] if c["id"] == "f11"), "state": "expired", "reason": None})
     refiled = copy.deepcopy(two_held)
     refiled["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in refiled["cards"]["cards"]]
     ctx, page, mode = picked(two_held)
@@ -1965,20 +2007,46 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("a held card refiled to another place while the picker was open is left, and the toast says it moved, not that an agent took it (Z4)",
-        posts_to(mode, "cards/f7/move") == [] and "Left 1 card where it is: it moved to another place." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
+        posts_to(mode, "cards/f7/move") == [] and f"Left 1 card where it is: {ref(two_held, 'f7')} (it moved to another place)." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
     ctx.close()
+    # A card that expires after the page's last poll still draws as held; the desk refuses its move as changed, and the
+    # follow-up read of the card is what says it expired.
+    lapsed = copy.deepcopy(two_held)
+    lapsed["cards"]["cards"] = [{**c, "state": "expired", "reason": None} if c["id"] == "f7" else c for c in lapsed["cards"]["cards"]]
+    ctx, page, mode = picked(two_held)
+    mode["desk"] = lapsed
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("a held card that expired after the last poll is left, and the toast says it expired, not that it changed (Z4)",
+        f"Left 1 card where it is: {ref(two_held, 'f7')} (it expired)." in said and "it changed" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-3:], said))
+    ctx.close()
+    # The desk is upgraded after the first card moves: the toast counts the one moved and the one not, then asks for Reload.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, data=two_held, scheme=scheme)
+        page.wait_for_timeout(300)
+        page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+        page.wait_for_timeout(200)
+        mode["upgrade_after"] = 1
+        pick_a(page)
+        said = page.locator("#fd-sent").inner_text()
+        row(f"a group move whose second card meets an upgraded desk says how many moved and how many did not, with Reload ({scheme})",
+            mode.get("refused_build") == ["cards/f7/move"] and posts_to(mode, "cards/f4/move") and said.split("\n")[0] == "Moved 1 card to alpha. 1 card not moved. Reload to try again." and page.locator("#fd-sent [data-act='reload']").count() == 1, (mode.get("refused_build"), said))
+        shot(page, f"held-move-reload-{scheme}-1440", full=False)
+        ctx.close()
     for scheme in ("dark", "light"):
         ctx, page, mode, errors = open_page(browser, url, data=four, scheme=scheme)
         page.wait_for_timeout(300)
         page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
         page.wait_for_timeout(200)
         mode["sending"] = {"f9"}
+        mode["desk"] = desk_after
         poll(page, mode, after)
         pick_a(page)
         said = page.locator("#fd-sent").inner_text()
         if scheme == "dark":
-            row("a held place's move with four fates says each skipped card's own reason and moves the fourth (Z4)",
-                "Moved 1 card to alpha." in said and "Left 3 cards where they are:" in said and "an agent took it" in said and "it moved to another place" in said and "it is still going out" in said and posts_to(mode, "cards/f10/move") == [("cards/f10/move", {"project": A, "version": version_of(after, "f10")})] and not posts_to(mode, "cards/f4/move") and not posts_to(mode, "cards/f7/move"), (mode["posts"][-3:], said))
+            fates = [f"{ref(four, 'f4')} (an agent took it)", f"{ref(four, 'f7')} (it moved to another place)", f"{ref(four, 'f9')} (it is still going out)", f"{ref(four, 'f11')} (it expired)"]
+            row("a held place's move with five fates names each skipped card with its own reason, an expired card as expired, and moves the fifth (Z4)",
+                "Moved 1 card to alpha." in said and "Left 4 cards where they are:" in said and all(f in said for f in fates) and said.count("(") == 4 and posts_to(mode, "cards/f10/move") == [("cards/f10/move", {"project": A, "version": version_of(after, "f10")})] and not posts_to(mode, "cards/f4/move") and not posts_to(mode, "cards/f7/move") and not posts_to(mode, "cards/f11/move"), (mode["posts"][-3:], said))
         shot(page, f"held-move-mixed-{scheme}-1440", full=False)
         ctx.close()
 
@@ -2510,6 +2578,218 @@ def edge_notes(url, browser):
     row("when the desk asks the page to reload, Done, e, a row's Mark done, Close all and x x each say Reload to close with a Reload button that stays, and it reloads the page",
         len(got) == 5 and all(all(v[:5]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:5])} or got)
 
+    # A page names the desk build it loaded on every write. After the desk is upgraded, any write is refused 409 `reload`
+    # (not only a close), the toast says so with a Reload button that other failures cannot replace, and nothing is
+    # sent. A page loaded after the upgrade writes fine.
+    upgraded = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        mode["build"] = "c9d8e7f6a5b4"
+        page.locator("#fd-text").fill("Written on an old page")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        said, btn = toast(page), page.locator("#fd-sent [data-act='reload']")
+        refused = (mode.get("refused_build", []), posts_to(mode, "cards"), said, btn.count(), page.locator("#fd-text").input_value())
+        if scheme == "dark":
+            shot(page, "reload-write-dark-1440", full=False)
+        else:
+            shot(page, "reload-write-light-1440", full=False)
+        if btn.count():
+            btn.click()
+        else:
+            page.reload()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+        page.locator("#fd-text").fill("Written on a fresh page")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        fresh = (posts_to(mode, "cards"), toast(page))
+        upgraded[scheme] = (refused[0] == ["cards"] and refused[1] == [] and said.split("\n")[0] == "Not saved. Reload to try again." and refused[3] == 1 and refused[4] == "Written on an old page",
+                            len(fresh[0]) == 1 and fresh[0][0][1]["text"] == "Written on a fresh page" and "Not saved" not in fresh[1], refused, fresh)
+        ctx.close()
+    row("a write from a page older than the desk is refused with Reload to try again and sends nothing, and a freshly loaded page writes",
+        all(v[0] and v[1] for v in upgraded.values()), {k: v for k, v in upgraded.items() if not (v[0] and v[1])} or upgraded)
+
+    # A page names the build the desk served it with (the fd-build tag), not the build the desk reports now, so a page
+    # left open across an upgrade is stopped at its first write. The stand-in's health still reports the current build.
+    ctx, page, mode, errors = open_page(browser, url, served_build="a0a0a0a0a0a0")
+    page.wait_for_timeout(300)
+    page.locator("#fd-text").fill("Written on a page served before the upgrade")
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(500)
+    row("a page served with an older build is refused at its first write and shows Reload",
+        mode.get("refused_build") == ["cards"] and not posts_to(mode, "cards") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1,
+        (mode.get("refused_build"), posts_to(mode, "cards"), toast(page)))
+    ctx.close()
+
+    # An upload is a write too: a stale page is stopped before it stores an image.
+    ctx, page, mode, errors = open_page(browser, url, served_build="a0a0a0a0a0a0")
+    page.wait_for_timeout(300)
+    page.locator(".fd-capture input[type=file]").set_input_files(dict(name="shot.png", mimeType="image/png", buffer=PIXEL))
+    page.wait_for_timeout(500)
+    row("an upload from a page served with an older build is refused and shows Reload",
+        mode.get("refused_build") == ["files"] and not posts_to(mode, "files") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1 and "fd-file:" not in page.locator("#fd-text").input_value(),
+        (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
+    ctx.close()
+
+    # Several cards written in the box go one at a time. The desk is upgraded after the first: the toast counts what went
+    # and what is still in the box, and the rest wait in the box (and in storage) for the reload.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        mode["upgrade_after"] = 1
+        page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        said = toast(page)
+        left = page.locator("#fd-text").input_value()
+        row(f"a batch of cards sent while the desk is upgraded says how many went and how many are still in the box, with Reload ({scheme})",
+            len(posts_to(mode, "cards")) == 1 and said.split("\n")[0] == "1 of 3 sent. 2 still in the box. Reload to send the rest." and left == "Two\n\n---\n\nThree" and page.locator("#fd-sent [data-act='reload']").count() == 1, (posts_to(mode, "cards"), said, left))
+        shot(page, f"batch-send-reload-{scheme}-1440", full=False)
+        ctx.close()
+
+    # Every box the owner writes in keeps its words in storage as they are typed and gives them back when it opens for
+    # the same card or place: after a reload, and after a second reload with the box never opened in between. Only
+    # sending, saving or discarding ends them. One row walks every box; a second row holds the list to the page's source,
+    # so a box added without a place in this walk fails there.
+    def reload_page(page):
+        page.reload()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+
+    def open_row(sel):
+        def go(page):
+            page.locator(f".fd-row[data-sel='{sel}']").click()
+            page.wait_for_timeout(250)
+        return go
+
+    def open_proposal(page):
+        open_row("card:r1")(page)
+        page.locator("#fd-detail .fd-morebtn").click()
+        page.locator(".fd-more-menu [data-act='proposal']").click()
+        page.wait_for_selector("#fd-detail [data-proposal]")
+        page.wait_for_timeout(300)
+        if page.locator("#fd-detail [data-proposal='pick']").count():
+            page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
+            page.locator("#fd-detail [data-proposal] [role=radio]", has_text="sonnet").click()
+            page.locator("#fd-detail [data-act='proposal-draft']").click()
+            page.wait_for_selector("#fd-detail [data-proposal='edit']")
+
+    def open_manager_name(page):
+        page.locator(".fd-manage").click()
+        page.wait_for_selector("#fd-detail [data-place-row]")
+        page.locator(f"#fd-detail [data-place-row='{B}'] .fd-placerow-name").click()
+
+    def open_picker_name(page):
+        page.locator("#fd-place").click()
+        page.locator(f".fd-picker [data-pick='{B}']").hover()
+        page.locator(f".fd-picker [data-pick='{B}'] .fd-pick-edit").click()
+
+    def open_capture(page):
+        pass
+
+    boxes = [
+        dict(name="scratch", key="fd-scratch", open=open_capture, fields=[("#fd-text", "A card written before the page was reloaded")], clear=lambda p: p.locator("#fd-send").click()),
+        dict(name="answer", key="fd-draft:answer:m20", open=open_row("ask:m20"), fields=[("#fd-detail textarea[data-keeps='answer']", "Yes, delete it, nothing reads that folder")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="followup", key="fd-draft:followup:f2", open=open_row("card:f2"), fields=[("#fd-detail textarea[data-keeps='followup']", "A follow-up written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="edit", key="fd-draft:edit:f4", open=open_row("card:f4"), fields=[("#fd-detail textarea[data-keeps='edit']", "An edit made before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-actions button", has_text="Save").click(), frame="editor"),
+        dict(name="proposal", key="fd-draft:proposal:r1", open=open_proposal, fields=[("[data-draft='prop-title:r1']", "A title changed before the page was reloaded"), ("[data-draft='prop-body:r1']", "A body changed before the page was reloaded")], clear=lambda p: p.locator("#fd-detail [data-act='proposal-file']").click(), frame="proposal"),
+        dict(name="place-name (manager)", key=f"fd-draft:place-name:{B}", open=open_manager_name, fields=[("#fd-detail .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
+        dict(name="place-name (picker)", key=f"fd-draft:place-name:{B}", open=open_picker_name, fields=[(".fd-picker .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
+    ]
+    kept = {}
+    for scheme in ("dark", "light"):
+        for box in boxes:
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+            page.wait_for_timeout(300)
+            # A draft is kept in the tab's own session storage under its key; only the capture box uses shared storage.
+            stored_raw = lambda: page.evaluate("k => (k.startsWith('fd-draft:') ? sessionStorage : localStorage).getItem(k)", box["key"]) or ""
+            shared = lambda: page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-draft:'))")
+            words = box["fields"][0][1]
+            want = [t for _, t in box["fields"]]
+            try:
+                box["open"](page)
+                for sel, text in box["fields"]:
+                    page.locator(sel).fill(text)
+                wrote = words in stored_raw() and not shared()
+                reload_page(page)
+                box["open"](page)
+                once = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                reload_page(page)
+                reload_page(page)
+                box["open"](page)
+                twice = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                if box.get("frame"):
+                    shot(page, f"drafts-{box['frame']}-after-two-reloads-{scheme}-1440", full=False)
+                # A box that comes back empty has nothing to send, so its own button is not pressed.
+                if twice == want:
+                    box["clear"](page)
+                    page.wait_for_timeout(400)
+                gone = words not in stored_raw()
+                kept[f"{box['name']} ({scheme})"] = (wrote and once == want and twice == want and gone, wrote, once, twice, gone)
+            except Exception as e:
+                kept[f"{box['name']} ({scheme})"] = (False, repr(e)[:160])
+            ctx.close()
+    row("every box keeps typed words through a reload and a second reload, gives them back when it opens, and loses them only when they are sent, saved or discarded",
+        all(v[0] for v in kept.values()), {k: v for k, v in kept.items() if not v[0]} or sorted(kept))
+
+    # The list of boxes above is the page's list: every box in the source is on the drafts store (data-keeps) or is a
+    # find field (data-find), and the names it keeps are exactly the ones walked above.
+    source = (ROOT / "web" / "app.js").read_text() + (ROOT / "web" / "index.html").read_text()
+    tags = [t for t in re.findall(r"<(?:textarea|input)\b[^>]*", source) if not re.search(r'type="(?:file|hidden)"', t)]
+    unnamed = [t[:60] for t in tags if "data-keeps" not in t and "data-find" not in t]
+    named = set(re.findall(r'data-keeps="([^"]+)"', source)) | set(re.findall(r'<\$\{ReplyBox\} box="([^"]+)"', source))
+    row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
+        len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
+
+    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    send_btn = "#fd-detail .fd-reply-foot .fd-send"
+    # A save or a send clears the draft only for the words it carried: words written while it was out stay, in the page
+    # and after a reload. Three boxes: the card editor's Save, a follow-up, and filing a proposal.
+    late = {}
+    for name, hold, open_box, field, first, then in (
+        ("editor", "/edit", open_row("card:f4"), "#fd-detail textarea[data-keeps='edit']", "Original", "Original, then a revision"),
+        ("follow-up", "/followup", open_row("card:f2"), follow_box, "Original", "Original, then a revision"),
+        ("proposal", "/file", open_proposal, "[data-draft='prop-title:r1']", "Original title", "Original title, then a revision"),
+    ):
+        ctx, page, mode, errors = open_page(browser, url, hold=hold)
+        page.wait_for_timeout(300)
+        try:
+            open_box(page)
+            page.locator(field).fill(first)
+            {"editor": lambda: page.locator("#fd-detail .fd-actions button", has_text="Save").click(),
+             "follow-up": lambda: page.locator(send_btn).click(),
+             "proposal": lambda: page.locator("#fd-detail [data-act='proposal-file']").click()}[name]()
+            for _ in range(40):
+                if "held" in mode:
+                    break
+                page.wait_for_timeout(50)
+            page.locator(field).fill(then)
+            route, _ = mode.pop("held")
+            route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True, said="Filed.")))
+            page.wait_for_timeout(400)
+            reload_page(page)
+            open_box(page)
+            late[name] = (page.locator(field).input_value() == then, page.locator(field).input_value())
+        except Exception as e:
+            late[name] = (False, repr(e)[:160])
+        ctx.close()
+    row("a save, a send or a filing that comes back late clears only the words it carried, and newer words survive a reload",
+        all(v[0] for v in late.values()), late)
+
+    # Cards saved as drafts in a batch cut short by the upgrade are counted as saved, not sent.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    mode["upgrade_after"] = 1
+    page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+    page.locator("#fd-draft").click()
+    page.wait_for_timeout(500)
+    said = toast(page)
+    row("a batch saved as drafts and cut short says how many were saved, not sent",
+        said.split("\n")[0] == "1 of 3 saved. 2 still in the box. Reload to save the rest.", said)
+    ctx.close()
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)
@@ -2927,6 +3207,21 @@ def edge_notes(url, browser):
                 shot(page, f"capture-use-long-large-{scheme}-821", full=False)
             ctx.close()
 
+    # The note that says a place is the only one shown caps a long place name and fades it, so the note stays inside its box.
+    NOTE_EDGES = """() => { const n = document.querySelector('.fd-filter'), b = n.getBoundingClientRect();
+        const name = n.querySelector('.fd-filter-name');
+        const out = [...n.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > b.right + 0.5).map((e) => e.className || e.tagName);
+        return { out, right: b.right, noteScroll: n.scrollWidth - n.clientWidth, faded: !!name && name.classList.contains('is-long'), text: n.innerText.split('\\n')[0] }; }"""
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=821, height=900, size="lg", scheme=scheme, data=far)
+        page.locator(f".fd-placecard[data-place='{long_place}']").click()
+        page.wait_for_timeout(250)
+        edges = page.evaluate(NOTE_EDGES)
+        row(f"at Large text and 821 the Showing only note for a 100-character place stays inside its box and fades the name ({scheme})",
+            not edges["out"] and edges["noteScroll"] <= 0 and edges["faded"] and edges["text"].startswith("Showing only ") and page.locator(".fd-filter .kit-btn").is_visible(), edges)
+        shot(page, f"filter-note-long-large-{scheme}-821", full=False)
+        ctx.close()
+
     # Widening both panes stops where the middle column still fits the capture box at the current text size.
     def widen(page):
         page.locator("[data-resize='rail']").focus()
@@ -3220,6 +3515,193 @@ def edge_notes(url, browser):
         ctx.close()
 
 
+def draft_tab_notes(url, browser):
+    """Drafts belong to one tab: a reload of that tab gives its words back, no other tab ever sees or ends them, and words
+    the tab's storage refuses stay on screen with a note that a reload would lose them."""
+    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    send_btn = "#fd-detail .fd-reply-foot .fd-send"
+    rename_box = ".fd-picker .fd-pick-rename"
+    note = "#fd-detail .fd-unsaved"
+    toast = lambda page: page.locator("#fd-sent").inner_text()
+    texts = lambda mode, path: [q[1].get("text") for q in posts_to(mode, path)]
+
+    def open_row(page, sel):
+        page.locator(f".fd-row[data-sel='{sel}']").click()
+        page.wait_for_timeout(250)
+
+    def reload_page(page):
+        page.reload()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+
+    def open_picker_name(page):
+        page.locator("#fd-place").click()
+        page.locator(f".fd-picker [data-pick='{B}']").hover()
+        page.locator(f".fd-picker [data-pick='{B}'] .fd-pick-edit").click()
+
+    # Two tabs on one card each keep their own words. The second tab opens the box empty, a reload of either brings back
+    # only its own words, and a send from one leaves the other's words alone; the same for a place's new name. Drafts a
+    # test build left in shared storage are cleared on load and never show.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        try:
+            page.evaluate("""localStorage.setItem('fd-draft:followup:f2', 'Left by a test build');
+                localStorage.setItem('fd-draft:followup:f2:abc', JSON.stringify({text: 'Left by a test build', at: 1}));
+                localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'Left by a test build'}}))""")
+            reload_page(page)
+            leftover = page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-draft:') || k === 'fd-words-before-reload')")
+            open_row(page, "card:f2")
+            fresh = page.locator(follow_box).input_value()
+            page.locator(follow_box).fill("Check billing")
+            other = second_tab(ctx, url, mode)
+            open_row(other, "card:f2")
+            seen = other.locator(follow_box).input_value()
+            shot(other, f"drafts-second-tab-{scheme}-1440", full=False)
+            other.locator(follow_box).fill("Check auth")
+            reload_page(page)
+            open_row(page, "card:f2")
+            own = page.locator(follow_box).input_value()
+            shot(page, f"drafts-reload-own-{scheme}-1440", full=False)
+            other.locator(send_btn).click()
+            other.wait_for_timeout(400)
+            after_send = page.locator(follow_box).input_value()
+            reload_page(page)
+            open_row(page, "card:f2")
+            after_reload = page.locator(follow_box).input_value()
+            reload_page(other)
+            open_row(other, "card:f2")
+            sender = other.locator(follow_box).input_value()
+            open_picker_name(page)
+            page.locator(rename_box).fill("billing-v2")
+            open_picker_name(other)
+            name_seen = other.locator(rename_box).input_value()
+            other.locator(rename_box).fill("billing-v3")
+            page.locator(rename_box).press("Enter")
+            page.wait_for_timeout(400)
+            reload_page(other)
+            open_picker_name(other)
+            name_back = other.locator(rename_box).input_value()
+            renamed = [q[1].get("name") for q in posts_to(mode, "places")]
+            want = ([], "", "", "Check billing", "Check billing", "Check billing", "", ["Check auth"], "billing-service", "billing-v3", ["billing-v2"])
+            have = (leftover, fresh, seen, own, after_send, after_reload, sender, texts(mode, "cards/f2/followup"), name_seen, name_back, renamed)
+            got[scheme] = (have == want and not errors, have, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("two tabs on one card or place each keep their own words: the second opens empty, a reload brings back only its own words, and a send or rename in one leaves the other's",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
+    # A write the tab's storage refuses keeps the words on screen and in the tab, and the box says a reload would lose
+    # them. The note stays after leaving the card and coming back, and goes once a write is taken.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        try:
+            page.evaluate("""() => { window.fdSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+                if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); return window.fdSet.call(this, k, v); }; }""")
+            open_row(page, "card:f2")
+            before = page.locator(note).count()
+            page.locator(follow_box).fill("Words the browser refuses to store")
+            told = page.locator(note).inner_text() if page.locator(note).count() else ""
+            # The note fits beside the box's own controls: Send stays usable and inside the box, and the box inside the pane.
+            fits = page.evaluate("""() => { const b = document.querySelector('#fd-detail .fd-reply-box').getBoundingClientRect();
+                const s = document.querySelector('#fd-detail .fd-reply-foot .fd-send'); const r = s.getBoundingClientRect();
+                const pane = document.querySelector('#fd-detail').getBoundingClientRect();
+                return !s.disabled && r.right <= b.right + 1 && b.right <= Math.min(pane.right, innerWidth) + 1; }""")
+            shot(page, f"drafts-not-saved-{scheme}-1440", full=False)
+            open_row(page, "card:f4")
+            open_row(page, "card:f2")
+            back = page.locator(follow_box).input_value()
+            still = page.locator(note).count()
+            page.evaluate("() => { Storage.prototype.setItem = window.fdSet; }")
+            page.locator(follow_box).press("End")
+            page.locator(follow_box).press_sequentially(", now kept")
+            gone = page.locator(note).count()
+            reload_page(page)
+            open_row(page, "card:f2")
+            kept = page.locator(follow_box).input_value()
+            have = (before, told, fits, back, still, gone, kept)
+            got[scheme] = (have == (0, "Not saved for reload", True, "Words the browser refuses to store", 1, 0, "Words the browser refuses to store, now kept") and not errors, have, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a write the tab's storage refuses keeps the words on screen and says Not saved for reload beside the box, until a write is taken",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
+    # On a phone with large text, the not-saved note and a refused send's error together still leave Send inside the
+    # box and the box inside the screen.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, size="lg", scheme=scheme, phone=True, fail_post=True)
+        try:
+            page.evaluate("""() => { window.fdSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+                if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); return window.fdSet.call(this, k, v); }; }""")
+            open_row(page, "card:f2")
+            page.locator(follow_box).fill("Words the browser refuses to store")
+            page.locator(send_btn).click()
+            page.wait_for_timeout(400)
+            said = page.locator("#fd-detail .fd-reply-foot .fd-err").inner_text()
+            fits = page.evaluate("""() => { const b = document.querySelector('#fd-detail .fd-reply-box').getBoundingClientRect();
+                const r = document.querySelector('#fd-detail .fd-reply-foot .fd-send').getBoundingClientRect();
+                return [Math.round(r.right), Math.round(b.right), innerWidth]; }""")
+            shot(page, f"drafts-not-saved-refused-{scheme}-390", full=False)
+            ok = said.startswith("Not sent") and fits[0] <= fits[1] + 1 and fits[1] <= fits[2] + 1
+            got[scheme] = (ok and not errors, said, fits, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("on a phone with large text, the not-saved note and a refused send's error leave Send inside the box and the screen",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
+    # A read the desk refuses because it was upgraded is tried again on the next load, and says nothing: the count of a
+    # batch cut short by the same upgrade stays on screen.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    mode["upgrade_after"] = 1
+    page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(500)
+    before = toast(page)
+    # Leaving an answer the owner opened marks it read.
+    open_row(page, "card:r1")
+    open_row(page, "card:f2")
+    page.wait_for_timeout(400)
+    after = toast(page)
+    row("a refused read sent after a batch was cut short keeps the batch's count on screen",
+        after.split("\n")[0] == "1 of 3 sent. 2 still in the box. Reload to send the rest." and "reads" in mode.get("refused_build", []), (before, after, mode.get("refused_build")))
+    ctx.close()
+
+    # A group move that leaves many cards names the first few and counts the rest, so the toast fits on a phone.
+    many = copy.deepcopy(FULL)
+    ids = [f"g{i}" for i in range(100)]
+    many["cards"]["cards"] += [card(i, "note", f"Held note number {n}.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0) for n, i in enumerate(ids)]
+    taken = copy.deepcopy(many)
+    taken["cards"]["cards"] = [{**c, "state": "claimed", "reason": None, "routedTo": "ledger-2a"} if c["id"] in ids or c["id"] == "f4" else c for c in taken["cards"]["cards"]]
+    fit = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=800, phone=True, data=many, scheme=scheme)
+        try:
+            page.wait_for_timeout(300)
+            page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+            page.wait_for_timeout(300)
+            mode["data"] = taken
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_timeout(400)
+            page.locator(f".fd-picker [data-pick='{A}']").click()
+            page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Left')", timeout=20000)
+            said = toast(page)
+            box = page.evaluate("(() => { const r = document.getElementById('fd-sent').getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; })()")
+            page.wait_for_timeout(500)
+            shot(page, f"held-move-many-{scheme}-390", full=False)
+            fit[scheme] = (said.startswith("Left 101 cards where they are: ") and said.count("(an agent took it)") == 5 and "and 96 more." in said and box[0] >= 0 and box[1] <= box[2] and not errors, said[:200], box, errors)
+        except Exception as e:
+            fit[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a group move that leaves many cards names five and counts the rest, and its toast fits on a phone",
+        all(v[0] for v in fit.values()), {k: v for k, v in fit.items() if not v[0]} or sorted(fit))
+
+
 def theme_notes(url, browser):
     """Each theme in both colour modes, and the frames of the list and an open card the owner reads."""
     # Each theme draws as itself, in both colour modes, with nothing overflowing and text kept readable.
@@ -3264,6 +3746,10 @@ if __name__ == "__main__":
     server = subprocess.Popen(["bun", "run", str(ROOT / "tests" / "serve-web.ts")], stdout=subprocess.PIPE, text=True, cwd=ROOT)
     try:
         base = server.stdout.readline().strip()
+        # The desk puts its build in the page it serves; the stand-in desk's current build is that one.
+        tag = re.search(r'<meta name="fd-build" content="([^"]+)"', urllib.request.urlopen(base + "/").read().decode())
+        if tag:
+            BUILD = tag.group(1)
         with sync_playwright() as p:
             try:
                 b = p.chromium.launch()
@@ -3274,7 +3760,7 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, themes=theme_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)
