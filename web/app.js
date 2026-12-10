@@ -407,7 +407,6 @@ function select(key, opts) {
   if (opts && opts.scroll) { const el = document.querySelector('#fd-view [data-sel="' + CSS.escape(key) + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); }
 }
 const findItem = (key) => buildItems().find((it) => it.key === key) || null;
-const close = (it) => act(() => api('/api/cards/' + it.card.id + '/close', {}));
 // Done is how the owner works through what needs them, so it moves straight on to the
 // next card that does, the one below first.
 function nextNeeding(it) {
@@ -422,27 +421,33 @@ function keepUnread(it) {
   state.keep.add(it.key);
   if (next) select(next); else { deselect(); drawAll(); }
 }
-// Closing an answer names the reply the owner was shown: the one the open pane drew, or the one its row shows.
-// The desk refuses when a newer reply has landed or the card went back to its agent, and a card with no reply
-// closes as it is.
-function closeAnswer(it) {
-  const shown = drawn.get(it.key) || (it.reply && it.reply.msgId) || null;
-  return api('/api/cards/' + it.card.id + '/close', shown ? { seen: shown } : {});
+// The reply this page showed the owner for a card: the one the open pane drew, else the one its row shows, else none.
+const shownReply = (it) => drawn.get(it.key) || (it.reply && it.reply.msgId) || null;
+// Every close the page sends goes through here, and always names what the owner was shown: a reply id, or null for
+// no reply. The desk refuses when a newer reply has come in, the card went back to its agent, or a message on it is
+// still going out, so nothing closes over an answer the owner has not seen. Close all passes the reply it was armed on.
+async function closeCard(it, seen) {
+  const named = seen === undefined ? shownReply(it) : seen;
+  try { return await api('/api/cards/' + it.card.id + '/close', { seen: named }); } catch (e) { e.seen = named; throw e; }
 }
 // Why the desk kept a card open, in the toast's words.
-const notClosedWhy = (it, e) => e.code === 'newer_reply' ? 'A newer reply came in.'
+const notClosedWhy = (it, e) => e.code === 'newer_reply' ? (e.seen === null ? 'An answer came in.' : 'A newer reply came in.')
   : e.code === 'not_answered' ? refWord(it.card) + ' is back with ' + (target(it.card) || 'its agent') + '.'
+  : e.code === 'sending' ? 'A message is still going out.'
   : e.message.replace(/\.?$/, '.');
+// A refused close leaves the card open and reads its thread again, so the pane shows what came in.
+async function refused(it, e, word) {
+  flash(word + ' ' + notClosedWhy(it, e), true);
+  await loadThread(it.card.id);
+}
 function done(it) {
   const next = nextNeeding(it);
   return act(async () => {
     try {
-      await closeAnswer(it);
+      await closeCard(it);
     } catch (e) {
       if (e.status !== 409) throw e;
-      // The card stays open and is read again, so the pane shows what came in.
-      flash('Not closed. ' + notClosedWhy(it, e), true);
-      await loadThread(it.card.id);
+      await refused(it, e, 'Not closed.');
       return;
     }
     if (state.sel !== it.key) return;
@@ -457,7 +462,10 @@ const assign = (it, project) => act(() => api('/api/cards/' + it.card.id + '/ass
 function withdraw(it) {
   if (state.armed !== it.key) { state.armed = it.key; drawAll(); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(); } }, 4000); return; }
   state.armed = null;
-  close(it);
+  // Arming takes seconds, and an answer can land in them: the desk then refuses, and the card shows the answer.
+  act(async () => {
+    try { await closeCard(it); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
+  });
 }
 async function loadThread(id) {
   try {
@@ -1158,7 +1166,7 @@ function closeAll(list) {
       // A newer reply that lands while the closes are going out leaves its card open and new.
       const it = findItem('card:' + id);
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') continue;
-      try { await api('/api/cards/' + id + '/close', { seen: msgId }); n += 1; } catch (e) { failed.push([it, e]); }
+      try { await closeCard(it, msgId); n += 1; } catch (e) { failed.push([it, e]); }
     }
     const closed = n === 1 ? 'Closed 1 card.' : 'Closed ' + n + ' cards.';
     if (failed.length) {
