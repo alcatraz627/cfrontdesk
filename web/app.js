@@ -1714,7 +1714,7 @@ function moreMenu(card) {
 function closeCardMenu() { if (menu.opts && menu.opts.card) closeMenu(false); }
 
 // A card not yet sent opens as something to rewrite: its kind, its words, its place, and Save, Send or Discard.
-function Editor({ it, more }) {
+function Editor({ it }) {
   const card = it.card;
   const area = useRef(null);
   // The box is kept after this pane closes, so a save that finishes later (a place added through the
@@ -1741,7 +1741,6 @@ function Editor({ it, more }) {
     html`<div class="fd-actions">
       ${button('Save', 'save', () => save({ text: area.current.value }), { key: '⌘S' })}
       ${it.stage === 'draft' ? button('Send', 'send', sendNow, { cls: 'fd-send', key: '⌘↵' }) : null}
-      ${more || null}
       ${button(armed ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}
     </div>`,
   ];
@@ -1903,9 +1902,10 @@ function detailBody(it) {
     const drawn = [{ it, version: drawnVersion(it) }];
     placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll(drawn, to) });
   };
-  // A card never sent can still be rewritten: a draft, an unsorted card, or one held for want of a live agent.
+  // A card never sent can still be rewritten: a draft, an unsorted card, or one held for want of a live agent. Its
+  // Place chip and Save change the place with the words, as on main; there is no second way to send it elsewhere.
   const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-  if (unsent) return [...head, html`<${Editor} it=${it} more=${held ? button('Send to another place', 'move', elsewhere, { cls: 'fd-send', act: 'send-elsewhere' }) : null}/>`, html`<${ProposalPanel} card=${card}/>`];
+  if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`];
   const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
   // Until the full thread arrives, show what the list already knows: the card and its latest answer.
   const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];

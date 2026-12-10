@@ -1785,8 +1785,9 @@ def redesign_notes(url, browser):
     row("Send to another place moves a held place's cards together", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A, "version": version_of(stale, "f4")})], mode["posts"][-2:])
     ctx.close()
 
-    # An open held card that was never sent keeps its editor, as on main, with Send to another place beside Save; one an
-    # agent already tried has no editor. Y1.
+    # An open held card that was never sent keeps its editor, exactly as on main: kind, words, Place chip, Save, Discard,
+    # and no second way to send it elsewhere, so edits and place are saved together; one an agent already tried has no
+    # editor. Y1, Z1.
     ctx, page, mode, errors = open_page(browser, url)
     for cid in ("f4", "u1"):
         page.locator(f".fd-row[data-sel='card:{cid}']").click()
@@ -1797,13 +1798,27 @@ def redesign_notes(url, browser):
     page.wait_for_timeout(200)
     det = page.locator("#fd-detail")
     side = det.locator(".fd-actions").evaluate("el => [...el.querySelectorAll('button')].map(b => b.innerText.replace(/\\s+/g, ' ').trim())")
-    row("an open held unsent card offers Send to another place in the same row as Save and Discard, and no Send", det.locator("[data-act='send-elsewhere']").count() == 1 and any(w.startswith("Save") for w in side) and any(w.startswith("Discard") for w in side) and not any(w == "Send" or w.startswith("Send ⌘") for w in side), side)
+    row("an open held unsent card's editor has Save and Discard and no Send to another place and no Send (Z1)", det.locator("[data-act='send-elsewhere']").count() == 0 and not any("another place" in w for w in side) and any(w.startswith("Save") for w in side) and any(w.startswith("Discard") for w in side) and not any(w == "Send" or w.startswith("Send ⌘") for w in side), side)
     shot(page, "held-editor-dark-1440", full=False)
     area = det.locator("textarea.fd-edit")
     area.fill("The staging database moves on Saturday.")
     det.get_by_role("button", name="Save").click()
     page.wait_for_timeout(300)
     row("saving an open held card's edit sends the new words to the desk", posts_to(mode, "cards/f4/edit") == [("cards/f4/edit", {"text": "The staging database moves on Saturday."})], mode["posts"][-2:])
+    # Edit the words, then change the place with the editor's Place chip: the desk gets the new words and the new place
+    # in one edit, and no move is sent (the old Send to another place sent the saved words and dropped these).
+    for cid, words in (("f4", "The staging database moves on Saturday."), ("u1", "Idea: a monthly digest of what every project shipped.")):
+        page.locator(f".fd-row[data-sel='card:{cid}']").click()
+        page.wait_for_timeout(200)
+        det = page.locator("#fd-detail")
+        det.locator("textarea.fd-edit").fill(words)
+        det.locator(".fd-place-btn").click()
+        page.wait_for_timeout(200)
+        page.locator(f".fd-picker [data-pick='{A}']").click()
+        page.wait_for_timeout(300)
+        edits = posts_to(mode, f"cards/{cid}/edit")
+        row(f"an open held card ({cid}) edited then given a new place through the Place chip sends the new words and the new place together, and no move (Z1)",
+            edits[-1:] == [(f"cards/{cid}/edit", {"project": A, "session": None, "text": words})] and not posts_to(mode, f"cards/{cid}/move"), (edits[-1:], mode["posts"][-2:]))
     page.locator(".fd-row[data-sel='card:f5']").click()
     page.wait_for_timeout(200)
     row("a held card an agent already tried has no editor", page.locator("#fd-detail textarea.fd-edit").count() == 0 and page.locator("#fd-detail [data-act='send-elsewhere']").count() == 1)
@@ -1875,16 +1890,21 @@ def redesign_notes(url, browser):
         [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it changed." in said, (mode["posts"][-3:], said))
     ctx.close()
 
-    # The open card's own Send to another place has the same guard.
-    ctx, page, mode = picked(two_held, pane="f4")
-    poll(page, mode, gone)
+    # The open card's own Send to another place has the same guard. An open held card an agent already tried (f8) has no
+    # editor, so this is its only way out.
+    tried = copy.deepcopy(FULL)
+    tried["cards"]["cards"].append(card("f8", "steer", "Hold the deploy until Monday.", "held", reason="session-gone", project=B, session="worker-7c", routedTo=None))
+    tried_gone = copy.deepcopy(tried)
+    tried_gone["cards"]["cards"] = took(tried_gone, "f8")
+    ctx, page, mode = picked(tried, pane="f8")
+    poll(page, mode, tried_gone)
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-2:], said))
     ctx.close()
-    ctx, page, mode = picked(two_held, pane="f4")
+    ctx, page, mode = picked(tried, pane="f8")
     pick_a(page)
-    row("an open held card that is still held moves on its drawn version", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A, "version": version_of(two_held, "f4")})] and "Moved 1 card to alpha." in page.locator("#fd-sent").inner_text(), mode["posts"][-2:])
+    row("an open held card that is still held moves on its drawn version", posts_to(mode, "cards/f8/move") == [("cards/f8/move", {"project": A, "version": version_of(tried, "f8")})] and "Moved 1 card to alpha." in page.locator("#fd-sent").inner_text(), mode["posts"][-2:])
     ctx.close()
 
     # The held-group move toast after one card was taken, in the light theme.
