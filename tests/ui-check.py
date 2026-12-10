@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -101,7 +102,7 @@ SENTENCES = {"f1": "Not opened yet", "f2": "worker-7c", "f3": "ledger-2a", "f4":
 # Sentences that narrate instead of stating: the owner called these slop, so none may reach the screen.
 NARRATION = re.compile(r"whoever is working|Not seen yet|agents? working here|Nobody here|Kept until you choose|New cards go there|so it waits|cannot go on without you|Answering below|show up here|appear here until", re.I)
 MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
-BUILD = "b1f2c3d4e5a6"  # the stand-in desk's page build, as /api/health reports it
+BUILD = "b1f2c3d4e5a6"  # the desk's current page build; a run replaces it with the build the served page carries
 ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
 BAD_MARKS = []
@@ -300,7 +301,7 @@ def serve(page, mode):
     page.route("**/api/**", api)
 
 
-def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, **mode_kw):
+def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, served_build=None, **mode_kw):
     ctx = browser.new_context(viewport=dict(width=width, height=height), color_scheme=scheme, has_touch=phone, is_mobile=phone)
     ctx.add_init_script(f"try{{localStorage.setItem('fd-size','{size}');localStorage.setItem('fd-view','\"{view}\"')}}catch(e){{}}")
     if look:
@@ -312,6 +313,15 @@ def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", d
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     serve(page, mode)
+    # The desk serves each load with its current build in the page's fd-build tag (src/http.ts), so a load after an
+    # upgrade (a test sets mode["build"]) carries the new one. served_build is the older build the first load carried.
+    older = [served_build] if served_build else []
+
+    def serve_page(route):
+        got = route.fetch()
+        build = older.pop() if older else mode.get("build", BUILD)
+        route.fulfill(response=got, body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + build, got.text()))
+    page.route(url, serve_page)
     page.goto(url)
     page.wait_for_selector(".fd-row, .fd-tr, .fd-event, .fd-jline, #fd-view .fd-empty:not(.fd-loading)")
     page.wait_for_timeout(80)
@@ -2572,6 +2582,18 @@ def edge_notes(url, browser):
     row("a write from a page older than the desk is refused with Reload to try again and sends nothing, and a freshly loaded page writes",
         all(v[0] and v[1] for v in upgraded.values()), {k: v for k, v in upgraded.items() if not (v[0] and v[1])} or upgraded)
 
+    # A page names the build the desk served it with (the fd-build tag), not the build the desk reports now, so a page
+    # left open across an upgrade is stopped at its first write. The stand-in's health still reports the current build.
+    ctx, page, mode, errors = open_page(browser, url, served_build="a0a0a0a0a0a0")
+    page.wait_for_timeout(300)
+    page.locator("#fd-text").fill("Written on a page served before the upgrade")
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(500)
+    row("a page served with an older build is refused at its first write and shows Reload",
+        mode.get("refused_build") == ["cards"] and not posts_to(mode, "cards") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1,
+        (mode.get("refused_build"), posts_to(mode, "cards"), toast(page)))
+    ctx.close()
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)
@@ -3341,6 +3363,10 @@ if __name__ == "__main__":
     server = subprocess.Popen(["bun", "run", str(ROOT / "tests" / "serve-web.ts")], stdout=subprocess.PIPE, text=True, cwd=ROOT)
     try:
         base = server.stdout.readline().strip()
+        # The desk puts its build in the page it serves; the stand-in desk's current build is that one.
+        tag = re.search(r'<meta name="fd-build" content="([^"]+)"', urllib.request.urlopen(base + "/").read().decode())
+        if tag:
+            BUILD = tag.group(1)
         with sync_playwright() as p:
             try:
                 b = p.chromium.launch()

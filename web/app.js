@@ -175,9 +175,10 @@ function dayWord(ts) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
-// The desk's build the page was loaded from, read once from the first health answer and never replaced. Every write
-// names it, so a desk upgraded since asks this page to reload instead of accepting a write made on old rules.
-let pageBuild = null;
+// The desk's build this page was served with (the desk puts it in the page itself), so a page left open across an
+// upgrade keeps naming its own build. Every write names it, and a desk upgraded since asks the page to reload
+// instead of accepting a write made on old rules.
+const pageBuild = (() => { const m = document.querySelector('meta[name="fd-build"]'); return m && m.content ? m.content : null; })();
 async function api(path, body, signal) {
   const write = body !== undefined;
   const init = !write ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1', ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: JSON.stringify(body), signal };
@@ -1644,6 +1645,7 @@ function useWriter(area) {
 
 // Half-written replies, kept per card while the owner looks at another one.
 const replies = new Map();
+
 // A reply or follow-up box under a card. What is written stays with that card until it is sent.
 function ReplyBox({ keep, placeholder, label, send }) {
   const area = useRef(null);
@@ -2112,7 +2114,6 @@ async function refresh() {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
       api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
     ]);
-    if (pageBuild === null && health.build) pageBuild = health.build;
     const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
     unchanged = read === lastRead;
     lastRead = read;
