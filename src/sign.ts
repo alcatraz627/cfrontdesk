@@ -15,6 +15,8 @@ export interface SignedFields {
   verb: string;
   /** For a follow-up, the card it is on; for an answer, the question it answers. Signed only for those two verbs. */
   parent?: string | null;
+  /** For an answer, whether it settles the question. Signed only for answers that carry it. */
+  terminal?: boolean;
   project: string | null;
   session: string | null;
   text: string;
@@ -37,10 +39,11 @@ export const REPLY_VERBS = new Set(["followup", "answer"]);
 /**
  * The exact bytes that are signed: one line of JSON, keys in this order, no spaces.
  * A follow-up or an answer also signs its parent right after the verb, so the same words
- * cannot be moved onto another thread. claude-ipc checks the same bytes (src/ownerCard.ts).
+ * cannot be moved onto another thread. An answer also signs whether it settles the question,
+ * right after the parent. claude-ipc checks the same bytes (src/ownerCard.ts).
  */
 export function canonical(c: SignedFields): string {
-  return JSON.stringify({ v: 1, id: c.id, verb: c.verb, ...(REPLY_VERBS.has(c.verb) ? { parent: c.parent ?? null } : {}), project: c.project, session: c.session, text_sha256: sha256(c.text), created: c.created, expires: c.expires, nonce: c.nonce });
+  return JSON.stringify({ v: 1, id: c.id, verb: c.verb, ...(REPLY_VERBS.has(c.verb) ? { parent: c.parent ?? null } : {}), ...(c.verb === "answer" && typeof c.terminal === "boolean" ? { terminal: c.terminal } : {}), project: c.project, session: c.session, text_sha256: sha256(c.text), created: c.created, expires: c.expires, nonce: c.nonce });
 }
 
 const KEY_ID = /^[A-Za-z0-9_-]{1,64}$/;

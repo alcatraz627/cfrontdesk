@@ -609,3 +609,122 @@ describe("reading marks a card read everywhere", () => {
     expect((await rig.get("/api/reads")).json.reads).toEqual(["card:r1:m-7"]);
   });
 });
+
+describe("queueing work for a later session", () => {
+  const SESSION = "sess-queue-1";
+  const OWNER_ASK = "let us do the importer rewrite in its own session later";
+  let root: string;
+
+  /** A scratch Claude transcript holding the owner's typed turn, a pasted block and another agent's message. */
+  const transcript = (): void => {
+    root = mkdtempSync(join(tmpdir(), "queue-transcripts-"));
+    mkdirSync(join(root, "proj"));
+    const user = (uuid: string, content: string, origin: string | null = "human") =>
+      JSON.stringify({ type: "user", uuid, ...(origin ? { origin: { kind: origin } } : {}), message: { role: "user", content } });
+    writeFileSync(join(root, "proj", SESSION + ".jsonl"), [
+      user("u1", OWNER_ASK + ". Please approve nothing yet."),
+      user("u2", 'fine <pasted_content id="x">pasted block words that nobody typed here</pasted_content id="x">'),
+      user("u3", "another agent says the owner wants the cache layer reworked", null),
+    ].join("\n") + "\n");
+  };
+  const env = (extra: Record<string, string> = {}) => ({ CLAUDE_IPC_TRANSCRIPT_ROOT: root, CLAUDE_CODE_SESSION_ID: SESSION, ...extra });
+  const queue = (flags: string[], extra: Record<string, string> = {}) =>
+    desk(["--as", "worker", "add", "--queue", "--json", ...flags], { env: env(extra) });
+  const GOOD = ["-p", "/work/alpha", "--goal", "Rewrite the importer", "--why", "it needs a whole session", "-l", "opus",
+    "--ref", "docs/importer.md", "--ref", "https://example.test/issue/9", "--quote", OWNER_ASK];
+  const without = (flag: string) => { const i = GOOD.indexOf(flag); return GOOD.filter((_, j) => j !== i && j !== i + 1); };
+  const refused = async (flags: string[], code: number, said: string, extra: Record<string, string> = {}) => {
+    const before = await cards();
+    const r = await queue(flags, extra);
+    expect([r.code, r.err]).toEqual([code, expect.stringContaining(said)]);
+    expect(await cards()).toEqual(before);
+  };
+
+  beforeEach(async () => {
+    transcript();
+    // A place exists once the desk has a card there.
+    await desk(["add", "-p", "/work/alpha", "something already there"]);
+  });
+
+  test("an agent's queued work is a draft laid out from its fields, with the owner's words and lane", async () => {
+    const r = await queue(GOOD);
+    expect(r.code).toBe(0);
+    const card = JSON.parse(r.out);
+    expect(card).toMatchObject({ state: "draft", project: "/work/alpha", lane: "opus", writtenBy: { by: "worker" } });
+    expect(card.text.split("\n")[0]).toBe("Rewrite the importer");
+    for (const part of ["Why now: it needs a whole session", "Lane: opus", "- docs/importer.md", "- https://example.test/issue/9",
+      `in their words: "${OWNER_ASK}"`, `From their whole message: "${OWNER_ASK}. Please approve nothing yet."`]) {
+      expect(card.text).toContain(part);
+    }
+  });
+
+  test("no quote, or words the owner never typed, are refused and nothing is saved", async () => {
+    await refused(without("--quote"), 1, "needs --quote");
+    await refused([...without("--quote"), "--quote", "the owner definitely wanted this queued"], 1, "did not type those words");
+  });
+
+  test("a quote that is only a fragment of the owner's words is refused", async () => {
+    const quote = (words: string) => [...without("--quote"), "--quote", words];
+    await refused(quote("in its own"), 1, "at least four words");
+    await refused(quote("the importer rewrite in its own sess"), 1, "did not type those words");
+    await refused(quote("pasted block words that nobody typed"), 1, "pasted block");
+    await refused(quote("the owner wants the cache layer reworked"), 1, "nothing marks it as typed by a human");
+    await refused(quote("importer rewrite ... its own session"), 1, "did not type those words");
+  });
+
+  test("outside a Claude Code session there is nothing to check a quote against", async () => {
+    await refused(GOOD, 1, "not in one", { CLAUDE_CODE_SESSION_ID: "" });
+  });
+
+  test("a place the desk does not know is refused with the places it does", async () => {
+    await refused(["-p", "/work/nowhere", ...without("-p")], 1, "Places: alpha");
+  });
+
+  test("concurrent queue posts return one draft and one conflict naming it", async () => {
+    const draft = { verb: "task", project: "/work/alpha", draft: true, text: "One goal\n\nQueued for a later session by worker." };
+    const results = await Promise.all([rig.post("/api/cards", draft), rig.post("/api/cards", draft)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const ref = results.find(r => r.status === 200)!.json.card.ref;
+    expect(results.find(r => r.status === 409)!.json.error.message).toContain(`already queued for alpha as FD-${ref}`);
+  });
+
+  test("the same goal for one place is refused naming the first card, and fine for another place", async () => {
+    const first = JSON.parse((await queue(GOOD)).out);
+    await refused([...GOOD.slice(0, 3), "rewrite  THE importer", ...GOOD.slice(4)], 1, `already queued for alpha as FD-${first.ref}`);
+    await desk(["add", "-p", "/work/beta", "a card in beta"]);
+    expect((await queue(["-p", "/work/beta", ...without("-p")])).code).toBe(0);
+  });
+
+  test("a missing field, a stray word or an unknown lane is refused; the owner has no use for the flag", async () => {
+    for (const [flag, said] of [["--goal", "--goal"], ["--why", "--why"], ["-l", "--lane"], ["-p", "--project"]] as const) await refused(without(flag), 2, `--queue needs ${said}`);
+    await refused(["-l", "gpt-9", ...without("-l")], 1, "lane must be one of");
+    await refused([...GOOD, "extra words"], 2, "takes no words");
+    expect([(await desk(["add", "--queue", ...GOOD], { env: env() })).code, (await cards()).length]).toEqual([2, 1]);
+  });
+
+  test("an agent can queue a card but never send it", async () => {
+    const card = JSON.parse((await queue(GOOD)).out);
+    const r = await desk(["--as", "worker", "send", `FD-${card.ref}`, "-y"], { env: env() });
+    expect([r.code, r.err]).toEqual([1, expect.stringContaining("owner")]);
+    expect((await cards()).find((c) => c.id === card.id).state).toBe("draft");
+  });
+
+  test("a sent queued card waits for the next agent to start in its place and then reaches it", async () => {
+    const card = JSON.parse((await queue(GOOD)).out);
+    expect((await desk(["send", `FD-${card.ref}`, "-y"])).code).toBe(0);
+    expect((await rig.get(`/api/cards/${card.id}`)).json.card).toMatchObject({ state: "held", reason: "no-live-session" });
+    await rig.session("late", "/work/alpha/src");
+    await rig.app.loop.tick();
+    expect((await rig.get(`/api/cards/${card.id}`)).json.card).toMatchObject({ state: "routed", routedTo: "proj:/work/alpha" });
+    const seen = (await rig.peer.checkProject("/work/alpha", false, "late")).messages ?? [];
+    expect(seen.map((m: any) => m.contextPtr.card.id)).toContain(card.id);
+  });
+
+  test("sent while an agent is live in that place, it goes there at once", async () => {
+    await rig.session("live", "/work/alpha/src");
+    const card = JSON.parse((await queue(GOOD)).out);
+    await desk(["send", `FD-${card.ref}`, "-y"]);
+    await rig.app.loop.tick();
+    expect((await rig.get(`/api/cards/${card.id}`)).json.card.state).not.toBe("held");
+  });
+});

@@ -255,13 +255,16 @@ function keyStore(mode, fn) {
 async function loadTrust() {
   try { const kept = await keyStore('readonly', (s) => s.get('owner')); if (kept) { trust.key = kept.key; trust.keyId = kept.keyId; } } catch (err) { /* no key store in this browser */ }
   if (!trust.key) return;
-  try {
-    const r = await api('/api/pair');
-    trust.installed = r.keys.includes(trust.keyId);
-    trust.signs = r.signs || { followups: false, answers: false };
-  } catch (err) { /* asked again on the next load */ }
+  const r = await api('/api/pair');
+  trust.installed = r.keys.includes(trust.keyId);
+  trust.signs = r.signs || { followups: false, answers: false };
 }
 const paired = () => !!(trust.key && trust.installed);
+// Whether what a box sends goes signed (`kind` is followups or answers): a lock when it does, and Unsigned on a paired
+// browser whose desk's claude-ipc cannot check that kind yet, so the box never claims a signature that is not sent.
+const signChip = (kind) => !paired() ? null : trust.signs[kind]
+  ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>`
+  : html`<span class="fd-unsigned" data-tip="Not checked by this desk's claude-ipc">Unsigned</span>`;
 const hexOf = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
 // WebCrypto gives the signature's two numbers side by side; the desk and claude-ipc read the DER form the phone sends.
@@ -274,7 +277,7 @@ function derOf(raw) {
 // The bytes the desk and claude-ipc check, in this order (src/sign.ts): a follow-up or an answer also signs what it is about.
 async function signatureOf(f) {
   const textSha = hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(f.text)));
-  const bytes = JSON.stringify({ v: 1, id: f.id, verb: f.verb, ...(f.verb === 'followup' || f.verb === 'answer' ? { parent: f.parent } : {}), project: f.project ?? null, session: f.session ?? null, text_sha256: textSha, created: f.created, expires: f.expires, nonce: f.nonce });
+  const bytes = JSON.stringify({ v: 1, id: f.id, verb: f.verb, ...(f.verb === 'followup' || f.verb === 'answer' ? { parent: f.parent } : {}), ...(f.verb === 'answer' && typeof f.terminal === 'boolean' ? { terminal: f.terminal } : {}), project: f.project ?? null, session: f.session ?? null, text_sha256: textSha, created: f.created, expires: f.expires, nonce: f.nonce });
   const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, trust.key.privateKey, new TextEncoder().encode(bytes)));
   return { key_id: trust.keyId, alg: 'ES256', value: base64(derOf(raw)) };
 }
@@ -297,17 +300,36 @@ async function newCard(f, asDraft) {
   const card = { id: newId(), ...f, text: f.text.trim() };
   return api('/api/cards', { ...card, draft: asDraft, ...(asDraft ? {} : await signing(card)) });
 }
-// A follow-up names the card it is on and who its thread belongs to (src/loop.ts replyScope).
+// Keep the signed envelope if the desk may have delivered it. A retry of the same draft uses its original nonce.
+const pendingFollowUps = new Map();
 async function sendFollowUp(card, text) {
-  const id = newId();
-  const scope = card.scope || (card.session ? { project: null, session: card.session } : { project: card.project, session: null });
-  const signed = trust.signs.followups ? await signing({ id, verb: 'followup', parent: card.id, ...scope, text }) : {};
-  return api('/api/cards/' + card.id + '/followup', { text, ...(signed.sig ? { id, ...signed } : {}) });
+  await loadTrust();
+  let body = pendingFollowUps.get(card.id);
+  if (!body || body.text !== text || body.sig.key_id !== trust.keyId) {
+    pendingFollowUps.delete(card.id);
+    body = { text };
+    if (paired() && trust.signs.followups) {
+      if (!card.scope) card = (await api('/api/cards/' + card.id)).card;
+      if (!card.scope) throw new Error("The original delivery address is unavailable.");
+      const id = newId();
+      body = { id, text, ...await signing({ id, verb: 'followup', parent: card.id, ...card.scope, text }) };
+      pendingFollowUps.set(card.id, body);
+    }
+  }
+  try {
+    const result = await api('/api/cards/' + card.id + '/followup', body);
+    pendingFollowUps.delete(card.id);
+    return result;
+  } catch (e) {
+    if (e.status >= 400 && e.status < 500 && e.code !== 'nonce_reused') pendingFollowUps.delete(card.id);
+    throw e;
+  }
 }
-// An answer names the question it answers and the agent who asked it.
+// An answer names the question it answers and the agent who asked it. Every answer from the desk settles the question.
 async function sendAnswer(ask, text) {
   const id = newId();
-  const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, project: null, session: ask.from, text }) : {};
+  await loadTrust();
+  const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, terminal: true, project: null, session: ask.from, text }) : {};
   return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
 const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
@@ -315,13 +337,32 @@ const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
 // with a comment if they like. The answer is the owner's signed answer, so the agent can act on it as theirs.
 const isApproval = (it) => it.type === 'ask' && it.ask.kind === 'request';
 const decisionText = (approve, comment) => (approve ? 'Approved.' : 'Rejected.') + (comment && comment.trim() ? '\n\n' + comment.trim() : '');
+// The desk takes an answer of up to 8000 characters, the Approved or Rejected line included.
+const ANSWER_MAX = 8000;
+const overLimit = (approve, comment) => {
+  const over = decisionText(approve, comment).length - ANSWER_MAX;
+  return over > 0 ? 'Comment ' + over + ' characters over the limit.' : '';
+};
+// Requests with a decision going out right now. One decision per request: the other button waits, wherever it is.
+const deciding = new Set();
+async function decideOnce(ask, approve, comment) {
+  const over = overLimit(approve, comment);
+  if (over) throw new Error(over);
+  if (deciding.has(ask.msgId)) return false;
+  deciding.add(ask.msgId);
+  drawAll();
+  try {
+    await sendAnswer(ask, decisionText(approve, comment));
+    draftSent('answer', ask.msgId, comment);
+    flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
+    return true;
+  } finally {
+    deciding.delete(ask.msgId);
+    drawAll();
+  }
+}
 // From the list, a comment already written in the open card's box goes with the decision, and its draft ends.
-const decide = (ask, approve) => act(async () => {
-  const comment = draftRead('answer', ask.msgId);
-  await sendAnswer(ask, decisionText(approve, comment));
-  draftSent('answer', ask.msgId, comment);
-  flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
-});
+const decide = (ask, approve) => act(() => decideOnce(ask, approve, draftRead('answer', ask.msgId)));
 function browserWord() {
   const ua = navigator.userAgent;
   return /Edg\//.test(ua) ? 'edge' : /Firefox\//.test(ua) ? 'firefox' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'browser';
@@ -1308,8 +1349,8 @@ function TileRow({ it }) {
       <p class="fd-cardhead">${unseenDot(it)}${face(it.ask.from)}<b class="fd-agent">${it.ask.from}</b><span class="fd-verb">asks your approval</span>${timeOf(it.ts)}</p>
       <p class="fd-back-body fd-ask-q fd-clip">${plain(it.text)}</p>
       <div class="fd-tile-acts">
-        <button type="button" class="fd-pill is-main" data-act="approve" onClick=${pick(true)}>${icon('check')}<span>Approve</span></button>
-        <button type="button" class="fd-pill is-no" data-act="reject" onClick=${pick(false)}>${icon('close')}<span>Reject</span></button>
+        <button type="button" class="fd-pill is-main" data-act="approve" disabled=${deciding.has(it.ask.msgId)} onClick=${pick(true)}>${icon('check')}<span>Approve</span></button>
+        <button type="button" class="fd-pill is-no" data-act="reject" disabled=${deciding.has(it.ask.msgId)} onClick=${pick(false)}>${icon('close')}<span>Reject</span></button>
       </div>
     </article>`;
   }
@@ -1859,7 +1900,7 @@ function ReplyBox({ box, id, placeholder, label, send }) {
       ${writer.tools}
       ${unsavedNote(saved)}
       <p class="fd-err" role="alert">${err || null}</p>
-      ${paired() ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>` : null}
+      ${signChip(box === 'answer' ? 'answers' : 'followups')}
       <button type="button" class="kit-btn fd-send" disabled=${blank || busy} onClick=${go}>${icon('send')}<span>${label}</span>${kbd('⌘↵')}</button>
     </div>
   </div>`;
@@ -1868,28 +1909,24 @@ function ReplyBox({ box, id, placeholder, label, send }) {
 // Approve or Reject an agent's request, with an optional comment carried in the answer.
 function ApprovalBox({ ask }) {
   const area = useRef(null);
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const busy = deciding.has(ask.msgId);
   const go = async (approve) => {
     if (busy) return;
-    setBusy(true);
     setErr('');
     try {
-      const comment = area.current.value;
-      await sendAnswer(ask, decisionText(approve, comment));
-      draftSent('answer', ask.msgId, comment);
-      flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
-      refresh();
+      if (await decideOnce(ask, approve, area.current.value)) refresh();
     } catch (e) { setErr('Not sent. ' + e.message); }
-    setBusy(false);
   };
+  // Said as the comment is typed, before Approve or Reject is pressed: the longer of the two lines counts.
+  const typed = () => { draftWrite('answer', ask.msgId, area.current.value); setErr(overLimit(false, area.current.value) || overLimit(true, area.current.value)); };
   // The same draft an answer to this request kept, so words written before it showed as an approval come back.
-  useLayoutEffect(() => { area.current.value = draftRead('answer', ask.msgId); }, []);
+  useLayoutEffect(() => { area.current.value = draftRead('answer', ask.msgId); typed(); }, []);
   return html`<div class="fd-approval">
-    <textarea ref=${area} class="fd-draft" data-keeps="answer" rows="1" aria-label="Comment, optional" placeholder="Comment, optional" data-draft="detail" onInput=${() => draftWrite('answer', ask.msgId, area.current.value)}></textarea>
+    <textarea ref=${area} class="fd-draft" data-keeps="answer" rows="1" aria-label="Comment, optional" placeholder="Comment, optional" data-draft="detail" onInput=${typed}></textarea>
     <div class="fd-approval-foot">
       <p class="fd-err" role="alert">${err || null}</p>
-      ${paired() ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>` : null}
+      ${signChip('answers')}
       <button type="button" class="kit-btn fd-reject" data-act="reject" disabled=${busy} onClick=${() => go(false)}>${icon('close')}<span>Reject</span></button>
       <button type="button" class="kit-btn fd-send fd-approve" data-act="approve" disabled=${busy} onClick=${() => go(true)}>${icon('check')}<span>Approve</span></button>
     </div>
@@ -2383,9 +2420,9 @@ async function refresh() {
   let unchanged = false;
   try {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
-      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
+      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'), loadTrust().catch(() => {}),
     ]);
-    const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
+    const read = JSON.stringify([waiting, cards, projects, health, closed, recent, trust.installed, trust.signs]);
     unchanged = read === lastRead;
     lastRead = read;
     syncReads(waiting.reads || []);
@@ -3075,7 +3112,6 @@ window.addEventListener('resize', () => markClipped(document));
 
 syncSize();
 drawAll();
-loadTrust().then(drawAll);
 addEventListener('resize', applyWidths);
 addEventListener('resize', syncHandles);
 new ResizeObserver(syncHandles).observe($('fd-shell'));

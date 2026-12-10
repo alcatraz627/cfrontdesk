@@ -910,6 +910,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-approval-foot .fd-approve { box-shadow: var(--shadow-md); }
 .fd-reject { color: var(--err-line); background: var(--surface); border: 1px solid color-mix(in srgb, var(--err-line) 45%, var(--border)); }
 .fd-reject:hover { background: color-mix(in srgb, var(--err-line) 10%, var(--surface)); border-color: var(--err-line); }
+.fd-unsigned { display: inline-flex; flex: none; align-items: center; padding: 1px 9px; font-weight: 650; color: var(--warn-line); background: var(--warn-soft); border-radius: 999px; white-space: nowrap; }
 .fd-signed { display: inline-flex; flex: none; align-items: center; justify-content: center; width: calc(26px * var(--c)); height: calc(26px * var(--c)); color: var(--ok-line); background: color-mix(in srgb, var(--ok-line) 12%, var(--surface)); border-radius: 999px; }
 .fd-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--bg); border-radius: 999px; box-shadow: var(--well); }
 .fd-segment { display: inline-flex; align-items: center; gap: 6px; min-height: calc(28px * var(--c)); padding: 0 12px; font: 600 var(--fd-small)/1 var(--kit-sans); color: var(--text-2); background: none; border: 0; border-radius: 999px; cursor: pointer; }

@@ -8,7 +8,7 @@
 
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 
 export const VERBS = ["note", "ask", "task", "steer", "side"] as const;
 export type Verb = (typeof VERBS)[number];
@@ -78,7 +78,7 @@ export interface Card {
   /**
    * Who the card's thread belongs to: the session or project folder the card itself was last sent to.
    * A signed follow-up is signed for this, so moving the card's filing later does not move the thread.
-   * Null on a card never sent, or sent before this was kept.
+   * On a card sent before this was kept, it is read from where the card was sent. Null on a card never sent.
    */
   scope: { project: string | null; session: string | null } | null;
 }
@@ -166,7 +166,7 @@ export interface Happening {
 
 export class CardError extends Error {
   constructor(
-    public readonly code: "bad_move" | "not_found" | "nonce_reused" | "bad_card",
+    public readonly code: "bad_move" | "not_found" | "nonce_reused" | "already_queued" | "bad_card",
     detail: string,
   ) {
     super(`${code}: ${detail}`);
@@ -279,6 +279,9 @@ export class CardStore {
         nonce TEXT PRIMARY KEY, id TEXT NOT NULL, ts INTEGER NOT NULL
       );
     `);
+    const nonceCols = this.db.query("PRAGMA table_info(reply_nonces)").all() as { name: string }[];
+    if (!nonceCols.some(c => c.name === "pending")) this.db.exec("ALTER TABLE reply_nonces ADD COLUMN pending TEXT");
+    if (!nonceCols.some(c => c.name === "attempt")) this.db.exec("ALTER TABLE reply_nonces ADD COLUMN attempt TEXT");
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "ref")) this.db.exec("ALTER TABLE cards ADD COLUMN ref INTEGER");
@@ -416,6 +419,28 @@ export class CardStore {
    * must not create a second message to an agent.
    */
   add(c: NewCard): { card: Card; created: boolean } {
+    const project = c.project;
+    const marker = "Queued for a later session by ";
+    if (c.draft && project && c.text.includes(marker)) {
+      // Older CLI versions identify queued work by its text. Keep their open cards in the same check.
+      return this.db.transaction(() => {
+        const existing = this.find(c.id);
+        if (existing) return { card: existing, created: false };
+        const rows = this.db.query("SELECT ref, text FROM cards WHERE project = ? AND state NOT IN ('closed', 'expired') AND instr(text, ?) > 0")
+          .all(project, marker) as { ref: number; text: string }[];
+        // Lower then upper folds sharp S and final sigma. Dotless i stays distinct in the CLI's casefold.
+        const goal = (text: string) => text.split("\n", 1)[0]!.trim().replace(/\s+/gu, " ")
+          .split("ı").map(part => part.toLowerCase().toUpperCase()).join("ı");
+        const wanted = goal(c.text);
+        const other = rows.find(row => goal(row.text) === wanted);
+        if (other) throw new CardError("already_queued", `that goal is already queued for ${basename(project) || "/"} as FD-${other.ref}. Nothing was saved.`);
+        return this.insertCard(c);
+      }).immediate();
+    }
+    return this.insertCard(c);
+  }
+
+  private insertCard(c: NewCard): { card: Card; created: boolean } {
     const existing = this.find(c.id);
     if (existing) return { card: existing, created: false };
     if (c.nonce) this.nonceFree(c.nonce);
@@ -457,6 +482,26 @@ export class CardStore {
   useNonce(nonce: string, id: string): void {
     this.nonceFree(nonce);
     this.db.query("INSERT INTO reply_nonces (nonce, id, ts) VALUES (?, ?, ?)").run(nonce, id, this.now());
+  }
+
+  /** Reserve a follow-up nonce before delivery. Only the same signed intent may resume it. */
+  beginFollowUp(nonce: string, id: string, intent: string): { attempt: string; retry: boolean } {
+    const row = this.db.query("SELECT pending, attempt FROM reply_nonces WHERE nonce = ?").get(nonce) as { pending: string | null; attempt: string } | null;
+    if (row?.pending === intent) return { attempt: row.attempt, retry: true };
+    this.nonceFree(nonce);
+    const attempt = crypto.randomUUID();
+    this.db.query("INSERT INTO reply_nonces (nonce, id, ts, pending, attempt) VALUES (?, ?, ?, ?, ?)").run(nonce, id, this.now(), intent, attempt);
+    return { attempt, retry: false };
+  }
+
+  finishFollowUp(nonce: string): void {
+    this.db.query("UPDATE reply_nonces SET pending = NULL, attempt = NULL WHERE nonce = ?").run(nonce);
+  }
+
+  keepScope(id: string, to: string): void {
+    const project = to.startsWith("proj:") ? to.slice(5) : null;
+    this.db.query("UPDATE cards SET scope_project = ?, scope_session = ? WHERE id = ? AND scope_project IS NULL AND scope_session IS NULL")
+      .run(project, project ? null : to, id);
   }
 
   /**
@@ -590,7 +635,14 @@ export class CardStore {
   mergePlaces(from: string, into: string): number {
     // Counted first: the version triggers add their own writes to the update's change count.
     const moved = (this.db.query("SELECT COUNT(*) AS n FROM cards WHERE project = ?").get(from) as { n: number }).n;
+    // A waiting signed card was signed for the place it leaves. It goes to the new place as an ordinary unsigned card,
+    // as it did before signing, rather than carry a signature over another place that its agent would read as forged.
+    const signed = this.db.query("SELECT id FROM cards WHERE project = ? AND sig IS NOT NULL AND state IN ('captured', 'held')").all(from) as { id: string }[];
     this.db.query("UPDATE cards SET project = ?, updated = ? WHERE project = ?").run(into, this.now(), from);
+    for (const { id } of signed) {
+      this.resign(id, null);
+      this.addEntry({ cardId: id, msgId: `unsigned:${id}:${crypto.randomUUID()}`, kind: "notice", from: "frontdesk", body: `Unsigned · place merged into ${into}`, ts: this.now() });
+    }
     this.db.query("UPDATE hints SET project = ? WHERE project = ?").run(into, from);
     const named = this.db.query("SELECT name FROM places WHERE path = ?").get(from) as { name: string | null } | null;
     if (named && !this.db.query("SELECT 1 FROM places WHERE path = ?").get(into)) this.namePlace(into, null);
