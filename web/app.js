@@ -1206,11 +1206,14 @@ function closeAll(list) {
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') { skipped += 1; continue; }
       try { await closeCard(it, version); n += 1; } catch (e) { e.shown = msgId || null; failed.push([it, e]); }
     }
+    // A card the desk refused is read again, and when it is the open one its newest reply leads, as after a refused Done.
+    let why = '';
+    for (const [it, e] of failed) { const fresh = e.code === 'changed' || e.code === 'sending' ? await reread(it) : null; why = notClosedWhy(it, e, fresh); }
     // The toast accounts for every armed card: closed, refused by the desk, or skipped because it changed.
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
     if (n) said.push('Closed ' + cards(n) + '.');
-    if (failed.length) { const [it, e] = failed[failed.length - 1]; said.push('Not closed: ' + cards(failed.length) + '. ' + notClosedWhy(it, e, await loadThread(it.card.id))); }
+    if (failed.length) said.push('Not closed: ' + cards(failed.length) + '. ' + why);
     if (skipped) said.push('Left open: ' + cards(skipped) + ' that changed.');
     if (said.length) flash(said.join(' '), !!(failed.length || skipped));
   });

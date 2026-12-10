@@ -2238,6 +2238,33 @@ def edge_notes(url, browser):
     row("a Close all close refused for a newer reply counts as not closed, and that card comes back new",
         "Closed 1 card." in said and "Not closed: 1 card" in said and "newer reply" in said and b1_group == "new", (said, b1_group))
     ctx.close()
+    # When Close all is refused for the card open in the pane because a correction and then a progress note came in,
+    # the pane leads with the correction, not the note: alone, and beside a card that closes.
+    got = {}
+    for scheme in ("dark", "light"):
+        for case, data, cid, desk, thread in (("alone", FULL, "r1", corrected, [*saved, fix, entry("r1", "m11", "progress", "worker-7c", "Checking staging as well.", 2)]),
+                                             ("beside one that closes", two, "b1", two_fixed, [*bill_thread, bill_fix, entry("b1", "mb4", "progress", "ledger-2a", "Checking the retry log too.", 2)])):
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme, data=data)
+            page.locator(f".fd-row[data-sel='card:{cid}']").click()
+            page.wait_for_timeout(300)
+            mark_all(page).click()
+            page.wait_for_timeout(200)
+            close_btn(page).click()
+            page.wait_for_timeout(100)
+            before = THREADS[cid]
+            THREADS[cid] = thread
+            try:
+                mode["desk"] = desk
+                close_btn(page).click()
+                page.wait_for_timeout(700)
+                got[(scheme, case)] = (toast(page), page.evaluate(picked), text_of(page, "#fd-detail .fd-newest")[:80], closes(mode))
+                shot(page, f"close-all-refused-open-card-{case.split()[0]}-{scheme}-1440", full=False)
+            finally:
+                THREADS[cid] = before
+            ctx.close()
+    ok = all("Not closed: 1 card. A newer reply came in." in v[0] and v[1] == f"card:{'r1' if c == 'alone' else 'b1'}" and "Correction" in v[2]
+             and ("Closed 1 card." in v[0]) == (c != "alone") for (s_, c), v in got.items())
+    row("after Close all is refused for the open card, its correction leads the pane ahead of a later progress note", ok and len(got) == 4, got)
     # A card that changes while the first close is out is skipped, and the toast counts it: a correction lands on it,
     # or it is closed on the phone and leaves the list.
     got = {}
