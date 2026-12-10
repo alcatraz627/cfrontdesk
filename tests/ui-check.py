@@ -266,6 +266,8 @@ def serve(page, mode):
                 return
             return route.fulfill(content_type="application/json", body=body)
         key = next((k for k in ("waiting", "projects", "health", "recent") if path.startswith(k)), "closed" if "state=closed" in path else "cards")
+        # A test can answer one list from other data, as when the desk changed between two of the page's list reads.
+        d = (mode.get("lists") or {}).get(key, d)
         route.fulfill(content_type="application/json", body=json.dumps(stamped(d, d[key])))
     page.route("**/api/**", api)
 
@@ -2185,6 +2187,56 @@ def edge_notes(url, browser):
             ctx.close()
     row("when the lists and the open card's thread disagree, Done and e send no close and the card is read again; once the reads agree, a card back with its agent offers no Done and a moved one closes naming its new version",
         len(got) == 6 and all(all(v[:6]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:6])} or got)
+
+    # The open-cards list and the waiting list are read at different moments too. When the card changes between them,
+    # its row draws one read's state beside the other's version: Mark done on the row, Close all and e on the open card
+    # send nothing, and once the lists agree the row shows the card as it is.
+    gated_r1 = copy.deepcopy(FULL)
+    for c in [gated_r1["cards"]["cards"][0], gated_r1["waiting"]["replies"][0]["card"]]:
+        c["needsOwner"] = dict(by="worker-7c", why="Approve the port change before it ships.")
+    row_cases = (("an owner gate added", gated_r1, saved, "group:you"), ("a correction", corrected, [*saved, fix], "text:Correction"))
+    row_triggers = ("a row's Mark done", "Close all", "e on the open card")
+    got = {}
+    for case, newer, thread, after in row_cases:
+        for i, how in enumerate(row_triggers):
+            THREADS["r1"] = saved
+            try:
+                ctx, page, mode, errors = open_page(browser, url, scheme=("dark", "light")[i % 2])
+                page.wait_for_timeout(300)
+                page.locator(".fd-row[data-sel='card:f2']").click()
+                page.wait_for_timeout(300)
+                THREADS["r1"] = thread
+                mode["lists"] = dict(waiting=newer)
+                poll(page)
+                if how == "a row's Mark done":
+                    page.locator(".fd-row[data-sel='card:r1']").hover()
+                    press_if(page.locator(".fd-row[data-sel='card:r1'] button[aria-label='Mark done']"))
+                elif how == "Close all":
+                    # A correction comes in new; the owner reads it from the row before clearing the read ones.
+                    if mark_all(page).count():
+                        mark_all(page).click()
+                        page.wait_for_timeout(200)
+                    press_if(close_btn(page))
+                    page.wait_for_timeout(100)
+                    press_if(close_btn(page))
+                else:
+                    page.locator(".fd-row[data-sel='card:r1']").click()
+                    page.wait_for_timeout(300)
+                    page.evaluate("document.activeElement.blur()")
+                    page.keyboard.press("e")
+                page.wait_for_timeout(500)
+                first, said = close_bodies(mode, "r1"), toast(page)
+                if how == "a row's Mark done" and case == "an owner gate added":
+                    shot(page, f"row-split-lists-refused-{('dark', 'light')[i % 2]}-1440", full=False)
+                mode["lists"], mode["data"] = None, newer
+                poll(page)
+                where = group_of(page, "card:r1") if after.startswith("group:") else text_of(page, ".fd-row[data-sel='card:r1']")
+                got[(case, how)] = (first == [], "Not closed" in said, after.split(":", 1)[1] in where, said, where[:40])
+            finally:
+                THREADS["r1"] = saved
+            ctx.close()
+    row("when the open-cards and waiting lists disagree about a card, its row's Mark done, Close all and e send no close, and once they agree the row shows the gate or the correction",
+        len(got) == 6 and all(all(v[:3]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:3])} or got)
 
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
