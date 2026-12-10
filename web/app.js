@@ -433,6 +433,20 @@ const paneDraws = (it) => state.sel === it.key && state.threadVersions[it.card.i
 const shownReply = (it) => paneDraws(it) ? drawn.get(it.key) || null : (it.reply && it.reply.msgId) || null;
 // The newest reply on the card in what the screen draws from: the pane's thread read, else the row's answer.
 const newestReply = (it) => paneDraws(it) ? ((state.threads[it.card.id] || []).findLast((e) => e.kind === 'reply' && e.msgId) || {}).msgId || null : (it.reply && it.reply.msgId) || null;
+// Every version of a card the page holds: one from each list read that carries the card, and the thread read while the
+// card is open in the pane. The reads land at different moments, so they can disagree; when they do, no one version
+// describes the screen.
+function heldVersions(it) {
+  const id = it.card.id;
+  const d = state.data;
+  const out = [];
+  if (d) {
+    const copies = [...d.cards, ...d.closed, ...(d.waiting.unsorted || []), ...d.waiting.replies.map((r) => r.card), ...(d.recent || []).map((r) => r.card)];
+    for (const c of copies) if (c && c.id === id && c.version !== undefined) out.push(c.version);
+  }
+  if (state.sel === it.key && state.threadVersions[id] !== undefined) out.push(state.threadVersions[id]);
+  return out;
+}
 // The version of the card as the owner's screen drew it: the pane's thread read, else the row's.
 const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : it.version;
 // Every close the page sends goes through here and names the version of the card as drawn. The desk refuses when the
@@ -445,6 +459,10 @@ async function closeCard(it, version = drawnVersion(it)) {
   // ahead of what was drawn. A card whose newest reply is not the one drawn is the same. Each is refused here as the
   // desk would refuse a card that changed.
   if (it.stage === 'answered' && !shown) throw changed();
+  // A close goes only when every read of the card agrees with the version it names; otherwise the card is read again.
+  // A card a read shows closed already has nothing left to close over, and the desk closes it again.
+  const closedNow = state.data && state.data.closed.some((c) => c.id === it.card.id);
+  if (!closedNow && heldVersions(it).some((v) => v !== version)) throw changed();
   const newest = newestReply(it);
   if (newest && shown !== newest) throw changed();
   try { return await api('/api/cards/' + it.card.id + '/close', { version }); } catch (e) { e.shown = shown; throw e; }

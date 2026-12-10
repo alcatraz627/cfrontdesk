@@ -2141,6 +2141,51 @@ def edge_notes(url, browser):
     row("the open pane leads with the newest reply over later progress notes, which sit under it newest first, and Done or e closes naming that reply's version",
         len(got) == 6 and all(all(v[:4]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:4])} or got)
 
+    # The lists and the open card's thread are read at different moments. When another screen changes the card between
+    # them, the older lists keep Done on screen while the newer thread carries the new version: Done and e then send
+    # nothing, the card is read again, and once every read agrees the screen shows the card as it is.
+    went_back_r1 = copy.deepcopy(FULL)
+    went_back_r1["cards"]["cards"][0]["state"] = "claimed"
+    went_back_r1["waiting"]["replies"] = []
+    moved_r1 = copy.deepcopy(FULL)
+    moved_r1["cards"]["cards"][0]["project"] = B
+    moved_r1["waiting"]["replies"][0]["card"]["project"] = B
+    split_cases = (
+        ("Not an answer yet on the phone", went_back_r1, [*saved, entry("r1", "m16", "sent", "user", "That was a receipt, not the answer.", 5)], "back with worker-7c"),
+        ("a follow-up from the phone", went_back_r1, [*saved, entry("r1", "m16", "sent", "user", "And the staging port?", 5)], "back with worker-7c"),
+        ("moved on the phone", moved_r1, saved, "changed"),
+    )
+    got = {}
+    for case, desk, thread, why in split_cases:
+        for how, (press, scheme) in triggers.items():
+            THREADS["r1"] = saved
+            try:
+                ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+                page.wait_for_timeout(300)
+                THREADS["r1"] = thread
+                mode["desk"] = desk
+                poll(page)
+                had_done = page.locator("#fd-detail [data-act='done']").count()
+                press(page)
+                page.wait_for_timeout(500)
+                first, said, kept = close_bodies(mode, "r1"), toast(page), page.evaluate(picked)
+                if how == "the pane's Done" and case.startswith("Not"):
+                    shot(page, f"done-split-reads-refused-{scheme}-1440", full=False)
+                # The lists catch up with the desk; the screen now draws the card as it is.
+                mode["data"] = desk
+                poll(page)
+                done_now = page.locator("#fd-detail [data-act='done']").count()
+                if done_now:
+                    press(page)
+                    page.wait_for_timeout(500)
+                got[(case, how)] = (had_done == 1, first == [], "Not closed." in said and why in said, kept == "card:r1",
+                                    done_now == (1 if desk is moved_r1 else 0), close_bodies(mode, "r1") == ([dict(version=version_of(desk, "r1"))] if desk is moved_r1 else []), said)
+            finally:
+                THREADS["r1"] = saved
+            ctx.close()
+    row("when the lists and the open card's thread disagree, Done and e send no close and the card is read again; once the reads agree, a card back with its agent offers no Done and a moved one closes naming its new version",
+        len(got) == 6 and all(all(v[:6]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:6])} or got)
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)
@@ -2300,9 +2345,9 @@ def edge_notes(url, browser):
     ok = all("Not closed: 1 card. A newer reply came in." in v[0] and v[1] == f"card:{'r1' if c == 'alone' else 'b1'}" and "Correction" in v[2]
              and ("Closed 1 card." in v[0]) == (c != "alone") for (s_, c), v in got.items())
     row("after Close all is refused for the open card, its correction leads the pane ahead of a later progress note", ok and len(got) == 4, got)
-    # A card that changes while the first close is out still has its close sent with the version it was armed on, and
-    # the desk decides: a correction on it keeps it open and is counted as not closed; closed on the phone meanwhile,
-    # it closes again quietly and counts as closed. Each case in both colour modes.
+    # A card that changes while the first close is out: a correction on it reaches the page's reads, which no longer
+    # agree with the version Close all was armed on, so no close is sent for it and it is counted as not closed; closed
+    # on the phone meanwhile, it closes again quietly and counts as closed. Each case in both colour modes.
     got = {}
     for how in ("a correction", "closed elsewhere"):
         for scheme in ("dark", "light"):
@@ -2343,8 +2388,9 @@ def edge_notes(url, browser):
                 THREADS[other] = before
             got[(how, scheme)] = (bool(held), closes(mode), toast(page))
             ctx.close()
-    ok = all(v[0] and v[1] == ["cards/b1/close", "cards/r1/close"] and (
-        "Closed 1 card. Not closed: 1 card. A newer reply came in." in v[2] if h == "a correction" else "Closed 2 cards." in v[2] and "Not closed" not in v[2])
+    ok = all(v[0] and (
+        len(v[1]) == 1 and "Closed 1 card. Not closed: 1 card. A newer reply came in." in v[2] if h == "a correction"
+        else v[1] == ["cards/b1/close", "cards/r1/close"] and "Closed 2 cards." in v[2] and "Not closed" not in v[2])
         for (h, _), v in got.items())
     row("a card that changes while Close all is out is counted as not closed after a correction, and as closed when it was closed elsewhere", ok and len(got) == 4, got)
 
