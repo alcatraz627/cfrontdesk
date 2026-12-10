@@ -2673,6 +2673,23 @@ def edge_notes(url, browser):
         ctx.close()
     row("widening the window until More goes hands its focus to Keyboard shortcuts, with More closed or open", all(v == (True, False, "fd-keys") for v in got.values()), got)
 
+    # Find follows the same rule: when a refit swaps the Find button for the search field, focus goes to the field. Going
+    # the other way the field being typed in stays open, so focus stays in it. At either text size.
+    got = {}
+    for size in ("sm", "lg"):
+        for start, end, focus_on in ((390, 1440, "fd-find"), (1440, 390, "fd-search")):
+            ctx, page, mode, errors = open_page(browser, url, width=start, height=900, size=size)
+            page.wait_for_timeout(200)
+            page.locator(f"#{focus_on}").focus()
+            had = page.evaluate("document.activeElement.id")
+            page.set_viewport_size(dict(width=end, height=900))
+            page.wait_for_timeout(250)
+            got[(size, start, end)] = (had, page.evaluate("document.activeElement.id || document.activeElement.tagName"),
+                                      page.evaluate("document.activeElement.getClientRects().length > 0"))
+            ctx.close()
+    row("a refit that hides Find hands focus to the search field, and narrowing keeps it in the field, at Small and Large text",
+        len(got) == 4 and all(v[0] and v[1] == "fd-search" and v[2] for v in got.values()), got)
+
     # Text size, from the bar's menu, re-fits the bar at once, both ways.
     FIT = """() => { const bar = document.querySelector('.fd-bar'); const t = document.querySelector('[data-kit-theme]'); const r = t.getBoundingClientRect();
       return {over: bar.scrollWidth - bar.clientWidth, right: t.offsetParent ? Math.round(r.right) : 0, low: bar.classList.contains('is-low')}; }"""

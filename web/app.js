@@ -2408,9 +2408,15 @@ function offRow(bar) {
   const mids = [...bar.children, ...low].filter((e) => e.offsetParent && !e.matches('.fd-views, .fd-search')).map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
   return mids.length > 1 && Math.max(...mids) - Math.min(...mids) > 4;
 }
+// A bar control the window's new width hid can lose focus before the refit runs, so the one that lost it that way is
+// kept until focus lands anywhere again.
+let droppedInBar = null;
+document.addEventListener('focusout', (e) => { if (e.target instanceof Element && e.target.closest('.fd-bar') && !e.relatedTarget && !e.target.getClientRects().length) droppedInBar = e.target; });
+document.addEventListener('focusin', () => { droppedInBar = null; });
 function fitBar() {
   const bar = barEl();
-  const had = document.activeElement;
+  const had = document.activeElement && document.activeElement !== document.body ? document.activeElement : droppedInBar;
+  droppedInBar = null;
   bar.classList.remove('is-low', 'is-find');
   const over = () => bar.scrollWidth > bar.clientWidth + 1 || offRow(bar);
   if (over()) bar.classList.add('is-low');
@@ -2421,10 +2427,12 @@ function fitBar() {
   // The Display menu closes when the refit hides its button under a closed More: open out of sight, it would hold the keys.
   if (!$('fd-size-menu').hidden && !shown($('fd-size'))) sizeMenu(false);
   // Focus on a control the refit hid moves to the one that now holds it, so the keyboard is not dropped on the page:
-  // inside Display, to the Display button if it shows, else to More; More itself, gone, to the first control it held.
+  // inside Display, to the Display button if it shows, else to More; More itself, gone, to the first control it held;
+  // Find, gone because search fits in the bar, to the search field.
   const more = $('fd-bar-more');
   if (!(had instanceof HTMLElement) || !bar.contains(had) || shown(had)) return;
   const holder = had === more ? [...$('fd-bar-low').querySelectorAll('button')].find(shown)
+    : had === $('fd-find') && shown($('fd-search')) ? $('fd-search')
     : had.closest('.fd-size-wrap') && shown($('fd-size')) ? $('fd-size')
     : shown(more) ? more : null;
   if (holder) holder.focus();
