@@ -2067,6 +2067,38 @@ def edge_notes(url, browser):
     row("a Close all close refused for a newer reply counts as not closed, and that card comes back new",
         "Closed 1 card." in said and "Not closed: 1 card" in said and "newer reply" in said and b1_group == "new", (said, b1_group))
     ctx.close()
+    # A card that changes while the first close is out is skipped, and the toast counts it: a correction lands on it,
+    # or it is closed on the phone and leaves the list.
+    got = {}
+    for how in ("a correction", "closed elsewhere"):
+        ctx, page, mode, errors = open_page(browser, url, data=two, hold="/close")
+        mark_all(page).click()
+        page.wait_for_timeout(200)
+        close_btn(page).click()
+        page.wait_for_timeout(100)
+        close_btn(page).click()
+        page.wait_for_timeout(300)
+        held = mode.get("held")
+        first = held[0].request.url.split("/api/", 1)[1] if held else ""
+        other = "b1" if first == "cards/r1/close" else "r1"
+        changed = copy.deepcopy(two)
+        if how == "a correction":
+            for r in changed["waiting"]["replies"]:
+                if r["card"]["id"] == other:
+                    r["last"] = entry(other, "mfix", "reply", "worker-7c", "Correction: it changed.", 5)
+        else:
+            changed["cards"]["cards"] = [c for c in changed["cards"]["cards"] if c["id"] != other]
+            changed["waiting"]["replies"] = [r for r in changed["waiting"]["replies"] if r["card"]["id"] != other]
+        mode["data"] = changed
+        poll(page)
+        mode["hold"] = None
+        if held:
+            held[0].fulfill(content_type="application/json", body=json.dumps(dict(card=dict(id=first.split("/")[1], state="closed"))))
+        page.wait_for_timeout(500)
+        got[how] = (first, closes(mode), toast(page))
+        ctx.close()
+    row("a card that changes while Close all is out is counted in the toast as left open, by a correction or by closing elsewhere",
+        all(v[0] and len(v[1]) == 1 and "Closed 1 card." in v[2] and "Left open: 1 card that changed." in v[2] for v in got.values()), got)
 
     # While any menu, popover or dialog is open, card keys do nothing. Each surface is tried on a fresh page with r1 open,
     # so one key that slips through cannot hide what the next surface does.
