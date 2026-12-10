@@ -536,10 +536,11 @@ def cmd_queue(args):
         raise DeskError("--queue needs --quote, the owner's own words from this session that asked for it. Nothing was saved.")
     folder = known_place(args.project)
     turn = check_owner_quote(args.quote.strip())
-    for c in call("GET", "/api/cards?open=1&project=%s" % urllib.parse.quote(folder))["cards"]:
-        said = c.get("text") or ""
-        if QUEUED_MARK in said and squash(said.split("\n", 1)[0]).casefold() == goal.casefold():
-            raise DeskError("that goal is already queued for %s as FD-%d. Nothing was saved." % (base(folder), c["ref"]))
+    if STATE["dry"]:
+        for card in call("GET", "/api/cards?open=1&project=%s" % urllib.parse.quote(folder))["cards"]:
+            said = card.get("text") or ""
+            if QUEUED_MARK in said and squash(said.split("\n", 1)[0]).casefold() == goal.casefold():
+                raise DeskError("that goal is already queued for %s as FD-%d. Nothing was saved." % (base(folder), card["ref"]))
     lines = [goal, "", "Why now: " + why, "Lane: " + args.lane]
     if refs:
         lines += ["", "References:"] + ["- " + r for r in refs]

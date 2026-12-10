@@ -14,9 +14,9 @@ import { DEFAULT_LANES, type Lanes } from "./config.ts";
 import { INLINE, type Files } from "./files.ts";
 import { NO_SIGNS, type Bus, type Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
-import { replyScope, within, type Loop, type SignedReply } from "./loop.ts";
+import { replyScope, within, type Loop } from "./loop.ts";
 import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
-import { Attempts, checkLoginPassword, installedKeys, installKey, PairError } from "./pair.ts";
+import { Attempts, browserKey, checkLoginPassword, installedKeys, installKey, PairError } from "./pair.ts";
 import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
 import { verifyRequest, verifySignature, type SignedFields } from "./sign.ts";
 
@@ -375,19 +375,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
   const answering = new Set<string>();
   /** Nonces of signed follow-ups and answers going out right now. */
   const sending = new Set<string>();
-  /**
-   * Deliver a signed follow-up or answer and spend its nonce only once the broker has taken it. A delivery that fails
-   * leaves the nonce unspent, so the same signed message can be sent again; one already spent, or going out under
-   * another request, is refused before anything is sent.
-   */
-  const spendOnDelivery = async <T>(nonce: string, id: string, deliver: () => Promise<T>): Promise<T> => {
-    d.store.nonceFree(nonce);
+  const withNonce = async <T>(nonce: string, id: string, deliver: () => Promise<T>): Promise<T> => {
     if (sending.has(nonce)) throw new CardError("nonce_reused", `nonce is in use by ${id}, which is going out now`);
     sending.add(nonce);
     try {
-      const done = await deliver();
-      d.store.useNonce(nonce, id);
-      return done;
+      return await deliver();
     } finally {
       sending.delete(nonce);
     }
@@ -439,7 +431,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     // is checked and dropped; no message here repeats it.
     if (path === "/api/pair" && req.method === "GET") {
       // `signs` tells the page which messages claude-ipc can check signed; the rest go unsigned, as they always did.
-      return json({ keys: installedKeys(d.ownerKeys), owner: d.bus.owner ? await d.bus.owner().catch(() => "missing") : "unsupported", signs: (await d.bus.signs?.()) ?? NO_SIGNS });
+      return json({ keys: installedKeys(d.ownerKeys), owner: d.bus.owner ? await d.bus.owner().catch(() => "missing") : "unsupported", signs: (await d.bus.signs?.(d.store.inbound()[0]?.msgId)) ?? NO_SIGNS });
     }
     if (path === "/api/pair" && write) {
       // The phone reaches the desk through the csync agent; pairing is only for a browser on this Mac.
@@ -453,6 +445,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (!attempt) throw new HttpError(429, "too_many", "too many wrong passwords; try again in ten minutes");
       if (!(await (d.checkPassword ?? checkLoginPassword)(password))) throw new HttpError(401, "bad_password", "that is not the login password");
       attempts.passed(attempt);
+      const key = browserKey(b.key, b.browser);
       // The same password opens frontdesk's owner session when it has none, or when the broker no longer
       // accepts the one it holds, so setup is one step. The broker checks the password on its own; when it
       // refuses or does not answer, the desk cannot send as the owner, so pairing fails and no key is installed.
@@ -467,13 +460,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         owner = "held";
         await d.loop.tick();
       }
-      let keyId: string;
-      try {
-        keyId = installKey(d.ownerKeys, b.key, b.browser);
-      } catch (e) {
-        if (e instanceof PairError) throw new HttpError(400, e.code, e.message);
-        throw e;
-      }
+      const keyId = installKey(d.ownerKeys, key);
       return json({ keyId, owner });
     }
 
@@ -591,8 +578,9 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg.length === 3 && req.method === "GET") {
-      const card = d.store.find(seg[2]);
-      if (!card) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
+      const stored = d.store.find(seg[2]);
+      if (!stored) throw new HttpError(404, "not_found", `no card ${seg[2]}`);
+      const card = await d.loop.restoreScope(stored).catch(() => stored);
       const thread = d.store.thread(card.id);
       const brief = (c: Card) => ({ id: c.id, ref: c.ref, verb: c.verb, state: c.state, text: c.text.slice(0, 140) });
       // The cards this one names by number, and the cards that name it.
@@ -625,16 +613,17 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
       const raw = await body(req);
       // A claude-ipc that cannot check a follow-up's parent would read the signature as forged, so there it goes unsigned.
-      const signed = (await d.bus.signs?.())?.followups ? signedParts(raw, true) : null;
+      const signed = signedParts(raw, true);
       if (!signed) {
         const card = await d.loop.followUp(seg[2], textOf(raw));
         return json({ card, thread: d.store.thread(card.id) });
       }
       // A signed follow-up signs the card it is on and where that card went, so it reads as the owner's only there.
       const text = signedText(raw);
-      const card = d.store.get(seg[2]);
+      const card = await d.loop.restoreScope(d.store.get(seg[2]));
+      if (!card.scope) throw new HttpError(409, "no_scope", "the original delivery address is unavailable");
       mustVerify({ id: signed.id, verb: "followup", parent: card.id, ...replyScope(card), text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
-      const moved = await spendOnDelivery(signed.nonce, signed.id, () => d.loop.followUp(card.id, text, signed as SignedReply));
+      const moved = await withNonce(signed.nonce, signed.id, () => d.loop.followUp(card.id, text, signed));
       return json({ card: moved, thread: d.store.thread(moved.id) });
     }
 
@@ -695,6 +684,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       const into = folder(b?.into);
       if (!from || !into) throw new HttpError(400, "bad_place", "from and into must be folder paths");
       if (from === into) throw new HttpError(400, "bad_place", "a place cannot be merged into itself");
+      while ([...d.loop.sending].some(id => d.store.get(id).project === from)) await d.loop.tick();
       const moved = d.store.mergePlaces(from, into);
       await d.loop.tick();
       return json({ moved, into });
@@ -718,7 +708,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         if (card.state === "captured" || card.state === "held") reaim(d, card, b, { project: where, session: null }, () => d.store.refile(card.id, where));
         else d.store.refile(card.id, where);
         await d.loop.tick();
-        return json({ card: d.store.get(card.id) });
+        const moved = d.store.get(card.id);
+        return json({ card: await d.loop.restoreScope(moved).catch(() => moved) });
       }
       // A paired page names the copy and signs it: the copied words, the new place and no session.
       const signedCopy = signedParts(b, true);
@@ -809,7 +800,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (seg[1] === "inbound" && seg[2] && seg[3] === "reply" && write) {
       const raw = await body(req);
       // A signed answer rides on the broker's reply; where claude-ipc cannot take a card there, it goes as the plain reply.
-      const signed = (await d.bus.signs?.())?.answers ? signedParts(raw, true) : null;
+      const signed = signedParts(raw, true);
       const text = signed ? signedText(raw) : textOf(raw);
       // Only a question that was really put to the owner can be answered here.
       const asked = d.store.findInbound(seg[2]);
@@ -822,8 +813,14 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (signed) mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, terminal: true, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
       answering.add(asked.msgId);
       try {
-        if (signed) await spendOnDelivery(signed.nonce, signed.id, () => d.loop.answer(asked, text, signed as SignedReply));
-        else await d.loop.answer(asked, text);
+        if (signed) {
+          await withNonce(signed.nonce, signed.id, async () => {
+            d.store.nonceFree(signed.nonce);
+            const capable = (await d.bus.signs?.(asked.msgId))?.answers;
+            await d.loop.answer(asked, text, capable ? signed : undefined);
+            d.store.useNonce(signed.nonce, signed.id);
+          });
+        } else await d.loop.answer(asked, text);
         d.store.markInboundAnswered(asked.msgId);
       } finally {
         answering.delete(asked.msgId);
@@ -851,6 +848,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     try {
       return await route(req);
     } catch (e) {
+      if (e instanceof PairError) return json({ error: { code: e.code, message: e.message } }, 400);
       if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status);
       if (e instanceof ProposalError) {
         const status = e.code === "bad_model" || e.code === "bad_draft" ? 422 : e.code === "gated" ? 429 : 502;

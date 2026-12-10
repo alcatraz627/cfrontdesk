@@ -8,6 +8,9 @@ import { loadConfig } from "../src/config.ts";
 import { IpcBus } from "../src/ipc.ts";
 import { IpcClient, makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
+const { cardSignedBytes } = await import(join(loadConfig().ipcSrc, "ownerCard.ts"));
+const terminalBytes = JSON.parse(cardSignedBytes({ id: "probe", verb: "answer", parent: "question", terminal: true, text: "", created: 0, expires: 0, nonce: "probe" })).terminal === true;
+
 const NOW = Math.floor(Date.now() / 1000);
 let rig: Rig;
 let priv: KeyObject;
@@ -278,6 +281,21 @@ describe("pairing a browser", () => {
     }
   });
 
+  test.if(OWNER_SESSIONS)("an invalid browser key leaves the broker locked and held cards waiting", async () => {
+    const bare = makeRig(() => ({}), { owner: false });
+    try {
+      await bare.session("worker", "/work/alpha");
+      await bare.post("/api/cards", { id: "held", verb: "ask", session: "worker", text: "Still there?" });
+      const r = await bare.post("/api/pair", { password: TEST_PASSWORD, key: "invalid", browser: "chrome" });
+      expect([r.status, r.json.error.code]).toEqual([400, "bad_key"]);
+      expect((await bare.get("/api/pair")).json.owner).toBe("missing");
+      expect(bare.app.store.get("held").state).toBe("held");
+      expect((await bare.peer.check("worker", false)).messages).toHaveLength(0);
+    } finally {
+      bare.stop();
+    }
+  });
+
   test.if(OWNER_SESSIONS)("on a desk with no owner session yet, pairing also opens it", async () => {
     const bare = makeRig(() => ({}), { owner: false });
     try {
@@ -296,7 +314,7 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
   // What an agent's hook shows it, from the claude-ipc under test. Only a claude-ipc with trust tiers has these words.
   const frame = async (m: any, self: string, cwd: string): Promise<string> => {
     const { formatMessages } = await import(join(loadConfig().ipcSrc, "hooks/shared.ts"));
-    return formatMessages([m], self, cwd);
+    return formatMessages([m], self, cwd, `sid-${self}`);
   };
   const keysDir = process.env.CLAUDE_IPC_OWNER_KEYS as string;
   let desk: Rig;
@@ -365,11 +383,10 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect(mail.filter((m: any) => m.kind === "inform")).toEqual([]);
     expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
     // This claude-ipc cannot yet take the owner's card on a reply, so the signature is not sent, and the asker reads it unsigned.
-    if (!(await desk.app.bus.signs?.())?.answers) expect(await frame(yes, "worker", "/work/alpha")).toContain("unverified · unsigned");
+    if (!terminalBytes) expect(await frame(yes, "worker", "/work/alpha")).toContain("unverified · unsigned");
   });
 
-  test.if(OWNER_SESSIONS)("a paired Approve with a comment goes back as a signed reply: the request closes, the asker wakes, and reads it as the owner's", async () => {
-    expect((await desk.app.bus.signs?.())?.answers).toBe(true);
+  test.if(OWNER_SESSIONS)("a paired approval closes the request and carries a verified signature on a terminal-aware broker", async () => {
     await desk.session("worker", "/work/alpha");
     await desk.app.loop.tick();
     const push = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Push the release branch to main? The checks are green.\nDetails in the PR." });
@@ -383,6 +400,11 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect((await desk.owner.status(push.msgId, "user")).awaiting.state).toBe("responded");
     expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
     const seen = await frame(got, "worker", "/work/alpha");
+    if (!terminalBytes) {
+      expect(got.contextPtr?.card).toBeUndefined();
+      expect(seen).toContain("unverified · unsigned");
+      return;
+    }
     expect(seen).toContain("owner, verified · signed card");
     expect(seen).toContain(`Parent ${push.msgId}: Push the release branch to main? The checks are green.`);
     expect(seen).toContain("After the 3pm deploy.");
@@ -416,10 +438,11 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
   });
 
   test("follow-ups and answers are signed only where claude-ipc checks what they are about", async () => {
-    // Follows what the claude-ipc under test says it checks: claude-ipc-trust signs parents, and takes a card on a reply
-    // once it exports SIGNED_REPLIES; main checks neither.
-    const replies = (await import(join(loadConfig().ipcSrc, "ownerCard.ts")) as { SIGNED_REPLIES?: unknown }).SIGNED_REPLIES === true;
-    expect(await desk.app.bus.signs?.()).toEqual(OWNER_SESSIONS ? { followups: true, answers: replies } : { followups: false, answers: false });
+    await desk.session("worker", "/work/alpha");
+    await desk.app.loop.tick();
+    await desk.peer.send({ from: "worker", to: "user", kind: "query", body: "Ready?" });
+    await desk.app.loop.tick();
+    expect((await desk.get("/api/pair")).json.signs).toEqual(OWNER_SESSIONS ? { followups: true, answers: terminalBytes } : { followups: false, answers: false });
     await desk.session("worker", "/work/alpha");
     await desk.post("/api/cards", { id: "g1", verb: "ask", text: "Which port?", session: "worker" });
     const [asked] = (await desk.peer.check("worker", false)).messages;
@@ -467,16 +490,23 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     await desk.session("worker", "/work/alpha");
     await desk.session("other", "/work/beta");
     await desk.post("/api/cards", { id: "old1", verb: "ask", text: "Which port?", project: "/work/alpha" });
-    // What a card sent by the desk before the upgrade looks like: no scope kept, only the address it went to.
-    (desk.app.store as any).db.query("UPDATE cards SET scope_project = NULL, scope_session = NULL WHERE id = 'old1'").run();
+    const [first] = (await desk.peer.checkProject("/work/alpha", false, "worker")).messages;
+    await desk.peer.reply({ from: "worker", corrId: first.id, body: "3999", terminal: true });
+    await desk.app.loop.tick();
+    await desk.post("/api/cards/old1/followup", { text: "Is that final?" });
+    expect(desk.app.store.get("old1").routedTo).toBe("worker");
+    await desk.session("worker", "/work/beta");
+    await desk.session("alpha-worker", "/work/alpha");
+    (desk.app.store as any).db.query("UPDATE cards SET scope_project = NULL, scope_session = NULL, routed_msg = NULL WHERE id = 'old1'").run();
     expect((await desk.post("/api/cards/old1/move", { project: "/work/beta" })).json.card).toMatchObject({ project: "/work/beta", scope: { project: "/work/alpha", session: null } });
     const forB = fields({ id: "ofb", verb: "followup", parent: "old1", project: "/work/beta", session: null, text: "And the ledger?", nonce: "n-ofb" });
     expect((await desk.post("/api/cards/old1/followup", sign(forB))).json.error?.code).toBe("bad_signature");
     const forA = fields({ id: "ofa", verb: "followup", parent: "old1", project: "/work/alpha", session: null, text: "And the ledger?", nonce: "n-ofa" });
     expect((await desk.post("/api/cards/old1/followup", sign(forA))).status).toBe(200);
     expect((await desk.peer.check("other", false)).messages).toEqual([]);
-    const got = (await desk.peer.checkProject("/work/alpha", false, "worker")).messages.find((m: any) => m.contextPtr?.card?.id === "ofa");
-    expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
+    const got = (await desk.peer.checkProject("/work/alpha", false, "alpha-worker")).messages.find((m: any) => m.contextPtr?.card?.id === "ofa");
+    expect(got.toAlias).toBe("proj:/work/alpha");
+    expect(await frame(got, "alpha-worker", "/work/alpha")).toContain("owner, verified · signed card");
   });
 
   test.if(OWNER_SESSIONS)("a note whose older follow-up carried the note's own id: a signed follow-up goes out unsigned, marked, instead of being refused", async () => {
@@ -515,6 +545,61 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect(seen).not.toContain("FAILED");
     expect((await desk.get("/api/cards/mg1")).json.card).toMatchObject({ project: "/work/beta", sig: null });
     expect(desk.app.store.thread("mg1").map((e) => e.body)).toContain("Unsigned · place merged into /work/beta");
+  });
+
+  test("losing the follow-up acknowledgement leaves one question after retry", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.post("/api/cards", { id: "lost", verb: "ask", text: "First question", session: "worker" });
+    const send = desk.app.bus.send.bind(desk.app.bus);
+    desk.app.bus.send = async m => {
+      await send(m);
+      throw new Error("acknowledgement lost");
+    };
+    const payload = sign(fields({ id: "second", verb: "followup", parent: "lost", project: null, session: "worker", text: "Second question", nonce: "lost-ack" }));
+    const path = "/api/cards/lost/followup";
+    expect((await desk.post(path, payload)).status).toBe(500);
+    desk.app.bus.send = send;
+    expect((await desk.post(path, payload)).status).toBe(200);
+    const mail = (await desk.peer.check("worker", false)).messages.filter((m: any) => m.contextPtr?.card?.id === "second");
+    expect(mail).toHaveLength(1);
+    expect(desk.app.store.thread("lost").filter(e => e.body === "Second question").map(e => e.msgId)).toEqual([mail[0].id]);
+    expect((await desk.post(path, payload)).json.error.code).toBe("nonce_reused");
+  });
+
+  test("a failed unsigned fallback preserves the signature for the returning session", async () => {
+    await desk.session("other", "/work/alpha");
+    const send = desk.app.bus.send.bind(desk.app.bus);
+    desk.app.bus.send = async () => { throw new Error("offline"); };
+    const card = fields({ id: "fallback", session: "worker" });
+    await desk.post("/api/cards", signedBodyWith(key, "desk-test", card));
+    expect(desk.app.store.get(card.id).sig).toBeTruthy();
+    expect(desk.app.store.thread(card.id)).toHaveLength(0);
+    desk.app.bus.send = send;
+    await desk.session("worker", "/work/alpha");
+    await desk.app.loop.tick();
+    const [got] = (await desk.peer.check("worker", false)).messages;
+    expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
+  });
+
+  test("merging during a signed send preserves its signature and delivered scope", async () => {
+    await desk.session("worker", "/work/alpha");
+    const send = desk.app.bus.send.bind(desk.app.bus);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    desk.app.bus.send = async m => { entered.resolve(); await release.promise; return send(m); };
+    const card = fields({ id: "merging" });
+    const posted = desk.post("/api/cards", signedBodyWith(key, "desk-test", card));
+    await entered.promise;
+    const mergeWaiting = Promise.withResolvers<void>();
+    const tick = desk.app.loop.tick.bind(desk.app.loop);
+    desk.app.loop.tick = () => { mergeWaiting.resolve(); return tick(); };
+    const merge = desk.post("/api/places/merge", { from: "/work/alpha", into: "/work/beta" });
+    await mergeWaiting.promise;
+    release.resolve();
+    expect((await posted).status).toBe(200);
+    expect((await merge).status).toBe(200);
+    expect(desk.app.store.get(card.id)).toMatchObject({ sig: { key_id: "desk-test" }, scope: { project: "/work/alpha" } });
+    expect(desk.app.store.thread(card.id).filter(e => e.kind === "notice")).toHaveLength(0);
   });
 
   test("Approve and Reject sent together: the first answer goes out, the second is refused with 409", async () => {
@@ -568,14 +653,30 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
 });
 
 describe("what the running broker can check", () => {
-  test("signed answers are used only when the running broker takes a card on a reply, whatever the source folder says", async () => {
-    const probe = (code: string) => {
-      const bus = new IpcBus(loadConfig({ FRONTDESK_HOME: mkdtempSync(join(tmpdir(), "fd-probe-")) }));
-      (bus as any).client = { reply: async () => { throw Object.assign(new Error(code), { code }); } };
-      return bus.signs();
-    };
-    expect(await probe("no_origin")).toEqual({ followups: false, answers: false });
-    expect((await probe("wrong_verb")).answers).toBe(true);
+  test("answer capability requires the running broker to recognize terminal on answers", async () => {
+    const bus = new IpcBus(loadConfig());
+    (bus as any).client = { reply: async () => { throw Object.assign(new Error("missing"), { code: "no_origin" }); } };
+    expect(await bus.signs()).toEqual({ followups: false, answers: false });
+    let recognizesTerminal = false;
+    (bus as any).client = { reply: async ({ contextPtr }: any) => {
+      const code = contextPtr.card.verb !== "answer" ? "wrong_verb" : recognizesTerminal && typeof contextPtr.card.terminal !== "boolean" ? "incomplete" : "unknown_key";
+      throw Object.assign(new Error(code), { code });
+    } };
+    expect((await bus.signs("question")).answers).toBe(false);
+    recognizesTerminal = true;
+    expect((await bus.signs("question")).answers).toBe(true);
+  });
+
+  test("a transport failure during capability detection can be retried immediately", async () => {
+    const bus = new IpcBus(loadConfig());
+    let offline = true;
+    (bus as any).client = { reply: async () => {
+      if (offline) throw new Error("connection closed");
+      throw Object.assign(new Error("card refused"), { code: "wrong_verb" });
+    } };
+    await expect(bus.signs()).rejects.toThrow("connection closed");
+    offline = false;
+    expect((await bus.signs()).followups).toBe(true);
   });
 });
 

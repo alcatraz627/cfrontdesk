@@ -38,7 +38,7 @@ def card(cid, verb, text, state, **kw):
     base = dict(id=cid, verb=verb, text=text, project=A, session=None, state=state, reason=None, routedTo="worker-7c",
                 conversationId="conv-1", created=NOW - 900, updated=NOW - 300, expires=None, nonce=None, sig=None, attempts=1, ref=next(REFS))
     got = {**base, **kw}
-    # Who the thread belongs to, as the desk reports it: where the card was delivered (src/cards.ts scopeOf).
+    # Who the thread belongs to, as the desk reports it: where the card was delivered.
     to = got["routedTo"]
     got.setdefault("scope", None if not to else dict(project=to[5:], session=None) if to.startswith("proj:") else dict(project=None, session=to))
     return got
@@ -206,6 +206,8 @@ def serve(page, mode):
             # Pairing, as the desk does it (src/http.ts): the stand-in password installs the key, any other is refused.
             # The key goes on to the real desk this check started, so what the page signs can be checked there.
             if req.method == "GET":
+                if mode.get("pair_unavailable"):
+                    return route.fulfill(status=503, content_type="application/json", body=json.dumps(dict(error=dict(message="broker unavailable"))))
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(keys=mode.setdefault("keys", []), owner="held", signs=mode.get("signs", dict(followups=True, answers=True)))))
             got = json.loads(req.post_data or "{}")
             mode["posts"].append((path, {k: v for k, v in got.items() if k != "password"}))
@@ -3855,9 +3857,15 @@ def trust_notes(url, browser):
     page.locator("#fd-detail [data-keeps='followup']").fill("Is it claimed in the ledger too?")
     lock = page.locator("#fd-detail .fd-signed").count()
     shot(page, "trust-followup-signed-dark-1440", full=False)
+    mode["fail_post"] = True
+    page.locator("#fd-detail .fd-reply-box .fd-send").click()
+    page.locator("#fd-detail .fd-err").filter(has_text="refused").wait_for()
+    first_followup = posts_to(mode, "cards/r1/followup")[-1][1]
+    mode["fail_post"] = False
     page.locator("#fd-detail .fd-reply-box .fd-send").click()
     page.wait_for_function("document.querySelector('#fd-detail [data-keeps=\"followup\"]').value === ''")
     fu_body = posts_to(mode, "cards/r1/followup")[-1][1]
+    row("retrying a signed follow-up sends the same envelope", first_followup == fu_body)
     fu_taken = desk_call("api/cards/r1/followup", fu_body)
     row("signing: a follow-up from a paired page is signed for its card, shows the lock, and the real desk verifies it",
         lock == 1 and fu_body.get("id") and (fu_body.get("sig") or {}).get("key_id") == kept["keyId"] and fu_taken["status"] == 200
@@ -3971,6 +3979,19 @@ def trust_notes(url, browser):
     chip = page.locator("#fd-detail .fd-approval .fd-unsigned")
     row("approval: on the unsigned path the form shows Unsigned and no lock",
         chip.count() == 1 and chip.inner_text() == "Unsigned" and page.locator("#fd-detail .fd-approval .fd-signed").count() == 0 and not page.evaluate(CONTRAST), chip.count())
+    mode["pair_unavailable"] = True
+    page.reload()
+    page.wait_for_selector(".fd-row[data-sel='ask:m21']").click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    page.locator("#fd-detail [data-act='approve']").click()
+    page.locator("#fd-detail .fd-err").filter(has_text="broker unavailable").wait_for()
+    row("an unavailable signing probe keeps the approval unsent", not posts_to(mode, "inbound/m21/reply"))
+    mode["signs"]["answers"] = True
+    mode["pair_unavailable"] = False
+    page.locator("#fd-detail [data-act='approve']").click()
+    page.wait_for_timeout(250)
+    retried = posts_to(mode, "inbound/m21/reply")
+    row("the same tab signs the approval when the broker recovers", len(retried) == 1 and bool(retried[0][1].get("sig")), retried)
     ctx.close()
 
     # On a desk whose claude-ipc cannot check signed follow-ups and answers, a paired page sends them exactly as before: no signature.

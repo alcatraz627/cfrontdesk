@@ -255,11 +255,9 @@ function keyStore(mode, fn) {
 async function loadTrust() {
   try { const kept = await keyStore('readonly', (s) => s.get('owner')); if (kept) { trust.key = kept.key; trust.keyId = kept.keyId; } } catch (err) { /* no key store in this browser */ }
   if (!trust.key) return;
-  try {
-    const r = await api('/api/pair');
-    trust.installed = r.keys.includes(trust.keyId);
-    trust.signs = r.signs || { followups: false, answers: false };
-  } catch (err) { /* asked again on the next load */ }
+  const r = await api('/api/pair');
+  trust.installed = r.keys.includes(trust.keyId);
+  trust.signs = r.signs || { followups: false, answers: false };
 }
 const paired = () => !!(trust.key && trust.installed);
 // Whether what a box sends goes signed (`kind` is followups or answers): a lock when it does, and Unsigned on a paired
@@ -302,17 +300,35 @@ async function newCard(f, asDraft) {
   const card = { id: newId(), ...f, text: f.text.trim() };
   return api('/api/cards', { ...card, draft: asDraft, ...(asDraft ? {} : await signing(card)) });
 }
-// A follow-up names the card it is on and who its thread belongs to (src/loop.ts replyScope).
+// Keep the signed envelope if the desk may have delivered it. A retry of the same draft uses its original nonce.
+const pendingFollowUps = new Map();
 async function sendFollowUp(card, text) {
-  const id = newId();
-  // Where the card was delivered, never where it is filed now; the desk reads it from the card's address when it kept none.
-  const scope = card.scope || { project: null, session: null };
-  const signed = trust.signs.followups ? await signing({ id, verb: 'followup', parent: card.id, ...scope, text }) : {};
-  return api('/api/cards/' + card.id + '/followup', { text, ...(signed.sig ? { id, ...signed } : {}) });
+  await loadTrust();
+  let body = pendingFollowUps.get(card.id);
+  if (!body || body.text !== text || body.sig.key_id !== trust.keyId) {
+    pendingFollowUps.delete(card.id);
+    body = { text };
+    if (paired() && trust.signs.followups) {
+      if (!card.scope) card = (await api('/api/cards/' + card.id)).card;
+      if (!card.scope) throw new Error("The original delivery address is unavailable.");
+      const id = newId();
+      body = { id, text, ...await signing({ id, verb: 'followup', parent: card.id, ...card.scope, text }) };
+      pendingFollowUps.set(card.id, body);
+    }
+  }
+  try {
+    const result = await api('/api/cards/' + card.id + '/followup', body);
+    pendingFollowUps.delete(card.id);
+    return result;
+  } catch (e) {
+    if (e.status >= 400 && e.status < 500 && e.code !== 'nonce_reused') pendingFollowUps.delete(card.id);
+    throw e;
+  }
 }
 // An answer names the question it answers and the agent who asked it. Every answer from the desk settles the question.
 async function sendAnswer(ask, text) {
   const id = newId();
+  await loadTrust();
   const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, terminal: true, project: null, session: ask.from, text }) : {};
   return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
@@ -2404,9 +2420,9 @@ async function refresh() {
   let unchanged = false;
   try {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
-      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
+      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'), loadTrust().catch(() => {}),
     ]);
-    const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
+    const read = JSON.stringify([waiting, cards, projects, health, closed, recent, trust.installed, trust.signs]);
     unchanged = read === lastRead;
     lastRead = read;
     syncReads(waiting.reads || []);
@@ -3096,7 +3112,6 @@ window.addEventListener('resize', () => markClipped(document));
 
 syncSize();
 drawAll();
-loadTrust().then(drawAll);
 addEventListener('resize', applyWidths);
 addEventListener('resize', syncHandles);
 new ResizeObserver(syncHandles).observe($('fd-shell'));

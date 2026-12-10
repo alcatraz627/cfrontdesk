@@ -680,6 +680,14 @@ describe("queueing work for a later session", () => {
     await refused(["-p", "/work/nowhere", ...without("-p")], 1, "Places: alpha");
   });
 
+  test("concurrent queue posts return one draft and one conflict naming it", async () => {
+    const draft = { verb: "task", project: "/work/alpha", draft: true, text: "One goal\n\nQueued for a later session by worker." };
+    const results = await Promise.all([rig.post("/api/cards", draft), rig.post("/api/cards", draft)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const ref = results.find(r => r.status === 200)!.json.card.ref;
+    expect(results.find(r => r.status === 409)!.json.error.message).toContain(`already queued for alpha as FD-${ref}`);
+  });
+
   test("the same goal for one place is refused naming the first card, and fine for another place", async () => {
     const first = JSON.parse((await queue(GOOD)).out);
     await refused([...GOOD.slice(0, 3), "rewrite  THE importer", ...GOOD.slice(4)], 1, `already queued for alpha as FD-${first.ref}`);

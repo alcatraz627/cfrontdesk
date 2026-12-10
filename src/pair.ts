@@ -53,14 +53,7 @@ function browserWord(browser: string): string {
   return browser.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 16);
 }
 
-/**
- * Install a browser's public key and return the name it is known by: `desk-<browser>-<date>`.
- *
- * The same key paired twice keeps its first name. Another key on the same day gets a number.
- * The folder and the file are writable by their owner only, which is what a key must be
- * for frontdesk and claude-ipc to trust it.
- */
-export function installKey(dir: string, spkiBase64: string, browser: string, now: Date = new Date()): string {
+export function browserKey(spkiBase64: string, browser: string): { pem: string; word: string } {
   let pem: string;
   try {
     const key = createPublicKey({ key: Buffer.from(spkiBase64, "base64"), format: "der", type: "spki" });
@@ -72,6 +65,11 @@ export function installKey(dir: string, spkiBase64: string, browser: string, now
   }
   const word = browserWord(browser);
   if (!word) throw new PairError("bad_browser", "name the browser in letters or digits");
+  return { pem, word };
+}
+
+/** Install the validated browser key after both password checks have passed. */
+export function installKey(dir: string, { pem, word }: ReturnType<typeof browserKey>, now: Date = new Date()): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A folder others can write to makes every key in it untrusted, so their write access is taken away.
   const mode = statSync(dir).mode & 0o777;

@@ -8,6 +8,7 @@
  */
 
 import { basename } from "node:path";
+import { canonical } from "./sign.ts";
 import type { Clerk } from "./clerk.ts";
 import { filesTrailer, type Files } from "./files.ts";
 import type { GoalLink } from "./goals.ts";
@@ -207,15 +208,6 @@ export class Loop {
         return;
       }
       if (card.attempts >= MAX_ATTEMPTS) return;
-      // A card signed for one session reads as the owner's only to that session. With it gone, the card goes to its
-      // project as an ordinary unsigned card, as it did before signing, rather than carry a signature the agent there
-      // would read as forged.
-      if (card.sig && card.session && t.to !== card.session) {
-        this.store.resign(card.id, null);
-        this.dropped(card.id, `${card.session} offline`);
-        await this.sendCard(this.store.get(card.id), t.to);
-        return;
-      }
       await this.sendCard(card, t.to);
     });
   }
@@ -227,15 +219,20 @@ export class Loop {
 
   private async sendCard(card: Card, to: string): Promise<void> {
     let sent: { msgId: string; conversationId: string | null };
+    const fallback = card.sig && card.session && to !== card.session;
     this.sending.add(card.id);
     try {
-      sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card) + this.trailer(card.text), conversationId: card.conversationId, card: stamp(card) });
+      sent = await this.bus.send({ to, kind: KIND[card.verb], body: cardBody(card) + this.trailer(card.text), conversationId: card.conversationId, card: stamp(fallback ? { ...card, sig: null } : card) });
     } catch (e) {
       this.brokerError = message(e);
       if (card.state !== "held" || card.reason !== "broker-down") this.store.move(card.id, "held", { reason: "broker-down" });
       return;
     } finally {
       this.sending.delete(card.id);
+    }
+    if (fallback) {
+      this.store.resign(card.id, null);
+      this.dropped(card.id, `${card.session} offline`);
     }
     this.store.addEntry({ cardId: card.id, msgId: sent.msgId, kind: "sent", from: "user", body: card.text, ts: this.now() });
     // The owner may have withdrawn the card while it was going out. Then the message is taken back too.
@@ -307,6 +304,17 @@ export class Loop {
     return this.following.has(cardId);
   }
 
+  /** Recover a legacy thread's address from its first outgoing broker message. */
+  async restoreScope(card: Card): Promise<Card> {
+    if (card.scope || !card.routedTo || !this.bus.carried) return card;
+    const first = this.store.thread(card.id).find(e => e.kind === "sent");
+    if (first) {
+      const original = await this.bus.carried(first.msgId);
+      if (original?.cardId === card.id && original.to) this.store.keepScope(card.id, original.to);
+    }
+    return this.store.get(card.id);
+  }
+
   /**
    * The one conversation a signed follow-up on this card can join, as claude-ipc binds it: the thread of the messages
    * that carried the card's own id. That is the card's first delivered message, which for a note is the note itself.
@@ -331,7 +339,8 @@ export class Loop {
     const withAgent = card.state === "routed" || card.state === "delivered" || card.state === "claimed" || card.state === "answered";
     if (!withAgent || !card.routedTo) throw new CardError("bad_move", `card ${cardId} is ${card.state} and is not with an agent`);
     const thread = this.store.thread(cardId);
-    let signed = signedAsked;
+    const followups = (await this.bus.signs?.())?.followups === true;
+    let signed = followups ? signedAsked : undefined;
     const bound = signed ? await this.signedThread(card, thread) : null;
     // No signed follow-up can pass claude-ipc's check here, so it goes as an ordinary one, as it did before signing.
     const fellBack = !!signed && !bound;
@@ -344,19 +353,31 @@ export class Loop {
     // was signed for, or to the last agent to answer when it works in the signed project, else to the project.
     const inScope = (p: Peer): boolean => (scope.project ? within(p.cwd, scope.project) : false);
     const lastLive = (p: Peer): boolean => p.alias === lastAgent && p.live && (!signed || inScope(p));
-    const to = lastAgent && peers.some(lastLive) ? lastAgent : !signed ? card.routedTo : scope.session ?? projectAddress(scope.project as string);
+    let to = lastAgent && peers.some(lastLive) ? lastAgent : !signed ? card.routedTo : scope.session ?? projectAddress(scope.project as string);
     const id = signed?.id ?? `fu-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     // Where claude-ipc checks signed parents, each follow-up carries its own id, so the card's id names one message
     // only: the card itself, which a signed follow-up names as its parent. An older claude-ipc gets the card's own stamp,
     // as before.
-    const followups = (await this.bus.signs?.())?.followups === true;
     const own = followups ? { id, verb: "followup", parent: card.id, lane: card.lane } : stamp({ ...card, sig: null });
     const body = signed ? `Owner follow-up ${id} on ${card.id}\n\n${text}${this.trailer(text)}` : `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`;
     // A signed follow-up joins the one thread claude-ipc binds it to; for a note, which opens none, that is the note's message.
     const conversationId = signed ? bound : card.conversationId;
-    const sent = await this.bus.send({ to, kind: "query", body, conversationId, card: signed ? { ...own, ...scope, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig } : own });
-    this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
-    if (fellBack) this.dropped(cardId, "more than one thread on the broker");
+    const outgoing: Record<string, unknown> = signed ? { ...own, ...scope, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig } : own;
+    let recovered = null;
+    if (signedAsked) {
+      const intent = canonical({ ...signedAsked, verb: "followup", parent: cardId, ...scope, text });
+      const { attempt, retry } = this.store.beginFollowUp(signedAsked.nonce, signedAsked.id, intent);
+      outgoing.deliveryAttempt = attempt;
+      if (retry) {
+        if (!this.bus.sentFollowUp) throw new Error("the broker cannot confirm the previous follow-up");
+        recovered = await this.bus.sentFollowUp(attempt);
+      }
+    }
+    const sent = recovered ?? await this.bus.send({ to, kind: "query", body, conversationId, card: outgoing });
+    if (recovered) to = recovered.to;
+    const added = this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
+    if (fellBack && added) this.dropped(cardId, "more than one thread on the broker");
+    if (signedAsked) this.store.finishFollowUp(signedAsked.nonce);
     // The card may have moved while the question was going out. Its state now is what counts, not the one read before.
     const now = this.store.get(cardId);
     if (now.state === "closed") {
