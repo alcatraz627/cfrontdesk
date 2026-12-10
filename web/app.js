@@ -279,7 +279,7 @@ function derOf(raw) {
 // The bytes the desk and claude-ipc check, in this order (src/sign.ts): a follow-up or an answer also signs what it is about.
 async function signatureOf(f) {
   const textSha = hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(f.text)));
-  const bytes = JSON.stringify({ v: 1, id: f.id, verb: f.verb, ...(f.verb === 'followup' || f.verb === 'answer' ? { parent: f.parent } : {}), project: f.project ?? null, session: f.session ?? null, text_sha256: textSha, created: f.created, expires: f.expires, nonce: f.nonce });
+  const bytes = JSON.stringify({ v: 1, id: f.id, verb: f.verb, ...(f.verb === 'followup' || f.verb === 'answer' ? { parent: f.parent } : {}), ...(f.verb === 'answer' && typeof f.terminal === 'boolean' ? { terminal: f.terminal } : {}), project: f.project ?? null, session: f.session ?? null, text_sha256: textSha, created: f.created, expires: f.expires, nonce: f.nonce });
   const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, trust.key.privateKey, new TextEncoder().encode(bytes)));
   return { key_id: trust.keyId, alg: 'ES256', value: base64(derOf(raw)) };
 }
@@ -310,10 +310,10 @@ async function sendFollowUp(card, text) {
   const signed = trust.signs.followups ? await signing({ id, verb: 'followup', parent: card.id, ...scope, text }) : {};
   return api('/api/cards/' + card.id + '/followup', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
-// An answer names the question it answers and the agent who asked it.
+// An answer names the question it answers and the agent who asked it. Every answer from the desk settles the question.
 async function sendAnswer(ask, text) {
   const id = newId();
-  const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, project: null, session: ask.from, text }) : {};
+  const signed = trust.signs.answers ? await signing({ id, verb: 'answer', parent: ask.msgId, terminal: true, project: null, session: ask.from, text }) : {};
   return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
 const unsentCard = (card) => card.state === 'captured' || card.state === 'held';

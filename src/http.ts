@@ -819,7 +819,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // the question until it is answered; another arriving meanwhile is refused, and nothing of it goes out.
       if (answering.has(asked.msgId)) throw new HttpError(409, "bad_move", "an answer to that question is going out now");
       // A signed answer names the question it answers and the agent who asked it, so it reads as the owner's only to that agent.
-      if (signed) mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+      if (signed) mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, terminal: true, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
       answering.add(asked.msgId);
       try {
         if (signed) await spendOnDelivery(signed.nonce, signed.id, () => d.loop.answer(asked, text, signed as SignedReply));

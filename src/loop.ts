@@ -385,7 +385,7 @@ export class Loop {
       return;
     }
     const body = `Owner answer ${signed.id} on ${asked.msgId}\n\n${text}${this.trailer(text)}`;
-    const card = { id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig };
+    const card = { id: signed.id, verb: "answer", parent: asked.msgId, terminal: true, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig };
     await this.bus.reply(asked.msgId, body, card);
   }
 

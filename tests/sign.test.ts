@@ -350,7 +350,7 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     const drop = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Drop the old sessions table?" });
     await desk.app.loop.tick();
     expect((await desk.get("/api/waiting")).json.asks.map((a: any) => `${a.msgId} ${a.kind}`).sort()).toEqual([`${push.msgId} request`, `${drop.msgId} request`].sort());
-    const answer = (id: string, parent: string, text: string) => sign(fields({ id, verb: "answer", parent, project: null, session: "worker", text, nonce: `n-${id}` }));
+    const answer = (id: string, parent: string, text: string) => sign(fields({ id, verb: "answer", parent, terminal: true, project: null, session: "worker", text, nonce: `n-${id}` }));
     expect((await desk.post(`/api/inbound/${push.msgId}/reply`, answer("ap1", push.msgId, "Approved.\n\nAfter the 3pm deploy."))).status).toBe(200);
     expect((await desk.post(`/api/inbound/${drop.msgId}/reply`, { text: "Rejected.\n\nKeep it until the export lands." })).status).toBe(200);
     const mail = (await desk.peer.check("worker", false)).messages;
@@ -375,7 +375,7 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     const push = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Push the release branch to main? The checks are green.\nDetails in the PR." });
     await desk.app.loop.tick();
     const text = "Approved.\n\nAfter the 3pm deploy.";
-    const ans = fields({ id: "apr1", verb: "answer", parent: push.msgId, project: null, session: "worker", text, nonce: "n-apr1" });
+    const ans = fields({ id: "apr1", verb: "answer", parent: push.msgId, terminal: true, project: null, session: "worker", text, nonce: "n-apr1" });
     expect((await desk.post(`/api/inbound/${push.msgId}/reply`, sign(ans))).status).toBe(200);
     const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.corrId === push.msgId);
     // A terminal response to the request: it closes the ask and is what wakes the asker.
@@ -398,12 +398,18 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
       await signsAll.app.loop.tick();
       const push = await signsAll.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
       await signsAll.app.loop.tick();
-      const ans = fields({ id: "ap9", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", nonce: "n-ap9" });
+      const ans = fields({ id: "ap9", verb: "answer", parent: push.msgId, terminal: true, project: null, session: "worker", text: "Approved.", nonce: "n-ap9" });
       expect((await signsAll.post(`/api/inbound/${push.msgId}/reply`, sign(ans))).status).toBe(200);
       expect(replies).toHaveLength(1);
       const [corrId, body, card] = replies[0] as [string, string, Record<string, unknown>];
       expect([corrId, body]).toEqual([push.msgId, `Owner answer ap9 on ${push.msgId}\n\nApproved.`]);
-      expect(card).toMatchObject({ id: "ap9", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", sig: { key_id: "desk-test" } });
+      expect(card).toMatchObject({ id: "ap9", verb: "answer", parent: push.msgId, terminal: true, project: null, session: "worker", text: "Approved.", sig: { key_id: "desk-test" } });
+      // An answer signed without saying it settles the question would never close it in claude-ipc, so the desk refuses it.
+      const again = await signsAll.peer.send({ from: "worker", to: "user", kind: "request", body: "Deploy too?" });
+      await signsAll.app.loop.tick();
+      const old = fields({ id: "ap10", verb: "answer", parent: again.msgId, project: null, session: "worker", text: "Approved.", nonce: "n-ap10" });
+      expect((await signsAll.post(`/api/inbound/${again.msgId}/reply`, sign(old))).status).not.toBe(200);
+      expect(replies).toHaveLength(1);
     } finally {
       signsAll.stop();
     }
@@ -544,7 +550,7 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
       await flaky.app.loop.tick();
       const push = await flaky.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
       await flaky.app.loop.tick();
-      const ans = sign(fields({ id: "fl1", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", nonce: "n-fl1" }));
+      const ans = sign(fields({ id: "fl1", verb: "answer", parent: push.msgId, terminal: true, project: null, session: "worker", text: "Approved.", nonce: "n-fl1" }));
       failNext = true;
       expect((await flaky.post(`/api/inbound/${push.msgId}/reply`, ans)).status).toBe(500);
       expect((await flaky.post(`/api/inbound/${push.msgId}/reply`, ans)).status).toBe(200);
