@@ -428,7 +428,10 @@ describe("a receipt that is not an answer", () => {
     await rig.post("/api/cards/r3/followup", { text: "And the offsite copy?" });
     const back = await rig.post("/api/cards/r3/close", { seen: read });
     expect([back.status, back.json.error.code]).toEqual([409, "not_answered"]);
-    expect((await rig.post("/api/cards/r3/close", undefined)).json.card.state).toBe("closed");
+    // Withdrawing takes back the follow-up, so it goes through from the same reply.
+    expect((await rig.post("/api/cards/r3/close", { seen: read, intent: "withdraw" })).json.card.state).toBe("closed");
+    await rig.post("/api/cards", { id: "r3b", verb: "task", text: "check the restores", session: "worker" });
+    expect((await rig.post("/api/cards/r3b/close", undefined)).json.card.state).toBe("closed");
   });
 
   test("a close that says no reply was shown stops once one has landed, and a repeated close is not a conflict", async () => {

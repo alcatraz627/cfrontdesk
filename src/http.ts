@@ -577,7 +577,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
       const b = ((await body(req, true)) ?? {}) as Record<string, unknown>;
       // `seen` names the reply the owner was shown, or null for none. With it, the close stops if the
-      // card has moved on since: a newer reply, back with its agent, or a follow-up still going out.
+      // card has moved on since: a newer reply, back with its agent (unless `intent` is "withdraw"),
+      // or a follow-up still going out.
       // Without it (the terminal, older pages) the close goes through as before.
       if ("seen" in b) {
         const card = d.store.get(seg[2]);
@@ -585,7 +586,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         if (b.seen !== null && (typeof b.seen !== "string" || !b.seen)) throw new HttpError(400, "bad_seen", "seen must be a reply id or null");
         const newest = d.store.newestReply(seg[2])?.msg_id ?? null;
         if (newest !== b.seen) throw new HttpError(409, "newer_reply", "a newer reply has come in; read it before closing");
-        if (b.seen !== null && card.state !== "answered") throw new HttpError(409, "not_answered", "the card went back to its agent; it is no longer answered");
+        // Done is about an answer, so the card must still be answered; withdrawing takes back an ask in any state.
+        if (b.seen !== null && b.intent !== "withdraw" && card.state !== "answered") throw new HttpError(409, "not_answered", "the card went back to its agent; it is no longer answered");
         if (d.loop.sending.has(seg[2]) || d.loop.followingUp(seg[2])) throw new HttpError(409, "sending", "a message on this card is going out right now; try again in a moment");
       }
       return json({ card: await d.loop.close(seg[2]) });
