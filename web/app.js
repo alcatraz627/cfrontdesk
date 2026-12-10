@@ -2019,9 +2019,13 @@ async function refresh() {
 
 // keys
 
-// Every surface that opens over the page: the settings window, the small menus, the place picker, the text size
-// menu, the bar's More, and an open card's More.
-const surfaceOpen = () => !!(state.settings || menu.opts || picker.opts || state.showMore || !$('fd-size-menu').hidden || barEl().classList.contains('is-low-open'));
+// The small popups that take the keyboard while open: the menus, the place picker, the text size menu, the bar's
+// More and an open card's More. No page shortcut fires under one.
+const popupOpen = () => !!(menu.opts || picker.opts || state.showMore || !$('fd-size-menu').hidden || barEl().classList.contains('is-low-open'));
+// Every layer that can sit over the open card: the popups, the settings window, the keys and places sheets that
+// take the card's pane, and the hover card. Card shortcuts check this one thing, so none can act on a card
+// the owner cannot see.
+const layerOpen = () => !!(popupOpen() || state.settings || state.showKeys || state.showPlaces || hover.key !== null);
 function move(dir) {
   if (!state.order.length) return;
   const i = state.order.indexOf(state.sel);
@@ -2058,7 +2062,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // While any menu, picker or popover is open, keys belong to it, wherever focus is: no page shortcut fires.
-  if (surfaceOpen() || (t instanceof Element && t.closest('.fd-menu, .fd-more-menu'))) return;
+  if (popupOpen() || (t instanceof Element && t.closest('.fd-menu, .fd-more-menu'))) return;
   const it = state.sel ? findItem(state.sel) : null;
   const k = e.key;
   // A held key must not work through several cards: the owner reads each one first.
@@ -2072,7 +2076,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === '[') stepPlace(-1);
   else if (k === ']') stepPlace(1);
   else if (k === ',' || (k === 's' && !(it && it.stage === 'draft'))) { e.preventDefault(); openSettings(); }
-  else if (!it) return;
+  else if (!it || layerOpen()) return;
   // Enter on a focused button or link presses it; only Enter on a row or the page itself jumps to the follow-up box.
   else if (k === 'Enter' && t instanceof Element && t.closest('button, a[href], select, summary, [role=button], [role=menuitem], [role=tab]')) return;
   else if (k === 'Enter' || k === 'r' || k === 'o') { e.preventDefault(); focusDraft(document.querySelector('[data-draft^="edit:"]') ? 'edit:' + it.card.id : 'detail'); }

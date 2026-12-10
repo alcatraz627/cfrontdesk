@@ -1996,6 +1996,37 @@ def edge_notes(url, browser):
     bad = [t for t in tried if t[1] != "card:r1" or t[2]]
     row("with any menu or picker open, e, u and j leave the open card alone", len(tried) == 5 and not bad, bad or tried)
 
+    # The same holds for a layer that takes the card's place: the keys sheet, however it was opened and wherever focus
+    # sits, and the settings window. The card stays picked behind it, so a key that slipped through would close it.
+    def keys_by_button(page):
+        page.locator("#fd-keys").click()
+        page.locator("#fd-detail .fd-detail-head button[aria-label='Close']").focus()
+
+    def keys_from_more(page):
+        page.locator("#fd-bar-more").click()
+        page.locator("#fd-keys").click()
+    layers = [
+        ("keys sheet from ?, focus on the page", 1440, lambda page: (blur(page), page.keyboard.press("?"))),
+        ("keys sheet from its button, focus on the sheet's Close", 1440, keys_by_button),
+        ("keys sheet from the bar's More", 1024, keys_from_more),
+        ("settings window", 1440, lambda page: (blur(page), page.keyboard.press(","))),
+    ]
+    tried = []
+    for where, width, open_it in layers:
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size="lg" if width == 1024 else "sm")
+        page.locator(".fd-row[data-sel='card:r1']").click()
+        page.wait_for_timeout(450)
+        open_it(page)
+        page.wait_for_timeout(150)
+        up = page.locator("#fd-detail .fd-keys").count() + page.locator(".fd-settings[role=dialog]").count()
+        for k in ("e", "u", "x"):
+            page.keyboard.press(k)
+        page.wait_for_timeout(300)
+        tried.append((where, up, page.evaluate(picked), closes(mode)))
+        ctx.close()
+    bad = [t for t in tried if t[1] != 1 or t[2] != "card:r1" or t[3]]
+    row("with the keys sheet or settings over a picked card, e, u and x leave it alone", len(tried) == 4 and not bad, bad or tried)
+
     # The Use chip caps its name and fades it, so it stays inside the capture box.
     long_place = "/Users/someone/Code/" + "p" * 100
     far = copy.deepcopy(FULL)
