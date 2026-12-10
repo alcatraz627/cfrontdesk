@@ -2138,8 +2138,7 @@ def edge_notes(url, browser):
                 poll(page)
                 lead = text_of(page, "#fd-detail .fd-newest")
                 under = text_of(page, "#fd-detail .fd-earlier-item")
-                if how == "the pane's Done":
-                    shot(page, f"pane-reply-leads-over-note-{case.split()[1]}-{scheme}-1440", full=False)
+                shot(page, f"pane-reply-leads-{case.replace(' ', '-')}-{scheme}-1440", full=False)
                 press(page)
                 page.wait_for_timeout(500)
                 got[(case, how)] = (words in lead, thread[-1]["body"][:20] not in lead, thread[-1]["body"][:20] in under, close_bodies(mode, cid) == [dict(version=version_with(data, cid, thread))], lead[:50])
