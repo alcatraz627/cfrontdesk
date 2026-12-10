@@ -2519,6 +2519,35 @@ def edge_notes(url, browser):
             armed_now = page.locator("#fd-detail .fd-actions button", has_text="Confirm withdraw").count()
             got[(case, how)] = (opened["open"] and opened["inert"] and opened["inMenu"], not strays, closes(mode) == [], armed_now == 0, page.evaluate(picked) == key, not after["open"] or after["inert"], strays)
             ctx.close()
+    # At 1024 an open card dims the work behind it, and a click on that dimmed work closes the card. While a menu or the
+    # place picker is open over the card, the dimmed work is inert: the click closes only the menu or picker, the card
+    # stays open and its answer unread, and the next click closes the card.
+    scrim_opens = (
+        ("the Move picker", lambda page: (page.locator("#fd-detail .fd-morebtn").click(), page.locator(".fd-more-menu [data-act='move']").click())),
+        ("the Copy picker", lambda page: (page.locator("#fd-detail .fd-morebtn").click(), page.locator(".fd-more-menu [data-act='copy']").click())),
+        ("the More menu", lambda page: page.locator("#fd-detail .fd-morebtn").click()),
+    )
+    scrim_got = {}
+    for i, (case, open_it) in enumerate(scrim_opens):
+        scheme = ("dark", "light")[i % 2]
+        ctx, page, mode, errors = open_page(browser, url, width=1024, height=800, scheme=scheme)
+        page.locator(".fd-row[data-sel='card:r1']").click()
+        page.wait_for_timeout(300)
+        open_it(page)
+        page.wait_for_timeout(400)
+        up = page.locator(".fd-picker:not([hidden]), .fd-more-menu:not([hidden])").count()
+        if case == "the Move picker":
+            shot(page, f"move-picker-over-dimmed-work-{scheme}-1024", full=False)
+        page.mouse.click(60, 500)
+        page.wait_for_timeout(300)
+        first = (page.locator(".fd-picker:not([hidden]), .fd-more-menu:not([hidden])").count(), page.locator("#fd-detail").is_visible(), page.evaluate(picked),
+                 [m for m in marks_sent(mode) if m.startswith("card:r1")])
+        page.mouse.click(60, 500)
+        page.wait_for_timeout(300)
+        scrim_got[case] = (up == 1, first[0] == 0, first[1], first[2] == "card:r1", first[3] == [], page.locator("#fd-detail").is_hidden(), first)
+        ctx.close()
+    row("at 1024 a click on the dimmed work under the Move or Copy picker or the More menu closes only that layer; the card stays open and unread, and the next click closes it",
+        len(scrim_got) == 3 and all(all(v[:6]) for v in scrim_got.values()), scrim_got)
     row("with the open card's More menu open, the card behind is inert: Shift+Tab, focus and Enter, or a click never reach its Done or Withdraw",
         len(got) == 6 and all(all(v[:6]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:6])} or got)
 

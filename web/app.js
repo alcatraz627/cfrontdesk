@@ -2098,7 +2098,8 @@ const popupOpen = () => !!(menu.opts || picker.opts || !$('fd-size-menu').hidden
 const layerOpen = () => !!(popupOpen() || state.settings || state.showKeys || state.showPlaces || hover.key !== null);
 // While any menu, picker, sheet or window is open, the parts of the page behind it are inert: no key, click or native
 // button press reaches a card the owner cannot see. The part that holds the open layer stays live, and so do the
-// toasts and the scrim that closes a sheet. The hover card is only a preview, so it leaves the page live.
+// toasts and the scrim that closes a sheet (but not one under a menu or picker). The hover card is only a preview, so
+// it leaves the page live.
 const INERT_PARTS = ['.kit-bar', '#fd-rail', '#fd-main', '#fd-detail', '#fd-modal'];
 function syncInert() {
   const open = [
@@ -2110,6 +2111,9 @@ function syncInert() {
     const part = document.querySelector(sel);
     if (part) part.inert = open.length > 0 && !open.some((layer) => part.contains(layer));
   }
+  // The dimmed work behind an open card closes the card on a click. Under a menu or picker a click there only closes
+  // that, so the card is not closed and marked read by the same click.
+  $('fd-scrim').inert = popupOpen();
 }
 function move(dir) {
   if (!state.order.length) return;
