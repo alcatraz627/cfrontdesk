@@ -2128,6 +2128,39 @@ def edge_notes(url, browser):
         row(f"after a progress update takes the lead, leaving by {leave} still marks the answer the pane drew", "Looking at staging" in lead_now and "card:r1:m9" in marks_sent(mode) and group_of(page, "card:r1") == "read", (lead_now[:40], marks_sent(mode), group_of(page, "card:r1")))
         ctx.close()
 
+    # Opening a folded reply under Earlier on this card draws it, so leaving counts it read. A pane that never drew the
+    # reply leaves it new; opening an older reply never takes the place of a newer one already drawn.
+    unfold = lambda page, words: page.locator("#fd-detail .fd-earlier-item", has_text=words).locator(".fd-earlier-head").click()
+    progress_led = [*saved, entry("r1", "m12", "sent", "user", "And the staging port?", 60), entry("r1", "m13", "progress", "worker-7c", "Looking at staging now.", 5)]
+    newer_led = [*saved, entry("r1", "m12", "sent", "user", "And the staging port?", 60), entry("r1", "m14", "reply", "worker-7c", "Staging is on 4100.", 5)]
+    newest_led = copy.deepcopy(FULL)
+    newest_led["waiting"]["replies"][0]["last"] = newer_led[-1]
+    got = {}
+    # Keep unread and a reopen in the same tab find the thread already loaded, so the pane draws the progress note first.
+    for case, thread, data in (("kept, reopened, unopened", progress_led, FULL), ("kept, reopened, opened", progress_led, FULL), ("older opened", newer_led, newest_led)):
+        THREADS["r1"] = thread
+        try:
+            ctx, page, mode, errors = open_page(browser, url, data=data)
+            page.wait_for_timeout(300)
+            if case.startswith("kept"):
+                blur(page)
+                page.keyboard.press("u")
+                page.wait_for_timeout(200)
+                page.locator(".fd-row[data-sel='card:r1']").click()
+                page.wait_for_timeout(300)
+            if not case.endswith("unopened"):
+                unfold(page, "It listens on 3999")
+                page.wait_for_timeout(150)
+            blur(page)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+            got[case] = ([m for m in marks_sent(mode) if m.startswith("card:r1")], group_of(page, "card:r1"))
+            ctx.close()
+        finally:
+            THREADS["r1"] = saved
+    row("after Keep unread and a reopen, opening the answer folded under Earlier on this card counts it read on leaving; never opened, it stays new; an older one opened never replaces a newer one drawn",
+        got == {"kept, reopened, unopened": ([], "new"), "kept, reopened, opened": (["card:r1:m9"], "read"), "older opened": (["card:r1:m14"], "read")}, got)
+
     # Closing Settings puts focus back on what opened it, or on More when that is now folded away.
     ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, size="lg")
     page.locator("#fd-bar-more").click()

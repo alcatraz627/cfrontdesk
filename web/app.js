@@ -1823,9 +1823,10 @@ function detailBody(it) {
   const lead = at >= 0 ? said[at] : said[said.length - 1];
   const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
-  // The record keeps the newest reply this pane has drawn. A progress note or a follow-up that takes the lead
-  // does not unsee it; only leaving the card clears it.
-  if (lead.kind === 'reply' && lead.msgId) drawn.set(it.key, lead.msgId);
+  // The record keeps the newest reply this pane has drawn, whole in the lead or opened under Earlier on this card.
+  // A progress note or a follow-up that takes the lead does not unsee it; only leaving the card clears it.
+  const drew = said.filter((e) => e.kind === 'reply' && e.msgId && (e === lead || state.earlier.has(e.msgId))).pop();
+  if (drew && said.findIndex((e) => e.msgId === drawn.get(it.key)) < said.indexOf(drew)) drawn.set(it.key, drew.msgId);
   const receipt = it.stage === 'answered' && lead.kind === 'reply' && lead.msgId && it.reply && lead.msgId === it.reply.msgId;
   const newest = lead.kind === 'sent'
     ? html`<div class="fd-turn-you fd-newest">${turnWho(lead)}<div class="fd-said">${md(lead.body)}</div></div>`
