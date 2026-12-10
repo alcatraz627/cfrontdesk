@@ -353,6 +353,8 @@ def cmd_show(args):
     if not AGENT:
         # The owner has now read this card's newest answer, on every screen. The mark matches the page's own.
         last = next((e["msgId"] for e in reversed(data.get("thread") or []) if e.get("kind") == "reply"), "")
+        if not last:
+            return
         try:
             post("/api/reads", {"marks": ["card:%s:%s" % (data["card"]["id"], last)]})
         except DeskError:

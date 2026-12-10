@@ -418,6 +418,19 @@ describe("a receipt that is not an answer", () => {
     expect((await rig.post("/api/cards/r2/close", { seen: newest })).json.card.state).toBe("closed");
   });
 
+  test("a close from a read reply stops once the card has gone back to its agent, and a bodyless close still works", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "r3", verb: "task", text: "check the backups", session: "worker" });
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Backups are fine.", terminal: true });
+    await rig.app.loop.tick();
+    const read = (await rig.get("/api/cards/r3")).json.thread.at(-1).msgId;
+    await rig.post("/api/cards/r3/followup", { text: "And the offsite copy?" });
+    const back = await rig.post("/api/cards/r3/close", { seen: read });
+    expect([back.status, back.json.error.code]).toEqual([409, "not_answered"]);
+    expect((await rig.post("/api/cards/r3/close", undefined)).json.card.state).toBe("closed");
+  });
+
   test("is refused on a card that has no answer", async () => {
     await rig.post("/api/cards", { id: "r2", verb: "task", text: "x" });
     expect((await rig.post("/api/cards/r2/not-answer", { msgId: "m" })).status).toBe(409);
@@ -993,6 +1006,11 @@ describe("what the owner has read", () => {
     await rig.post("/api/reads", { marks: ["card:c1:msg-9"] });
     expect((await rig.get("/api/reads")).json.reads.sort()).toEqual(["ask:msg-4", "card:c1:msg-9"]);
     expect((await rig.get("/api/waiting")).json.reads.sort()).toEqual(["ask:msg-4", "card:c1:msg-9"]);
+  });
+
+  test("a card mark with no reply id is dropped", async () => {
+    expect((await rig.post("/api/reads", { marks: ["card:c2:", "card:c3:msg-1"] })).status).toBe(200);
+    expect((await rig.get("/api/reads")).json.reads).toEqual(["card:c3:msg-1"]);
   });
 
   test("anything but a short list of short marks is refused whole", async () => {

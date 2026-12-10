@@ -599,9 +599,13 @@ describe("choosing where a new card goes", () => {
 describe("reading marks a card read everywhere", () => {
   test("zdesk show marks the newest answer read for the owner, never for an agent", async () => {
     await rig.post("/api/cards", { id: "r1", verb: "task", text: "read me", project: "/work/alpha" });
+    // With no answer yet there is nothing to mark.
+    expect((await desk(["show", "FD-1"])).code).toBe(0);
+    expect((await rig.get("/api/reads")).json.reads).toEqual([]);
+    rig.app.store.addEntry({ cardId: "r1", msgId: "m-7", kind: "reply", from: "worker", body: "Read it.", ts: Date.now() / 1000 });
     await desk(["--as", "worker", "show", "FD-1"]);
     expect((await rig.get("/api/reads")).json.reads).toEqual([]);
     expect((await desk(["show", "FD-1"])).code).toBe(0);
-    expect((await rig.get("/api/reads")).json.reads).toEqual(["card:r1:"]);
+    expect((await rig.get("/api/reads")).json.reads).toEqual(["card:r1:m-7"]);
   });
 });

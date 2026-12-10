@@ -270,6 +270,8 @@ async function body(req: Request): Promise<unknown> {
   // The server lets large bodies in for file uploads; anything read as JSON stays small.
   const raw = await req.text();
   if (raw.length > 256 * 1024) throw new HttpError(413, "too_large", "the request is larger than 256 KB");
+  // A bodyless POST (close, retry and the like) reads as an empty object.
+  if (raw.trim() === "") return {};
   try {
     return JSON.parse(raw);
   } catch {
@@ -573,10 +575,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
-      const b = (await body(req)) as Record<string, unknown>;
-      // A close made from a reply the owner read stops if a newer reply has landed since.
-      if (typeof b.seen === "string" && b.seen && d.store.newestReply(seg[2])?.msg_id !== b.seen) {
-        throw new HttpError(409, "newer_reply", "a newer reply has come in; read it before closing");
+      const b = ((await body(req)) ?? {}) as Record<string, unknown>;
+      // A close made from a reply the owner read stops if a newer reply has landed, or the card went back to its agent.
+      if (typeof b.seen === "string" && b.seen) {
+        if (d.store.newestReply(seg[2])?.msg_id !== b.seen) throw new HttpError(409, "newer_reply", "a newer reply has come in; read it before closing");
+        if (d.store.get(seg[2]).state !== "answered") throw new HttpError(409, "not_answered", "the card went back to its agent; it is no longer answered");
       }
       return json({ card: await d.loop.close(seg[2]) });
     }
@@ -587,7 +590,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // A mark is the page's own short key (card:<id>:<reply id> or ask:<msg id>); anything else is refused whole.
       if (!Array.isArray(marks) || marks.length === 0 || marks.length > 500 || !marks.every((m) => typeof m === "string" && m.length > 0 && m.length < 200 && m.isWellFormed()))
         throw new HttpError(400, "bad_reads", "marks must be 1 to 500 short strings");
-      d.store.markRead(marks);
+      // A card mark with no reply id names nothing the owner read, so it is dropped.
+      d.store.markRead(marks.filter((m) => !/^card:[^:]+:$/.test(m)));
       return json({ ok: true });
     }
 
