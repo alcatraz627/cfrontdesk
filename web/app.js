@@ -625,9 +625,13 @@ function fileList(files) {
     : html`<a class="fd-file" href=${'/api/files/' + f.sha} target="_blank" rel="noopener">${icon('save')}<span class="fd-file-name">${f.name}</span><span class="fd-file-size">${sizeWord(f.size)}</span></a>`)}</div>`;
 }
 async function uploadFile(file) {
-  const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted') }, body: file });
+  const r = await fetch('/api/files', { method: 'POST', headers: { 'x-frontdesk': '1', 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name || 'pasted'), ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: file });
   const j = await r.json();
-  if (!r.ok) throw new Error((j.error && j.error.message) || 'The file was refused.');
+  if (!r.ok) {
+    // A stale page is stopped before it stores a file, and asked to reload, as for any other write.
+    if (r.status === 409 && j.error && j.error.code === 'reload') askReload('Not attached.', 'try again');
+    throw new Error((j.error && j.error.message) || 'The file was refused.');
+  }
   return j.markdown;
 }
 function insertAt(area, text) {

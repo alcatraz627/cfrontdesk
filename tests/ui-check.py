@@ -2594,6 +2594,16 @@ def edge_notes(url, browser):
         (mode.get("refused_build"), posts_to(mode, "cards"), toast(page)))
     ctx.close()
 
+    # An upload is a write too: a stale page is stopped before it stores an image.
+    ctx, page, mode, errors = open_page(browser, url, served_build="a0a0a0a0a0a0")
+    page.wait_for_timeout(300)
+    page.locator(".fd-capture input[type=file]").set_input_files(dict(name="shot.png", mimeType="image/png", buffer=PIXEL))
+    page.wait_for_timeout(500)
+    row("an upload from a page served with an older build is refused and shows Reload",
+        mode.get("refused_build") == ["files"] and not posts_to(mode, "files") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1 and "fd-file:" not in page.locator("#fd-text").input_value(),
+        (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
+    ctx.close()
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)
