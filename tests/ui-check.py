@@ -176,6 +176,23 @@ def serve(page, mode):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(moved=2, into=B)))
             if path.endswith("proposal/file"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(id="prop-20261206-120000-ab", outcome="filed", said="Filed as gcc proposal prop-20261206-120000-ab.")))
+            closing = re.fullmatch(r"cards/([A-Za-z0-9_-]+)/close", path)
+            if closing:
+                # The desk refuses a close made from a reply that is no longer its newest, or from a card that went back
+                # to its agent. "desk" is what the desk holds when it is ahead of the page's last read; the next read
+                # returns it, as the page would see after a poll.
+                cid, got = closing.group(1), json.loads(req.post_data or "{}")
+                desk = mode.get("desk") or mode["data"]
+                if got.get("seen"):
+                    newest = next((r["last"]["msgId"] for r in desk["waiting"]["replies"] if r["card"]["id"] == cid), None)
+                    newest = newest or next((e["msgId"] for e in reversed(THREADS.get(cid, [])) if e["kind"] == "reply"), None)
+                    now_state = next((c["state"] for c in desk["cards"]["cards"] if c["id"] == cid), None)
+                    code = "newer_reply" if newest != got["seen"] else "not_answered" if now_state != "answered" else None
+                    if code:
+                        mode["data"] = desk
+                        return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code=code, message="refused by the stand-in desk"))))
+                if mode.get("fail_close") and cid in mode["fail_close"]:
+                    return route.fulfill(status=500, content_type="application/json", body=json.dumps(dict(error=dict(code="internal", message="The stand-in refused it"))))
             if mode.get("fail_post"):
                 return route.fulfill(status=500, content_type="application/json", body=json.dumps(dict(error=dict(code="internal", message="The stand-in refused it"))))
             body = dict(card=card("new", "note", "x", "held", reason="no-target", project=None, routedTo=None), created=True, ok=True, thread=[])
@@ -1876,6 +1893,78 @@ def edge_notes(url, browser):
     close_btn(page).click()
     page.wait_for_timeout(300)
     row("a poll that changes nothing keeps Close all armed, and the press closes exactly the armed card", "Confirm closing 1" in still and closes(mode) == ["cards/r1/close"], (still, closes(mode)))
+    ctx.close()
+
+    # Every close from an answer names the reply the owner was shown. A correction that landed on the desk after the pane
+    # drew the answer is refused: the card stays open, the pane shows the correction, and the next Done closes it.
+    close_bodies = lambda mode, cid: [q[1] for q in mode["posts"] if q[0] == f"cards/{cid}/close"]
+    # Read without waiting: a card that closed by mistake leaves no pane, and the row says so instead of stopping the check.
+    text_of = lambda page, sel: page.locator(sel).first.inner_text() if page.locator(sel).count() else ""
+    toast = lambda page: text_of(page, "#fd-sent")
+    press_if = lambda loc: loc.first.click(timeout=3000) if loc.count() else None
+    saved = THREADS["r1"]
+    fix = entry("r1", "m10", "reply", "worker-7c", "Correction: it moved to 4000 this morning.", 5)
+    corrected = copy.deepcopy(FULL)
+    corrected["waiting"]["replies"][0]["last"] = fix
+    triggers = {
+        "the pane's Done": (lambda page: press_if(page.locator("#fd-detail [data-act='done']")), "dark"),
+        "e": (lambda page: (page.evaluate("document.activeElement.blur()"), page.keyboard.press("e")), "light"),
+    }
+    for how, (press, scheme) in triggers.items():
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        THREADS["r1"] = [*saved, fix]
+        try:
+            mode["desk"] = corrected
+            press(page)
+            page.wait_for_timeout(500)
+            first = close_bodies(mode, "r1")
+            kept, said, pane = page.evaluate(picked), toast(page), text_of(page, "#fd-detail .fd-newest")
+            shot(page, f"done-newer-reply-toast-open-card-{scheme}-1440", full=False)
+            press(page)
+            page.wait_for_timeout(500)
+            both = close_bodies(mode, "r1")
+        finally:
+            THREADS["r1"] = saved
+        row(f"{how} on an answer whose correction landed after the pane drew it is refused: the card stays open showing the correction, and the next press closes it",
+            first == [dict(seen="m9")] and kept == "card:r1" and "newer reply" in said and "Correction" in pane and both == [dict(seen="m9"), dict(seen="m10")], (first, kept, said, pane[:60], both))
+        ctx.close()
+    # From a row, with another card open, the close names the reply that row shows.
+    THREADS["b1"] = bill_thread
+    two_fixed = copy.deepcopy(two)
+    two_fixed["waiting"]["replies"][1]["last"] = entry("b1", "mb3", "reply", "ledger-2a", "Correction: four times.", 5)
+    ctx, page, mode, errors = open_page(browser, url, data=two)
+    page.wait_for_timeout(300)
+    mode["desk"] = two_fixed
+    quick_done = lambda: page.locator(".fd-row[data-sel='card:b1']").count() and (page.locator(".fd-row[data-sel='card:b1']").hover(), press_if(page.locator(".fd-row[data-sel='card:b1'] button[aria-label='Mark done']")))
+    quick_done()
+    page.wait_for_timeout(500)
+    first, kept, said, still = close_bodies(mode, "b1"), page.evaluate(picked), toast(page), text_of(page, ".fd-row[data-sel='card:b1']")
+    page.wait_for_timeout(500)
+    quick_done()
+    page.wait_for_timeout(500)
+    row("a row's Mark done names the reply the row shows, and a newer one on the desk keeps the card open with it",
+        first == [dict(seen="mb2")] and kept == "card:r1" and "newer reply" in said and "four times" in still and close_bodies(mode, "b1") == [dict(seen="mb2"), dict(seen="mb3")], (first, kept, said, still[:80], close_bodies(mode, "b1")))
+    ctx.close()
+    # A card that went back to its agent after the pane drew its answer is refused too, and the pane shows it is out again.
+    went_back = copy.deepcopy(FULL)
+    went_back["cards"]["cards"][0]["state"] = "claimed"
+    went_back["waiting"]["replies"] = []
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    mode["desk"] = went_back
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("e")
+    page.wait_for_timeout(500)
+    said, kept = toast(page), page.evaluate(picked)
+    no_done = page.locator("#fd-detail [data-act='done']").count() == 0
+    # A card with no reply to name closes as it is.
+    page.locator(".fd-row[data-sel='card:f2']").click()
+    page.keyboard.press("x")
+    page.keyboard.press("x")
+    page.wait_for_timeout(300)
+    row("a close refused because the card went back to its agent leaves it open and out again; a card with no reply closes naming none",
+        close_bodies(mode, "r1") == [dict(seen="m9")] and "back with worker-7c" in said and kept == "card:r1" and no_done and close_bodies(mode, "f2") == [{}], (close_bodies(mode, "r1"), said, kept, no_done, close_bodies(mode, "f2")))
     ctx.close()
 
     # While any menu, popover or dialog is open, card keys do nothing. Each surface is tried on a fresh page with r1 open,

@@ -179,7 +179,7 @@ async function api(path, body, signal) {
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code: j.error && j.error.code });
   return j;
 }
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
@@ -422,10 +422,29 @@ function keepUnread(it) {
   state.keep.add(it.key);
   if (next) select(next); else { deselect(); drawAll(); }
 }
+// Closing an answer names the reply the owner was shown: the one the open pane drew, or the one its row shows.
+// The desk refuses when a newer reply has landed or the card went back to its agent, and a card with no reply
+// closes as it is.
+function closeAnswer(it) {
+  const shown = drawn.get(it.key) || (it.reply && it.reply.msgId) || null;
+  return api('/api/cards/' + it.card.id + '/close', shown ? { seen: shown } : {});
+}
+// Why the desk kept a card open, in the toast's words.
+const notClosedWhy = (it, e) => e.code === 'newer_reply' ? 'A newer reply came in.'
+  : e.code === 'not_answered' ? refWord(it.card) + ' is back with ' + (target(it.card) || 'its agent') + '.'
+  : e.message.replace(/\.?$/, '.');
 function done(it) {
   const next = nextNeeding(it);
   return act(async () => {
-    await api('/api/cards/' + it.card.id + '/close', {});
+    try {
+      await closeAnswer(it);
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      // The card stays open and is read again, so the pane shows what came in.
+      flash('Not closed. ' + notClosedWhy(it, e), true);
+      await loadThread(it.card.id);
+      return;
+    }
     if (state.sel !== it.key) return;
     // Keyboard focus follows the selection, so only one row is ever ringed.
     const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
