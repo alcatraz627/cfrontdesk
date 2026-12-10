@@ -1262,6 +1262,7 @@ function closeAll(list) {
 // holds agrees on that version and still shows it held in that place; any other card stays where it is and is read
 // again. The desk refuses one that changed or is still going out. The toast gives each skipped card its own reason.
 const TOOK = 'an agent took it';
+const EXPIRED = 'it expired';
 const ELSEWHERE = 'it moved to another place';
 const GOING_OUT = 'it is still going out';
 const CHANGED = 'it changed';
@@ -1270,21 +1271,26 @@ function moveAll(drawn, to) {
     let moved = 0;
     const left = [];
     for (const { it, version } of drawn) {
+      const skip = (why) => left.push(refWord(it.card) + ' (' + why + ')');
       const now = findItem(it.key);
-      if (!now || groupOf(now) !== 'held') { left.push(TOOK); continue; }
-      if ((now.card.project || '') !== (it.card.project || '')) { left.push(ELSEWHERE); continue; }
-      if (!readsAgree(now, version)) { left.push(CHANGED); await loadThread(it.card.id); continue; }
+      if (!now || groupOf(now) !== 'held') {
+        // The open lists drop an expired card, so the page asks the desk what became of it before blaming an agent.
+        const fresh = await loadThread(it.card.id);
+        skip((fresh && fresh.card ? fresh.card : now && now.card || {}).state === 'expired' ? EXPIRED : TOOK);
+        continue;
+      }
+      if ((now.card.project || '') !== (it.card.project || '')) { skip(ELSEWHERE); continue; }
+      if (!readsAgree(now, version)) { skip(CHANGED); await loadThread(it.card.id); continue; }
       try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
         if (e.code !== 'changed' && e.code !== 'sending') throw e;
-        left.push(e.code === 'sending' ? GOING_OUT : CHANGED);
+        skip(e.code === 'sending' ? GOING_OUT : CHANGED);
         await loadThread(it.card.id);
       }
     }
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
-    const why = [...new Set(left)];
     const said = [];
     if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
-    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (why.length > 1 ? why.slice(0, -1).join(', ') + ' or ' + why[why.length - 1] : why[0]) + '.');
+    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left[left.length - 1] : left[0]) + '.');
     flash(said.join(' '), !!left.length);
   });
 }

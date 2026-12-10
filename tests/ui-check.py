@@ -1846,6 +1846,8 @@ def redesign_notes(url, browser):
     two_held = copy.deepcopy(FULL)
     two_held["cards"]["cards"].append(card("f7", "note", "The staging database backup runs at night.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
     took = lambda d, cid: [{**c, "state": "claimed", "reason": None, "routedTo": "ledger-2a"} if c["id"] == cid else c for c in d["cards"]["cards"]]
+    # The toast names each skipped card by its number, with its own reason beside it.
+    ref = lambda d, cid: "FD-%d" % next(c for c in d["cards"]["cards"] if c["id"] == cid)["ref"]
 
     def picked(d, pane=None):
         """Open the picker over d (a held place's button, or the pane's), return the page and mode, ready to pick A."""
@@ -1877,7 +1879,7 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("Send to another place leaves a card an agent took while the picker was open, and moves the rest on their drawn versions",
-        posts_to(mode, "cards/f4/move") == [] and posts_to(mode, "cards/f7/move") == [("cards/f7/move", {"project": A, "version": version_of(two_held, "f7")})] and "Moved 1 card to alpha." in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-3:], said))
+        posts_to(mode, "cards/f4/move") == [] and posts_to(mode, "cards/f7/move") == [("cards/f7/move", {"project": A, "version": version_of(two_held, "f7")})] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f4')} (an agent took it)." in said, (mode["posts"][-3:], said))
     shot(page, "held-move-partial-dark-1440", full=False)
     ctx.close()
 
@@ -1888,7 +1890,7 @@ def redesign_notes(url, browser):
     poll(page, mode, all_gone)
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
-    row("when every card in the place was taken nothing moves and the toast says none moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 2 cards where they are: an agent took it." in said, (mode["posts"][-2:], said))
+    row("when every card in the place was taken nothing moves and the toast says none moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and f"Left 2 cards where they are: {ref(two_held, 'f4')} (an agent took it) and {ref(two_held, 'f7')} (an agent took it)." in said, (mode["posts"][-2:], said))
     ctx.close()
 
     # The card changed on the desk before the page read it again: the desk refuses on the drawn version, and the toast counts it.
@@ -1899,7 +1901,7 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("a held card that changed on the desk while the picker was open is refused on its drawn version and counted as left",
-        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it changed." in said, (mode["posts"][-3:], said))
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f7')} (it changed)." in said, (mode["posts"][-3:], said))
     ctx.close()
 
     # The open card's own Send to another place has the same guard. An open held card an agent already tried (f8) has no
@@ -1912,7 +1914,7 @@ def redesign_notes(url, browser):
     poll(page, mode, tried_gone)
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
-    row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-2:], said))
+    row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and f"Left 1 card where it is: {ref(tried, 'f8')} (an agent took it)." in said, (mode["posts"][-2:], said))
     ctx.close()
     ctx, page, mode = picked(tried, pane="f8")
     pick_a(page)
@@ -1939,7 +1941,7 @@ def redesign_notes(url, browser):
             pick_a(page)
             said = page.locator("#fd-sent").inner_text()
             row(f"a held card whose thread read is newer than its list entry is not moved from {how}, and the toast says it changed (Z2)",
-                not posts_to(mode, "cards/f8/move") and ("Moved" not in said) == (how == "its own button") and "Left 1 card where it is: it changed." in said, (mode["posts"][-2:], said))
+                not posts_to(mode, "cards/f8/move") and ("Moved" not in said) == (how == "its own button") and f"Left 1 card where it is: {ref(tried, 'f8')} (it changed)." in said, (mode["posts"][-2:], said))
             ctx.close()
     finally:
         THREADS.pop("f8", None)
@@ -1951,14 +1953,14 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("an open held card whose first send is going out is left, the toast says so, and nothing is reported moved (Z3)",
-        len(posts_to(mode, "cards/f8/move")) == 1 and "Moved" not in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-2:], said))
+        len(posts_to(mode, "cards/f8/move")) == 1 and "Moved" not in said and f"Left 1 card where it is: {ref(tried, 'f8')} (it is still going out)." in said, (mode["posts"][-2:], said))
     ctx.close()
     ctx, page, mode = picked(two_held)
     mode["sending"] = {"f4"}
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("in a held place's move one card going out is left and the other still moves (Z3)",
-        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-3:], said))
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and f"Left 1 card where it is: {ref(two_held, 'f4')} (it is still going out)." in said, (mode["posts"][-3:], said))
     ctx.close()
 
     # Z4: every skipped card is given its own reason: an agent took it, it was refiled to another place (still held,
@@ -1966,8 +1968,12 @@ def redesign_notes(url, browser):
     four = copy.deepcopy(two_held)
     four["cards"]["cards"].append(card("f9", "note", "The staging queue drains at six.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
     four["cards"]["cards"].append(card("f10", "note", "The staging cache is warm.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
+    # f11 expires on the desk: the open lists drop it, and only a read of the card says what became of it.
+    four["cards"]["cards"].append(card("f11", "note", "The staging certificate renews on Friday.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0, expires=NOW + 60))
     after = copy.deepcopy(four)
-    after["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in took(after, "f4")]
+    after["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in took(after, "f4") if c["id"] != "f11"]
+    desk_after = copy.deepcopy(after)
+    desk_after["cards"]["cards"].append({**next(c for c in four["cards"]["cards"] if c["id"] == "f11"), "state": "expired", "reason": None})
     refiled = copy.deepcopy(two_held)
     refiled["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in refiled["cards"]["cards"]]
     ctx, page, mode = picked(two_held)
@@ -1975,7 +1981,7 @@ def redesign_notes(url, browser):
     pick_a(page)
     said = page.locator("#fd-sent").inner_text()
     row("a held card refiled to another place while the picker was open is left, and the toast says it moved, not that an agent took it (Z4)",
-        posts_to(mode, "cards/f7/move") == [] and "Left 1 card where it is: it moved to another place." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
+        posts_to(mode, "cards/f7/move") == [] and f"Left 1 card where it is: {ref(two_held, 'f7')} (it moved to another place)." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
     ctx.close()
     for scheme in ("dark", "light"):
         ctx, page, mode, errors = open_page(browser, url, data=four, scheme=scheme)
@@ -1983,12 +1989,14 @@ def redesign_notes(url, browser):
         page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
         page.wait_for_timeout(200)
         mode["sending"] = {"f9"}
+        mode["desk"] = desk_after
         poll(page, mode, after)
         pick_a(page)
         said = page.locator("#fd-sent").inner_text()
         if scheme == "dark":
-            row("a held place's move with four fates says each skipped card's own reason and moves the fourth (Z4)",
-                "Moved 1 card to alpha." in said and "Left 3 cards where they are:" in said and "an agent took it" in said and "it moved to another place" in said and "it is still going out" in said and posts_to(mode, "cards/f10/move") == [("cards/f10/move", {"project": A, "version": version_of(after, "f10")})] and not posts_to(mode, "cards/f4/move") and not posts_to(mode, "cards/f7/move"), (mode["posts"][-3:], said))
+            fates = [f"{ref(four, 'f4')} (an agent took it)", f"{ref(four, 'f7')} (it moved to another place)", f"{ref(four, 'f9')} (it is still going out)", f"{ref(four, 'f11')} (it expired)"]
+            row("a held place's move with five fates names each skipped card with its own reason, an expired card as expired, and moves the fifth (Z4)",
+                "Moved 1 card to alpha." in said and "Left 4 cards where they are:" in said and all(f in said for f in fates) and said.count("(") == 4 and posts_to(mode, "cards/f10/move") == [("cards/f10/move", {"project": A, "version": version_of(after, "f10")})] and not posts_to(mode, "cards/f4/move") and not posts_to(mode, "cards/f7/move") and not posts_to(mode, "cards/f11/move"), (mode["posts"][-3:], said))
         shot(page, f"held-move-mixed-{scheme}-1440", full=False)
         ctx.close()
 
