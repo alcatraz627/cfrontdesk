@@ -1244,11 +1244,26 @@ function closeAll(list) {
     else if (said.length) flash(said.join(' '), !!failed.length);
   });
 }
-// Held cards of one place go to another place together, through the same picker as Move.
-function moveAll(list, to) {
+// Held cards of one place go to another place together, through the same picker as Move. `drawn` is each card with
+// its version as the owner saw it when the picker opened. A card an agent has taken since is not held in that place
+// any more, so it stays where it is; the desk refuses one that changed in any other way. The toast counts both.
+function moveAll(drawn, to) {
   return act(async () => {
-    for (const it of list) await api('/api/cards/' + it.card.id + '/move', { project: to.project });
-    flash('Moved ' + list.length + (list.length === 1 ? ' card' : ' cards') + ' to ' + baseName(to.project) + '.');
+    let moved = 0;
+    const left = [];
+    for (const { it, version } of drawn) {
+      const now = findItem(it.key);
+      if (!now || groupOf(now) !== 'held' || (now.card.project || '') !== (it.card.project || '')) { left.push('an agent took it'); continue; }
+      try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
+        if (e.code !== 'changed') throw e;
+        left.push('it changed');
+      }
+    }
+    const cards = (k) => k + (k === 1 ? ' card' : ' cards');
+    const said = [];
+    if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
+    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + [...new Set(left)].join(' or ') + '.');
+    flash(said.join(' '), !!left.length);
   });
 }
 
@@ -1316,7 +1331,7 @@ function listView(items) {
       return html`<div class="fd-heldplace" data-held=${path} key=${'held:' + path} style=${hueStyle(path)}>
         <p class="fd-heldhead">${tile(path || null, 'is-small')}<b>${path ? slug(path) : 'Unsorted'}</b>${!p || !p.live.length ? html`<span class="fd-nolive">No agent running</span>` : null}</p>
         ${lines(list, true)}
-        <button type="button" class="kit-btn fd-pill fd-heldmove" data-act="held-move" onClick=${(e) => placePicker(e.currentTarget, { title: 'Send ' + (list.length === 1 ? '1 card' : list.length + ' cards') + ' to', exclude: path ? [path] : [], current: null, onPick: (to) => to && moveAll(list, to) })}>${icon('move')}<span>Send to another place</span></button>
+        <button type="button" class="kit-btn fd-pill fd-heldmove" data-act="held-move" onClick=${(e) => { const drawn = list.map((it) => ({ it, version: drawnVersion(it) })); placePicker(e.currentTarget, { title: 'Send ' + (list.length === 1 ? '1 card' : list.length + ' cards') + ' to', exclude: path ? [path] : [], current: null, onPick: (to) => to && moveAll(drawn, to) }); }}>${icon('move')}<span>Send to another place</span></button>
       </div>`;
     })}</div>`));
   }
@@ -1883,7 +1898,11 @@ function detailBody(it) {
   // An answer goes straight under the actions; its kind, place and state wait below it.
   const head = it.stage === 'answered' ? [] : [meta, where];
   const held = groupOf(it) === 'held';
-  const elsewhere = (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll([it], to) });
+  // The version is taken when the picker opens: that is the card the owner was looking at.
+  const elsewhere = (e) => {
+    const drawn = [{ it, version: drawnVersion(it) }];
+    placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll(drawn, to) });
+  };
   // A card never sent can still be rewritten: a draft, an unsorted card, or one held for want of a live agent.
   const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
   if (unsent) return [...head, html`<${Editor} it=${it} more=${held ? button('Send to another place', 'move', elsewhere, { cls: 'fd-send', act: 'send-elsewhere' }) : null}/>`, html`<${ProposalPanel} card=${card}/>`];

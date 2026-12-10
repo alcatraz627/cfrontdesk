@@ -218,6 +218,17 @@ def serve(page, mode):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(moved=2, into=B)))
             if path.endswith("proposal/file"):
                 return route.fulfill(content_type="application/json", body=json.dumps(dict(id="prop-20261206-120000-ab", outcome="filed", said="Filed as gcc proposal prop-20261206-120000-ab.")))
+            # The desk's move (src/http.ts): a move that names a version is refused 409 `changed` when the card has changed
+            # since (an agent took it). A "desk" the test sets is what the desk holds when it is ahead of the page's last read.
+            moving = re.fullmatch(r"cards/([A-Za-z0-9_-]+)/move", path)
+            if moving and "version" in json.loads(req.post_data or "{}"):
+                desk = mode.get("desk") or mode["data"]
+                v = json.loads(req.post_data or "{}")["version"]
+                if not isinstance(v, int) or isinstance(v, bool):
+                    return route.fulfill(status=400, content_type="application/json", body=json.dumps(dict(error=dict(code="bad_version", message="version must be the card's version number"))))
+                if v != version_of(desk, moving.group(1)):
+                    mode["data"] = desk
+                    return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="changed", message="the card changed since you looked; read it again before moving it"))))
             closing = re.fullmatch(r"cards/([A-Za-z0-9_-]+)/close", path)
             if closing:
                 # The desk's close rules (src/http.ts): version is the card as the owner's screen drew it, and must be
@@ -1505,7 +1516,7 @@ def redesign_notes(url, browser):
     order_after, lit_after = ordered(), lit()
     page.keyboard.press("Enter")
     page.wait_for_timeout(300)
-    row("a poll that reorders an open place picker keeps the highlight on the same place", order_before == [A, GAMMA] and order_after == [GAMMA, A] and lit_before == GAMMA == lit_after and posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": GAMMA})], (order_before, lit_before, order_after, lit_after, mode["posts"][-1:]))
+    row("a poll that reorders an open place picker keeps the highlight on the same place", order_before == [A, GAMMA] and order_after == [GAMMA, A] and lit_before == GAMMA == lit_after and posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": GAMMA, "version": version_of(before, "f4")})], (order_before, lit_before, order_after, lit_after, mode["posts"][-1:]))
     ctx.close()
 
     # The picker acts only on the place that was highlighted: if a poll takes it away, Enter does nothing until a new pick.
@@ -1771,7 +1782,7 @@ def redesign_notes(url, browser):
     held.locator(f"[data-held='{B}'] [data-act='held-move']").click()
     page.locator(f".fd-picker [data-pick='{A}']").click()
     page.wait_for_timeout(300)
-    row("Send to another place moves a held place's cards together", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A})], mode["posts"][-2:])
+    row("Send to another place moves a held place's cards together", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A, "version": version_of(stale, "f4")})], mode["posts"][-2:])
     ctx.close()
 
     # An open held card that was never sent keeps its editor, as on main, with Send to another place beside Save; one an
@@ -1801,6 +1812,91 @@ def redesign_notes(url, browser):
     page.locator(".fd-row[data-sel='card:f4']").click()
     page.wait_for_timeout(300)
     shot(page, "held-editor-light-1440", full=False)
+    ctx.close()
+
+    # Send to another place moves only what is still held in that place when the pick is made, each card on the version
+    # the owner saw when the picker opened. An agent can take a card, or the card can change, while the picker is open. Y2.
+    two_held = copy.deepcopy(FULL)
+    two_held["cards"]["cards"].append(card("f7", "note", "The staging database backup runs at night.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
+    took = lambda d, cid: [{**c, "state": "claimed", "reason": None, "routedTo": "ledger-2a"} if c["id"] == cid else c for c in d["cards"]["cards"]]
+
+    def picked(d, pane=None):
+        """Open the picker over d (a held place's button, or the pane's), return the page and mode, ready to pick A."""
+        c, pg, md, errs = open_page(browser, url, data=d)
+        pg.wait_for_timeout(300)
+        if pane:
+            pg.locator(f".fd-row[data-sel='card:{pane}']").click()
+            pg.wait_for_timeout(200)
+            pg.locator("#fd-detail [data-act='send-elsewhere']").click()
+        else:
+            pg.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+        pg.wait_for_timeout(200)
+        return c, pg, md
+
+    def poll(pg, md, d):
+        md["data"] = d
+        pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        pg.wait_for_timeout(400)
+
+    def pick_a(pg):
+        pg.locator(f".fd-picker [data-pick='{A}']").click()
+        pg.wait_for_timeout(400)
+
+    # An agent takes one of two held cards while the picker is open: only the other moves, with its version.
+    ctx, page, mode = picked(two_held)
+    gone = copy.deepcopy(two_held)
+    gone["cards"]["cards"] = took(gone, "f4")
+    poll(page, mode, gone)
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("Send to another place leaves a card an agent took while the picker was open, and moves the rest on their drawn versions",
+        posts_to(mode, "cards/f4/move") == [] and posts_to(mode, "cards/f7/move") == [("cards/f7/move", {"project": A, "version": version_of(two_held, "f7")})] and "Moved 1 card to alpha." in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-3:], said))
+    shot(page, "held-move-partial-dark-1440", full=False)
+    ctx.close()
+
+    # Every card taken: nothing moves, and the toast says so instead of claiming a move.
+    ctx, page, mode = picked(two_held)
+    all_gone = copy.deepcopy(two_held)
+    all_gone["cards"]["cards"] = took({**all_gone, "cards": dict(cards=took(all_gone, "f4"))}, "f7")
+    poll(page, mode, all_gone)
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("when every card in the place was taken nothing moves and the toast says none moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 2 cards where they are: an agent took it." in said, (mode["posts"][-2:], said))
+    ctx.close()
+
+    # The card changed on the desk before the page read it again: the desk refuses on the drawn version, and the toast counts it.
+    ctx, page, mode = picked(two_held)
+    ahead = copy.deepcopy(two_held)
+    next(c for c in ahead["cards"]["cards"] if c["id"] == "f7")["text"] = "The staging database backup runs in the morning."
+    mode["desk"] = ahead
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("a held card that changed on the desk while the picker was open is refused on its drawn version and counted as left",
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it changed." in said, (mode["posts"][-3:], said))
+    ctx.close()
+
+    # The open card's own Send to another place has the same guard.
+    ctx, page, mode = picked(two_held, pane="f4")
+    poll(page, mode, gone)
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("an open held card an agent took while its picker was open is not moved", not [q for q in mode["posts"] if q[0].endswith("/move")] and "Moved" not in said and "Left 1 card where it is: an agent took it." in said, (mode["posts"][-2:], said))
+    ctx.close()
+    ctx, page, mode = picked(two_held, pane="f4")
+    pick_a(page)
+    row("an open held card that is still held moves on its drawn version", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A, "version": version_of(two_held, "f4")})] and "Moved 1 card to alpha." in page.locator("#fd-sent").inner_text(), mode["posts"][-2:])
+    ctx.close()
+
+    # The held-group move toast after one card was taken, in the light theme.
+    ctx, page, mode, errors = open_page(browser, url, data=two_held, scheme="light")
+    page.wait_for_timeout(300)
+    page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+    page.wait_for_timeout(200)
+    mode["data"] = gone
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(400)
+    pick_a(page)
+    shot(page, "held-move-partial-light-1440", full=False)
     ctx.close()
 
     # The rail lists places in use, busiest first, with quiet ones folded and one live dot each.
