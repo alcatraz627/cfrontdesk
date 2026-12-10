@@ -196,7 +196,9 @@ export class IpcBus implements Bus {
       if (code === "no_origin" || code === "unauthorized") return NO_SIGNS;
       if (code !== "wrong_verb") throw e;
     }
-    let answers = false;
+    // With no question in hand, the page asks whether to sign answers at all; the source says. Each answer is
+    // then checked against the running broker with its real question before it goes out signed.
+    let answers = question ? false : await this.clientSignsTerminal();
     if (question) {
       // A real parent reaches the verifier. Only the terminal-aware verifier rejects this field's type
       // before looking up the key. The expired probe has no usable signature on either broker.
@@ -222,6 +224,18 @@ export class IpcBus implements Bus {
     const mod = (await import(file)) as { cardSignedBytes?: (c: Record<string, unknown>) => string };
     try {
       return !!mod.cardSignedBytes && mod.cardSignedBytes({ id: "probe", verb: "followup", parent: "probe-parent", project: null, session: null, text: "", created: 0, expires: 0, nonce: "n" }).includes('"parent":"probe-parent"');
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the claude-ipc source in use signs that an answer settles its question. */
+  private async clientSignsTerminal(): Promise<boolean> {
+    const file = join(this.cfg.ipcSrc, "ownerCard.ts");
+    if (!existsSync(file)) return false;
+    const mod = (await import(file)) as { cardSignedBytes?: (c: Record<string, unknown>) => string };
+    try {
+      return !!mod.cardSignedBytes && mod.cardSignedBytes({ id: "probe", verb: "answer", parent: "p", terminal: true, project: null, session: null, text: "", created: 0, expires: 0, nonce: "n" }).includes('"terminal":true');
     } catch {
       return false;
     }

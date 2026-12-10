@@ -689,6 +689,8 @@ describe("what the running broker can check", () => {
     expect((await bus.signs("question")).answers).toBe(false);
     recognizesTerminal = true;
     expect((await bus.signs("question")).answers).toBe(true);
+    // With no question in hand the page still learns to sign answers, from a source that signs terminal.
+    expect((await bus.signs()).answers).toBe(true);
   });
 
   test("a transport failure during capability detection can be retried immediately", async () => {
