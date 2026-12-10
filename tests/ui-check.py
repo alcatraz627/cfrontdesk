@@ -333,6 +333,17 @@ def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", d
     return ctx, page, mode, errors
 
 
+def second_tab(ctx, url, mode):
+    """Another tab of the same browser (it shares storage with the first and hears its storage events), on the same stand-in desk."""
+    page = ctx.new_page()
+    serve(page, mode)
+    page.route(url, lambda route: route.fulfill(response=(got := route.fetch()), body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + mode.get("build", BUILD), got.text())))
+    page.goto(url)
+    page.wait_for_selector(".fd-row")
+    page.wait_for_timeout(80)
+    return page
+
+
 def shot(page, name, full=True):
     if OUT:
         OUT.mkdir(parents=True, exist_ok=True)
@@ -2748,6 +2759,72 @@ def edge_notes(url, browser):
         ctx.close()
     row("with storage full, words typed in a box are still there after leaving the card and coming back",
         all(v[0] for v in full_storage.values()), {k: v for k, v in full_storage.items() if not v[0]} or sorted(full_storage))
+
+    # A draft ends only for the words that went out, in every tab. Two tabs on one card: a send from the first empties the
+    # second's box, so the same words cannot go out twice, and a second tab whose box holds anything else keeps it.
+    send_btn = "#fd-detail .fd-reply-foot .fd-send"
+    two_tabs = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        other = second_tab(ctx, url, mode)
+        words = "Check the staging port as well"
+        open_row("card:f2")(page)
+        page.locator(follow_box).fill(words)
+        open_row("card:f2")(other)
+        shows = other.locator(follow_box).input_value() == words
+        page.locator(send_btn).click()
+        page.wait_for_timeout(500)
+        emptied = other.locator(follow_box).input_value()
+        locked = other.locator(send_btn).is_disabled()
+        other.locator(follow_box).press("Control+Enter")
+        other.wait_for_timeout(300)
+        went = [q[1]["text"] for q in posts_to(mode, "cards/f2/followup")]
+        shot(other, f"drafts-two-tabs-{scheme}-1440", full=False)
+        # The second tab changed the words before the first sent them: it keeps what it holds.
+        open_row("card:r1")(page)
+        page.locator(follow_box).fill("Second words")
+        open_row("card:r1")(other)
+        other.locator(follow_box).fill("Second words, and more from this tab")
+        page.locator(send_btn).click()
+        page.wait_for_timeout(500)
+        kept = other.locator(follow_box).input_value()
+        two_tabs[scheme] = (shows and emptied == "" and locked and went == [words] and kept == "Second words, and more from this tab" and not errors, shows, emptied, locked, went, kept)
+        ctx.close()
+    row("words sent from one tab leave the same box in another tab and cannot be sent twice, and a box holding other words keeps them",
+        all(v[0] for v in two_tabs.values()), {k: v for k, v in two_tabs.items() if not v[0]} or sorted(two_tabs))
+
+    # A save or a send clears the draft only for the words it carried: words written while it was out stay, in the page
+    # and after a reload. Three boxes: the card editor's Save, a follow-up, and filing a proposal.
+    late = {}
+    for name, hold, open_box, field, first, then in (
+        ("editor", "/edit", open_row("card:f4"), "#fd-detail textarea[data-keeps='edit']", "Original", "Original, then a revision"),
+        ("follow-up", "/followup", open_row("card:f2"), follow_box, "Original", "Original, then a revision"),
+        ("proposal", "/file", open_proposal, "[data-draft='prop-title:r1']", "Original title", "Original title, then a revision"),
+    ):
+        ctx, page, mode, errors = open_page(browser, url, hold=hold)
+        page.wait_for_timeout(300)
+        try:
+            open_box(page)
+            page.locator(field).fill(first)
+            {"editor": lambda: page.locator("#fd-detail .fd-actions button", has_text="Save").click(),
+             "follow-up": lambda: page.locator(send_btn).click(),
+             "proposal": lambda: page.locator("#fd-detail [data-act='proposal-file']").click()}[name]()
+            for _ in range(40):
+                if "held" in mode:
+                    break
+                page.wait_for_timeout(50)
+            page.locator(field).fill(then)
+            route, _ = mode.pop("held")
+            route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True, said="Filed.")))
+            page.wait_for_timeout(400)
+            reload_page(page)
+            open_box(page)
+            late[name] = (page.locator(field).input_value() == then, page.locator(field).input_value())
+        except Exception as e:
+            late[name] = (False, repr(e)[:160])
+        ctx.close()
+    row("a save, a send or a filing that comes back late clears only the words it carried, and newer words survive a reload",
+        all(v[0] for v in late.values()), late)
 
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})

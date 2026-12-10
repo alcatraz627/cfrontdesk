@@ -98,14 +98,38 @@ function draftRead(box, id) {
   if (drafts.has(k)) return drafts.get(k);
   try { return localStorage.getItem(k) || ''; } catch (e) { return ''; }
 }
+// Returns whether storage took the change, so a caller moving words in from elsewhere knows when to let go of the old copy.
 function draftWrite(box, id, text) {
   const k = draftKey(box, id);
   const has = !!(text && text.trim());
   if (has) drafts.set(k, text); else drafts.delete(k);
-  try { if (has) localStorage.setItem(k, text); else localStorage.removeItem(k); } catch (e) { /* private mode */ }
+  try { if (has) localStorage.setItem(k, text); else localStorage.removeItem(k); return true; } catch (e) { return false; }
 }
 const draftDrop = (box, id) => draftWrite(box, id, '');
-
+// A send or a save ends the draft only for the words that went out; words written while it was on its way stay.
+// Storage is held to the same test as memory, so words another tab wrote there are never taken out with these.
+function draftDropIf(box, id, sent) {
+  const k = draftKey(box, id);
+  if (drafts.get(k) === sent) drafts.delete(k);
+  try { if (localStorage.getItem(k) === sent) localStorage.removeItem(k); } catch (e) { /* private mode */ }
+}
+// A draft ended in another tab (its words were sent there) is gone here too, and an open box still showing exactly
+// those words lets them go. A box holding anything else keeps it.
+const draftWatchers = new Map();
+function draftWatch(box, id, onGone) {
+  const k = draftKey(box, id);
+  if (!draftWatchers.has(k)) draftWatchers.set(k, new Set());
+  draftWatchers.get(k).add(onGone);
+  return () => draftWatchers.get(k).delete(onGone);
+}
+window.addEventListener('storage', (e) => {
+  if (!e.key || !e.key.startsWith(DRAFTS) || e.newValue !== null || !e.oldValue) return;
+  const mine = drafts.get(e.key);
+  if (mine === e.oldValue) drafts.delete(e.key);
+  // Words this tab holds that are not the ones sent go back into storage, where the removal took them out.
+  else if (mine) { try { localStorage.setItem(e.key, mine); } catch (err) { /* private mode */ } }
+  for (const onGone of draftWatchers.get(e.key) || []) onGone(e.oldValue);
+});
 const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
@@ -746,7 +770,7 @@ async function submit(asDraft) {
       flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
     } catch (e) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
-      // A desk newer than this page refuses with `reload`; with some sent, the toast counts what went and what is still in the box.
+      // A desk newer than this page refuses with `reload`; with some gone, the toast counts what went and what is still in the box.
       if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' sent. ' + (all.length - done) + ' still in the box.', 'send the rest'); }
       else flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
@@ -956,7 +980,11 @@ function drawPicker() {
 // rename is made or the owner gives it up. Words equal to the current name are nothing to keep.
 const nameDraft = (p) => { const kept = draftRead('place-name', p.path); return kept && kept !== p.slug ? kept : p.slug; };
 const nameTyped = (p) => (e) => draftWrite('place-name', p.path, e.currentTarget.value === p.slug ? '' : e.currentTarget.value);
-const renamePlace = (p, name, then) => act(async () => { await api('/api/places', { path: p.path, name }); draftDrop('place-name', p.path); if (then) then(); });
+const renamePlace = (p, name, then) => act(async () => {
+  await api('/api/places', { path: p.path, name });
+  if (draftRead('place-name', p.path).trim() === name) draftDrop('place-name', p.path);
+  if (then) then();
+});
 function RenameField({ p }) {
   const field = useRef(null);
   useLayoutEffect(() => { field.current.focus(); field.current.select(); }, []);
@@ -1692,6 +1720,13 @@ function ReplyBox({ box, id, placeholder, label, send }) {
     const kept = draftRead(box, id);
     area.current.value = kept;
     setBlank(kept.trim() === '');
+    // The same words sent from another tab leave this box too, so they cannot go out twice.
+    return draftWatch(box, id, (gone) => {
+      if (!area.current || area.current.value !== gone) return;
+      area.current.value = '';
+      setBlank(true);
+      writer.onInput();
+    });
   }, []);
   const typed = () => { draftWrite(box, id, area.current.value); setBlank(area.current.value.trim() === ''); writer.onInput(); };
   const go = async () => {
@@ -1702,7 +1737,7 @@ function ReplyBox({ box, id, placeholder, label, send }) {
     try { await send(sent.trim()); }
     catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
     // Only what was sent is cleared: a newer message written while this one was out stays.
-    if (draftRead(box, id) === sent) draftDrop(box, id);
+    draftDropIf(box, id, sent);
     if (area.current && area.current.value === sent) { area.current.value = ''; setBlank(true); }
     // The box may have closed while the message was out; the desk still reads the change straight away.
     refresh();
@@ -1796,8 +1831,13 @@ function Editor({ it }) {
     else if (kept) draftDrop('edit', card.id);
   }, []);
   const typed = () => { draftWrite('edit', card.id, area.current.value === card.text ? '' : area.current.value); writer.onInput(); };
-  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftDrop('edit', card.id); });
-  const sendNow = () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.current.value }); await api('/api/cards/' + card.id + '/send', {}); draftDrop('edit', card.id); });
+  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftDropIf('edit', card.id, patch.text); });
+  const sendNow = () => act(async () => {
+    const text = area.current.value;
+    await api('/api/cards/' + card.id + '/edit', { text });
+    await api('/api/cards/' + card.id + '/send', {});
+    draftDropIf('edit', card.id, text);
+  });
   const keys = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.current.value }); }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && it.stage === 'draft') { e.preventDefault(); sendNow(); }
@@ -1870,11 +1910,14 @@ async function draftIt(card) {
   } catch (e) { if (state.proposal) setProposal({ phase: 'pick', error: e.message }); }
 }
 async function fileIt(card) {
+  // What the fields hold now is the kept draft, so it is what goes out and what a later change is told apart from.
+  proposalKeep(card.id);
+  const sent = draftRead('proposal', card.id);
   const draft = proposalFields(card.id);
   setProposal({ phase: 'filing', error: null, draft });
   try {
     const r = await api('/api/cards/' + card.id + '/proposal/file', draft);
-    draftDrop('proposal', card.id);
+    draftDropIf('proposal', card.id, sent);
     state.proposal = null;
     flash(r.said);
     drawAll();
