@@ -350,6 +350,7 @@ textarea.is-drop { outline: 2px dashed var(--brand); outline-offset: 2px; }
 .fd-reply-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--gap-2); padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface); border-radius: 0 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px); }
 .fd-err { margin: 0; flex: 1; font-size: var(--fd-small); color: var(--err-line); }
 .fd-err:empty { display: none; }
+.fd-unsaved { flex: 0 1 auto; min-width: 0; margin: 0 4px; font-size: var(--fd-small); line-height: 1.2; color: var(--text-2); text-align: right; }
 .fd-label { margin: var(--gap-1) 0 0; font-size: var(--fd-micro); font-weight: 600; color: var(--text-2); }
 .fd-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .fd-chip { border: 1px solid var(--border); background: var(--bg); white-space: normal; text-align: left; }

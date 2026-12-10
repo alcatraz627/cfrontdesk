@@ -203,18 +203,6 @@ def serve(page, mode):
             # A read mark names an agent's question, or a card and the reply id the owner was shown; anything else is a bug, in any row.
             if path == "reads":
                 BAD_MARKS.extend(m for m in json.loads(req.post_data or "{}").get("marks", []) if not re.fullmatch(r"ask:.+|card:[^:]+:.+", m))
-            # The desk's duplicate rule (src/http.ts): the same follow-up or answer on the same card or question as one it
-            # took, and a proposal already filed from the card, are refused 409 `duplicate`. A send held back counts as taken.
-            dup = re.fullmatch(r"cards/[A-Za-z0-9_-]+/(?:followup|proposal/file)|inbound/[^/]+/reply", path)
-            if dup:
-                got = json.loads(req.post_data or "{}")
-                said = (path, got.get("text", "").strip() if "text" in got else json.dumps(got, sort_keys=True))
-                taken = mode.setdefault("taken", set())
-                if said in taken:
-                    mode.setdefault("duplicates", []).append(path)
-                    return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="duplicate", message="these words were just sent on this card"))))
-                if not mode.get("fail_post") and not (mode.get("conflict") and path.endswith(mode["conflict"])):
-                    taken.add(said)
             # A test can hold back the answer to one kind of write, to act on the page while it is out.
             if mode.get("hold") and path.endswith(mode["hold"]):
                 mode["held"] = (route, json.loads(req.post_data or "{}"))
@@ -346,7 +334,7 @@ def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", d
 
 
 def second_tab(ctx, url, mode):
-    """Another tab of the same browser (it shares storage with the first and hears its storage events), on the same stand-in desk."""
+    """Another tab of the same browser (it shares local storage with the first, and has its own session storage), on the same stand-in desk."""
     page = ctx.new_page()
     serve(page, mode)
     page.route(url, lambda route: route.fulfill(response=(got := route.fetch()), body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + mode.get("build", BUILD), got.text())))
@@ -2715,15 +2703,16 @@ def edge_notes(url, browser):
         for box in boxes:
             ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
             page.wait_for_timeout(300)
-            # A draft is kept as one copy per tab, under its key and the tab's name.
-            stored_raw = lambda: page.evaluate("k => Object.keys(localStorage).filter(x => x === k || x.startsWith(k + ':')).map(x => localStorage.getItem(x)).join(' ')", box["key"]) or ""
+            # A draft is kept in the tab's own session storage under its key; only the capture box uses shared storage.
+            stored_raw = lambda: page.evaluate("k => (k.startsWith('fd-draft:') ? sessionStorage : localStorage).getItem(k)", box["key"]) or ""
+            shared = lambda: page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-draft:'))")
             words = box["fields"][0][1]
             want = [t for _, t in box["fields"]]
             try:
                 box["open"](page)
                 for sel, text in box["fields"]:
                     page.locator(sel).fill(text)
-                wrote = words in stored_raw()
+                wrote = words in stored_raw() and not shared()
                 reload_page(page)
                 box["open"](page)
                 once = [page.locator(sel).input_value() for sel, _ in box["fields"]]
@@ -2754,58 +2743,8 @@ def edge_notes(url, browser):
     row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
         len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
 
-    # This tab's words live in memory first and storage second: a browser that refuses the write (storage full) costs no
-    # word here. The frame is the follow-up box with storage refusing every write, after leaving the card and coming back.
     follow_box = "#fd-detail textarea[data-keeps='followup']"
-    full_storage = {}
-    for scheme in ("dark", "light"):
-        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
-        page.wait_for_timeout(300)
-        page.evaluate("void (Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') })")
-        open_row("card:f2")(page)
-        page.locator(follow_box).fill("Words typed while the browser refuses to store them")
-        open_row("card:f4")(page)
-        open_row("card:f2")(page)
-        back = page.locator(follow_box).input_value()
-        shot(page, f"drafts-storage-full-{scheme}-1440", full=False)
-        full_storage[scheme] = (back == "Words typed while the browser refuses to store them" and not page.evaluate("Object.keys(localStorage).some(k => k.startsWith('fd-draft:followup:f2'))") and not errors, back, errors)
-        ctx.close()
-    row("with storage full, words typed in a box are still there after leaving the card and coming back",
-        all(v[0] for v in full_storage.values()), {k: v for k, v in full_storage.items() if not v[0]} or sorted(full_storage))
-
-    # A draft ends only for the words that went out, in every tab. Two tabs on one card: a send from the first empties the
-    # second's box, so the same words cannot go out twice, and a second tab whose box holds anything else keeps it.
     send_btn = "#fd-detail .fd-reply-foot .fd-send"
-    two_tabs = {}
-    for scheme in ("dark", "light"):
-        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
-        other = second_tab(ctx, url, mode)
-        words = "Check the staging port as well"
-        open_row("card:f2")(page)
-        page.locator(follow_box).fill(words)
-        open_row("card:f2")(other)
-        shows = other.locator(follow_box).input_value() == words
-        page.locator(send_btn).click()
-        page.wait_for_timeout(500)
-        emptied = other.locator(follow_box).input_value()
-        locked = other.locator(send_btn).is_disabled()
-        other.locator(follow_box).press("Control+Enter")
-        other.wait_for_timeout(300)
-        went = [q[1]["text"] for q in posts_to(mode, "cards/f2/followup")]
-        shot(other, f"drafts-two-tabs-{scheme}-1440", full=False)
-        # The second tab changed the words before the first sent them: it keeps what it holds.
-        open_row("card:r1")(page)
-        page.locator(follow_box).fill("Second words")
-        open_row("card:r1")(other)
-        other.locator(follow_box).fill("Second words, and more from this tab")
-        page.locator(send_btn).click()
-        page.wait_for_timeout(500)
-        kept = other.locator(follow_box).input_value()
-        two_tabs[scheme] = (shows and emptied == "" and locked and went == [words] and kept == "Second words, and more from this tab" and not errors, shows, emptied, locked, went, kept)
-        ctx.close()
-    row("words sent from one tab leave the same box in another tab and cannot be sent twice, and a box holding other words keeps them",
-        all(v[0] for v in two_tabs.values()), {k: v for k, v in two_tabs.items() if not v[0]} or sorted(two_tabs))
-
     # A save or a send clears the draft only for the words it carried: words written while it was out stay, in the page
     # and after a reload. Three boxes: the card editor's Save, a follow-up, and filing a proposal.
     late = {}
@@ -2838,23 +2777,6 @@ def edge_notes(url, browser):
         ctx.close()
     row("a save, a send or a filing that comes back late clears only the words it carried, and newer words survive a reload",
         all(v[0] for v in late.values()), late)
-
-    # A page from before the drafts store left unsent words under one key, by card, when its Reload was pressed. The
-    # next load moves them into the drafts store, hands them back in their own boxes, and deletes the old key.
-    ctx, page, mode, errors = open_page(browser, url)
-    page.wait_for_timeout(300)
-    page.evaluate("""localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'A follow-up from the old page', 'ask:m20': 'An answer from the old page'}, edits: {f4: 'An edit from the old page'}}))""")
-    reload_page(page)
-    open_row("card:f2")(page)
-    seen_follow = page.locator(follow_box).input_value()
-    open_row("card:f4")(page)
-    seen_edit = page.locator("#fd-detail textarea[data-keeps='edit']").input_value()
-    open_row("ask:m20")(page)
-    seen_answer = page.locator("#fd-detail textarea[data-keeps='answer']").input_value()
-    left_key = page.evaluate("localStorage.getItem('fd-words-before-reload')")
-    row("words kept under the old reload key come back in their own boxes and the key is deleted",
-        (seen_follow, seen_edit, seen_answer, left_key) == ("A follow-up from the old page", "An edit from the old page", "An answer from the old page", None), (seen_follow, seen_edit, seen_answer, left_key))
-    ctx.close()
 
     # Cards saved as drafts in a batch cut short by the upgrade are counted as saved, not sent.
     ctx, page, mode, errors = open_page(browser, url)
@@ -3594,11 +3516,12 @@ def edge_notes(url, browser):
 
 
 def draft_tab_notes(url, browser):
-    """Two tabs on one box: words sent or filed from one never go out again from the other, and no tab's write takes another tab's newer words."""
+    """Drafts belong to one tab: a reload of that tab gives its words back, no other tab ever sees or ends them, and words
+    the tab's storage refuses stay on screen with a note that a reload would lose them."""
     follow_box = "#fd-detail textarea[data-keeps='followup']"
     send_btn = "#fd-detail .fd-reply-foot .fd-send"
-    file_btn = "#fd-detail [data-act='proposal-file']"
     rename_box = ".fd-picker .fd-pick-rename"
+    note = "#fd-detail .fd-unsaved"
     toast = lambda page: page.locator("#fd-sent").inner_text()
     texts = lambda mode, path: [q[1].get("text") for q in posts_to(mode, path)]
 
@@ -3611,180 +3534,100 @@ def draft_tab_notes(url, browser):
         page.wait_for_selector(".fd-row")
         page.wait_for_timeout(300)
 
-    def held(page, mode):
-        for _ in range(40):
-            if "held" in mode:
-                return mode.pop("held")[0]
-            page.wait_for_timeout(50)
-        raise AssertionError("the write was never sent")
-
-    def open_proposal(page):
-        open_row(page, "card:r1")
-        page.locator("#fd-detail .fd-morebtn").click()
-        page.locator(".fd-more-menu [data-act='proposal']").click()
-        page.wait_for_selector("#fd-detail [data-proposal]")
-        page.wait_for_timeout(300)
-        if page.locator("#fd-detail [data-proposal='pick']").count():
-            page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
-            page.locator("#fd-detail [data-proposal] [role=radio]", has_text="sonnet").click()
-            page.locator("#fd-detail [data-act='proposal-draft']").click()
-            page.wait_for_selector("#fd-detail [data-proposal='edit']")
-
     def open_picker_name(page):
         page.locator("#fd-place").click()
         page.locator(f".fd-picker [data-pick='{B}']").hover()
         page.locator(f".fd-picker [data-pick='{B}'] .fd-pick-edit").click()
 
-    ok_body = json.dumps(dict(ok=True, card=card("f2", "ask", "x", "routed"), thread=[], said="Filed as gcc proposal prop-20261206-120000-ab."))
-
-    # A follow-up sent from one tab leaves the other tab's box even when the sender has already typed its next message,
-    # and two tabs that both press Send before either hears back get the words out once: the desk refuses the second as
-    # a duplicate, and that tab says "Already sent." and lets the words go.
-    got = {}
-    for scheme in ("dark", "light"):
-        ctx, page, mode, errors = open_page(browser, url, scheme=scheme, hold="/followup")
-        other = second_tab(ctx, url, mode)
-        try:
-            open_row(page, "card:f2")
-            page.locator(follow_box).fill("First message")
-            open_row(other, "card:f2")
-            shows = other.locator(follow_box).input_value()
-            page.locator(send_btn).click()
-            route = held(page, mode)
-            page.locator(follow_box).fill("Second message")
-            route.fulfill(content_type="application/json", body=ok_body)
-            page.wait_for_timeout(500)
-            emptied, locked = other.locator(follow_box).input_value(), other.locator(send_btn).is_disabled()
-            other.locator(follow_box).press("Control+Enter")
-            other.wait_for_timeout(300)
-            shot(other, f"drafts-sent-elsewhere-{scheme}-1440", full=False)
-            went, mine = texts(mode, "cards/f2/followup"), page.locator(follow_box).input_value()
-            # Both tabs press Send on the same words before either hears back.
-            open_row(page, "card:r1")
-            page.locator(follow_box).fill("Both tabs press Send")
-            open_row(other, "card:r1")
-            page.locator(send_btn).click()
-            route = held(page, mode)
-            other.locator(send_btn).click()
-            other.wait_for_timeout(400)
-            second = (toast(other), other.locator(follow_box).input_value(), other.locator(".fd-reply-foot .fd-err").inner_text())
-            shot(other, f"drafts-already-sent-{scheme}-1440", full=False)
-            route.fulfill(content_type="application/json", body=ok_body)
-            page.wait_for_timeout(400)
-            got[scheme] = (shows == "First message" and emptied == "" and locked and went == ["First message"] and mine == "Second message"
-                           and mode.get("duplicates") == ["cards/r1/followup"] and second[0].startswith("Already sent.") and second[1] == "" and second[2] == "" and not errors,
-                           shows, emptied, locked, went, mine, mode.get("duplicates"), second, errors)
-        except Exception as e:
-            got[scheme] = (False, repr(e)[:200])
-        ctx.close()
-    row("a follow-up sent from one tab cannot be sent again from another, even after the sender typed its next message, and a second press at once says Already sent",
-        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
-
-    # A proposal filed from one tab closes in the other tab showing it, which cannot file it again; two tabs that press
-    # File at once file it once, and the second says "Already filed."
+    # Two tabs on one card each keep their own words. The second tab opens the box empty, a reload of either brings back
+    # only its own words, and a send from one leaves the other's words alone; the same for a place's new name. Drafts a
+    # test build left in shared storage are cleared on load and never show.
     got = {}
     for scheme in ("dark", "light"):
         ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
-        other = second_tab(ctx, url, mode)
         try:
-            open_proposal(page)
-            open_proposal(other)
-            restored = other.locator("[data-draft='prop-title:r1']").input_value()
-            page.locator(file_btn).click()
-            page.wait_for_timeout(500)
-            offered = other.locator(file_btn).count() > 0 and other.locator(file_btn).is_enabled()
-            if offered:
-                other.locator(file_btn).click()
-                other.wait_for_timeout(400)
-            shot(other, f"drafts-filed-elsewhere-{scheme}-1440", full=False)
-            once = len(posts_to(mode, "cards/r1/proposal/file"))
-            told = toast(other)
-            ctx.close()
-            ctx, page, mode, errors2 = open_page(browser, url, scheme=scheme, hold="/file")
+            page.evaluate("""localStorage.setItem('fd-draft:followup:f2', 'Left by a test build');
+                localStorage.setItem('fd-draft:followup:f2:abc', JSON.stringify({text: 'Left by a test build', at: 1}));
+                localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'Left by a test build'}}))""")
+            reload_page(page)
+            leftover = page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-draft:') || k === 'fd-words-before-reload')")
+            open_row(page, "card:f2")
+            fresh = page.locator(follow_box).input_value()
+            page.locator(follow_box).fill("Check billing")
             other = second_tab(ctx, url, mode)
-            open_proposal(page)
-            open_proposal(other)
-            page.locator(file_btn).click()
-            route = held(page, mode)
-            other.locator(file_btn).click()
+            open_row(other, "card:f2")
+            seen = other.locator(follow_box).input_value()
+            shot(other, f"drafts-second-tab-{scheme}-1440", full=False)
+            other.locator(follow_box).fill("Check auth")
+            reload_page(page)
+            open_row(page, "card:f2")
+            own = page.locator(follow_box).input_value()
+            shot(page, f"drafts-reload-own-{scheme}-1440", full=False)
+            other.locator(send_btn).click()
             other.wait_for_timeout(400)
-            both = (toast(other), other.locator("#fd-detail [data-proposal]").count(), mode.get("duplicates"))
-            route.fulfill(content_type="application/json", body=ok_body)
+            after_send = page.locator(follow_box).input_value()
+            reload_page(page)
+            open_row(page, "card:f2")
+            after_reload = page.locator(follow_box).input_value()
+            reload_page(other)
+            open_row(other, "card:f2")
+            sender = other.locator(follow_box).input_value()
+            open_picker_name(page)
+            page.locator(rename_box).fill("billing-v2")
+            open_picker_name(other)
+            name_seen = other.locator(rename_box).input_value()
+            other.locator(rename_box).fill("billing-v3")
+            page.locator(rename_box).press("Enter")
             page.wait_for_timeout(400)
-            got[scheme] = (restored == PROPOSAL["title"] and not offered and once == 1 and told.startswith("Already filed.")
-                           and both[0].startswith("Already filed.") and both[1] == 0 and both[2] == ["cards/r1/proposal/file"] and not errors and not errors2,
-                           restored, offered, once, told, both, errors, errors2)
+            reload_page(other)
+            open_picker_name(other)
+            name_back = other.locator(rename_box).input_value()
+            renamed = [q[1].get("name") for q in posts_to(mode, "places")]
+            want = ([], "", "", "Check billing", "Check billing", "Check billing", "", ["Check auth"], "billing-service", "billing-v3", ["billing-v2"])
+            have = (leftover, fresh, seen, own, after_send, after_reload, sender, texts(mode, "cards/f2/followup"), name_seen, name_back, renamed)
+            got[scheme] = (have == want and not errors, have, errors)
         except Exception as e:
             got[scheme] = (False, repr(e)[:200])
         ctx.close()
-    row("a proposal filed from one tab cannot be filed again from another, and a second press at once says Already filed",
+    row("two tabs on one card or place each keep their own words: the second opens empty, a reload brings back only its own words, and a send or rename in one leaves the other's",
         all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
 
-    # A tab that hears late that another tab sent the words writes nothing: newer words a third tab typed meanwhile are
-    # what a reload brings back. The late event is the one the browser would have delivered, dispatched by hand.
-    ctx, page, mode, errors = open_page(browser, url)
-    third = second_tab(ctx, url, mode)
-    try:
-        open_row(page, "card:f2")
-        page.locator(follow_box).fill("Words this tab wrote first")
-        open_row(third, "card:f2")
-        third.locator(follow_box).fill("Words the third tab wrote last")
-        page.evaluate("""() => { for (const key of new Set([...Object.keys(localStorage), 'fd-draft:followup:f2'])) if (key.startsWith('fd-draft:followup:f2'))
-            window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'Words a first tab sent', newValue: null, storageArea: localStorage })); }""")
-        page.wait_for_timeout(200)
-        fresh = second_tab(ctx, url, mode)
-        open_row(fresh, "card:f2")
-        back = fresh.locator(follow_box).input_value()
-        late = (back == "Words the third tab wrote last" and not errors, back, errors)
-    except Exception as e:
-        late = (False, repr(e)[:200])
-    ctx.close()
-    row("a tab that hears late of a send in another tab writes nothing, so newer words from a third tab are what a reload brings back", late[0], late)
-
-    # A rename made in one tab ends only its own words: another tab that has since typed a newer name keeps it after a reload.
-    ctx, page, mode, errors = open_page(browser, url)
-    other = second_tab(ctx, url, mode)
-    try:
-        open_picker_name(page)
-        page.locator(rename_box).fill("billing-v2")
-        open_picker_name(other)
-        other.locator(rename_box).fill("billing-v3")
-        page.locator(rename_box).press("Enter")
-        page.wait_for_timeout(400)
-        reload_page(other)
-        open_picker_name(other)
-        back = other.locator(rename_box).input_value()
-        renamed = [q[1].get("name") for q in posts_to(mode, "places")]
-        named = (renamed == ["billing-v2"] and back == "billing-v3" and not errors, renamed, back, errors)
-    except Exception as e:
-        named = (False, repr(e)[:200])
-    ctx.close()
-    row("a rename from one tab keeps the newer name another tab is typing for the same place, through a reload", named[0], named)
-
-    # Words from the page before the drafts store move one by one: when storage refuses one, the others still move and
-    # leave the old key, so a follow-up sent after that load does not come back on the next.
-    ctx, page, mode, errors = open_page(browser, url)
-    try:
-        page.evaluate("""localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'A follow-up from the old page', 'ask:m20': 'An answer from the old page'}}))""")
-        page.add_init_script("""if (!sessionStorage.getItem('fd-check-full-once')) { sessionStorage.setItem('fd-check-full-once', '1'); const set = Storage.prototype.setItem;
-            Storage.prototype.setItem = function (k, v) { if (this === localStorage && String(k).startsWith('fd-draft:answer:')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }""")
-        reload_page(page)
-        open_row(page, "card:f2")
-        first = page.locator(follow_box).input_value()
-        page.locator(send_btn).click()
-        page.wait_for_timeout(500)
-        reload_page(page)
-        open_row(page, "card:f2")
-        again = page.locator(follow_box).input_value()
-        open_row(page, "ask:m20")
-        answer = page.locator("#fd-detail textarea[data-keeps='answer']").input_value()
-        left = page.evaluate("localStorage.getItem('fd-words-before-reload')")
-        moved = ((first, again, answer, left, texts(mode, "cards/f2/followup")) == ("A follow-up from the old page", "", "An answer from the old page", None, ["A follow-up from the old page"]) and not errors,
-                 first, again, answer, left, texts(mode, "cards/f2/followup"), errors)
-    except Exception as e:
-        moved = (False, repr(e)[:200])
-    ctx.close()
-    row("old reload words move one by one, so a follow-up sent after a load where storage refused another word does not come back", moved[0], moved)
+    # A write the tab's storage refuses keeps the words on screen and in the tab, and the box says a reload would lose
+    # them. The note stays after leaving the card and coming back, and goes once a write is taken.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        try:
+            page.evaluate("""() => { window.fdSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+                if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); return window.fdSet.call(this, k, v); }; }""")
+            open_row(page, "card:f2")
+            before = page.locator(note).count()
+            page.locator(follow_box).fill("Words the browser refuses to store")
+            told = page.locator(note).inner_text() if page.locator(note).count() else ""
+            # The note fits beside the box's own controls: Send stays usable and inside the box, and the box inside the pane.
+            fits = page.evaluate("""() => { const b = document.querySelector('#fd-detail .fd-reply-box').getBoundingClientRect();
+                const s = document.querySelector('#fd-detail .fd-reply-foot .fd-send'); const r = s.getBoundingClientRect();
+                const pane = document.querySelector('#fd-detail').getBoundingClientRect();
+                return !s.disabled && r.right <= b.right + 1 && b.right <= Math.min(pane.right, innerWidth) + 1; }""")
+            shot(page, f"drafts-not-saved-{scheme}-1440", full=False)
+            open_row(page, "card:f4")
+            open_row(page, "card:f2")
+            back = page.locator(follow_box).input_value()
+            still = page.locator(note).count()
+            page.evaluate("() => { Storage.prototype.setItem = window.fdSet; }")
+            page.locator(follow_box).press("End")
+            page.locator(follow_box).press_sequentially(", now kept")
+            gone = page.locator(note).count()
+            reload_page(page)
+            open_row(page, "card:f2")
+            kept = page.locator(follow_box).input_value()
+            have = (before, told, fits, back, still, gone, kept)
+            got[scheme] = (have == (0, "Not saved for reload", True, "Words the browser refuses to store", 1, 0, "Words the browser refuses to store, now kept") and not errors, have, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a write the tab's storage refuses keeps the words on screen and says Not saved for reload beside the box, until a write is taken",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
 
     # A read the desk refuses because it was upgraded is tried again on the next load, and says nothing: the count of a
     # batch cut short by the same upgrade stays on screen.
