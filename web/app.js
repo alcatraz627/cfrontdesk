@@ -736,7 +736,9 @@ async function submit(asDraft) {
       flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
     } catch (e) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
-      flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
+      // A desk newer than this page refuses with `reload`; with some sent, the toast counts what went and what is still in the box.
+      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' sent. ' + (all.length - done) + ' still in the box.', 'send the rest'); }
+      else flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
     saveScratch(box.value);
     refresh();
@@ -1291,7 +1293,10 @@ function moveAll(drawn, to) {
   return act(async () => {
     let moved = 0;
     const left = [];
-    for (const { it, version } of drawn) {
+    // A desk newer than this page refuses with `reload`: the cards from that one on are not moved, and the toast counts both.
+    let stale = 0;
+    for (const [at, { it, version }] of drawn.entries()) {
+      if (stale) break;
       const skip = (why) => left.push(refWord(it.card) + ' (' + why + ')');
       const now = findItem(it.key);
       if (!now || groupOf(now) !== 'held') {
@@ -1305,6 +1310,7 @@ function moveAll(drawn, to) {
       const changed = async () => { const fresh = await loadThread(it.card.id); skip(fresh && fresh.card && fresh.card.state === 'expired' ? EXPIRED : CHANGED); };
       if (!readsAgree(now, version)) { await changed(); continue; }
       try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
+        if (e.code === 'reload') { stale = drawn.length - at; continue; }
         if (e.code !== 'changed' && e.code !== 'sending') throw e;
         if (e.code === 'changed') await changed();
         else { skip(GOING_OUT); await loadThread(it.card.id); }
@@ -1313,6 +1319,7 @@ function moveAll(drawn, to) {
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
     if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
+    if (stale) { said.push(cards(left.length + stale) + ' not moved.'); askReload(said.join(' '), 'try again'); return; }
     if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left[left.length - 1] : left[0]) + '.');
     flash(said.join(' '), !!left.length);
   });

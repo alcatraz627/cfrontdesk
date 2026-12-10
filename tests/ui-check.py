@@ -178,7 +178,12 @@ def serve(page, mode):
         path = req.url.split("/api/", 1)[1]
         # The desk's build rule (src/http.ts): a write naming a build other than the desk's current one is refused 409
         # `reload` before anything else; a write with no build named (the terminal) passes. A test sets mode["build"]
-        # to stand in for a desk upgraded since the page loaded.
+        # to stand in for a desk upgraded since the page loaded; "upgrade_after" is how many writes the old desk takes first.
+        if req.method == "POST" and path != "reads" and mode.get("upgrade_after") is not None:
+            if mode["upgrade_after"] <= 0:
+                mode["build"] = "c9d8e7f6a5b4"
+            else:
+                mode["upgrade_after"] -= 1
         if req.method == "POST" and req.headers.get("x-fd-build") not in (None, mode.get("build", BUILD)):
             mode.setdefault("refused_build", []).append(path)
             return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="reload", message="the desk was updated; reload the page and try again"))))
@@ -2004,6 +2009,19 @@ def redesign_notes(url, browser):
     row("a held card that expired after the last poll is left, and the toast says it expired, not that it changed (Z4)",
         f"Left 1 card where it is: {ref(two_held, 'f7')} (it expired)." in said and "it changed" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-3:], said))
     ctx.close()
+    # The desk is upgraded after the first card moves: the toast counts the one moved and the one not, then asks for Reload.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, data=two_held, scheme=scheme)
+        page.wait_for_timeout(300)
+        page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+        page.wait_for_timeout(200)
+        mode["upgrade_after"] = 1
+        pick_a(page)
+        said = page.locator("#fd-sent").inner_text()
+        row(f"a group move whose second card meets an upgraded desk says how many moved and how many did not, with Reload ({scheme})",
+            mode.get("refused_build") == ["cards/f7/move"] and posts_to(mode, "cards/f4/move") and said.split("\n")[0] == "Moved 1 card to alpha. 1 card not moved. Reload to try again." and page.locator("#fd-sent [data-act='reload']").count() == 1, (mode.get("refused_build"), said))
+        shot(page, f"held-move-reload-{scheme}-1440", full=False)
+        ctx.close()
     for scheme in ("dark", "light"):
         ctx, page, mode, errors = open_page(browser, url, data=four, scheme=scheme)
         page.wait_for_timeout(300)
@@ -2603,6 +2621,22 @@ def edge_notes(url, browser):
         mode.get("refused_build") == ["files"] and not posts_to(mode, "files") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1 and "fd-file:" not in page.locator("#fd-text").input_value(),
         (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
     ctx.close()
+
+    # Several cards written in the box go one at a time. The desk is upgraded after the first: the toast counts what went
+    # and what is still in the box, and the rest wait in the box (and in storage) for the reload.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        mode["upgrade_after"] = 1
+        page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        said = toast(page)
+        left = page.locator("#fd-text").input_value()
+        row(f"a batch of cards sent while the desk is upgraded says how many went and how many are still in the box, with Reload ({scheme})",
+            len(posts_to(mode, "cards")) == 1 and said.split("\n")[0] == "1 of 3 sent. 2 still in the box. Reload to send the rest." and left == "Two\n\n---\n\nThree" and page.locator("#fd-sent [data-act='reload']").count() == 1, (posts_to(mode, "cards"), said, left))
+        shot(page, f"batch-send-reload-{scheme}-1440", full=False)
+        ctx.close()
 
     # Every box the owner writes in keeps its words in storage as they are typed and gives them back when it opens for
     # the same card or place: after a reload, and after a second reload with the box never opened in between. Only
