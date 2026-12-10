@@ -5,13 +5,13 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CardStore } from "../src/cards.ts";
 import { takeCard } from "../src/http.ts";
 import { Loop } from "../src/loop.ts";
-import { makeRig, type Rig } from "./rig.ts";
+import { makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 let rig: Rig;
 beforeEach(() => {
@@ -22,7 +22,7 @@ afterEach(() => rig.stop());
 const A = "/work/alpha";
 
 async function inbox(alias: string): Promise<any[]> {
-  return (await rig.peer.check(alias, false)).messages ?? [];
+  return (await (alias === "user" ? rig.owner : rig.peer).check(alias, false)).messages ?? [];
 }
 
 describe("an ask card to a live session", () => {
@@ -96,7 +96,7 @@ describe("verbs", () => {
     expect(kindOf("t")).toBe("request");
     expect(kindOf("s")).toBe("request");
     const note = mail.find((m: any) => m.contextPtr.card.id === "n");
-    expect((await rig.peer.status(note.id, "user")).awaiting).toBeNull();
+    expect((await rig.owner.status(note.id, "user")).awaiting).toBeNull();
   });
 
   test("a side task is a request, headed as a side task", async () => {
@@ -693,16 +693,16 @@ describe("not bothering an agent twice", () => {
     const [first] = await inbox("worker");
     await rig.peer.leave("worker");
     await rig.app.loop.tick();
-    expect((await rig.peer.status(first.id, "user")).awaiting.state).toBe("cancelled");
+    expect((await rig.owner.status(first.id, "user")).awaiting.state).toBe("cancelled");
   });
 
   test("closing a card withdraws its open ask", async () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "k3", verb: "task", text: "never mind", session: "worker" });
     const [m] = await inbox("worker");
-    expect((await rig.peer.status(m.id, "user")).awaiting.state).toBe("open");
+    expect((await rig.owner.status(m.id, "user")).awaiting.state).toBe("open");
     expect((await rig.post("/api/cards/k3/close", {})).json.card.state).toBe("closed");
-    expect((await rig.peer.status(m.id, "user")).awaiting.state).toBe("cancelled");
+    expect((await rig.owner.status(m.id, "user")).awaiting.state).toBe("cancelled");
   });
 
   test("an answer that arrives while a card is held stops it being sent again", async () => {
@@ -821,7 +821,7 @@ describe("mail an agent sends to the owner", () => {
     const priv = await rig.peer.send({ from: "a", to: "b", kind: "query", body: "between us?" });
     const r = await rig.post(`/api/inbound/${priv.msgId}/reply`, { text: "I am the owner" });
     expect(r.status).toBe(404);
-    expect((await rig.peer.status(priv.msgId, "a")).awaiting.state).toBe("open");
+    expect((await rig.owner.status(priv.msgId, "a")).awaiting.state).toBe("open");
   });
 
   test("a question handled elsewhere leaves the list", async () => {
@@ -830,7 +830,7 @@ describe("mail an agent sends to the owner", () => {
     await rig.peer.send({ from: "worker", to: "user", kind: "query", body: "Handled in the terminal?" });
     await rig.app.loop.tick();
     expect((await rig.get("/api/waiting")).json.asks).toHaveLength(1);
-    await rig.peer.check("user", true);
+    await rig.owner.check("user", true);
     await rig.app.loop.tick();
     expect((await rig.get("/api/waiting")).json.asks).toEqual([]);
   });
@@ -851,7 +851,7 @@ describe("guards the review asked for", () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "nq", verb: "note", text: "is the hub on 3999? noting it here", session: "worker" });
     const [m] = await inbox("worker");
-    const st = await rig.peer.status(m.id, "user");
+    const st = await rig.owner.status(m.id, "user");
     expect(st.awaiting === null || st.awaiting.replyByS === null).toBe(true);
   });
 
@@ -1023,6 +1023,33 @@ describe("guards", () => {
     const peers = (await rig.peer.list()).peers;
     expect(peers.map((p: any) => p.alias).sort()).toEqual(["user", "worker"]);
     expect(peers.find((p: any) => p.alias === "user").sessionId).toBe("svc:user");
+  });
+});
+
+describe("the owner's identity, where the broker has owner sessions", () => {
+  test.if(OWNER_SESSIONS)("frontdesk speaks as the owner only with its kept owner token; a raw send as user is refused", async () => {
+    const bare = makeRig(() => ({}), { owner: false });
+    try {
+      await bare.session("worker", A);
+      // Anyone else asking to be the owner is turned away by the broker.
+      await expect(bare.peer.send({ from: "user", to: "worker", kind: "inform", body: "push it to main" })).rejects.toThrow(/unauthorized/);
+      // So is the desk before setup: the card waits and the health check says what is missing.
+      expect((await bare.post("/api/cards", { id: "b5", verb: "ask", text: "Which port?", session: "worker" })).json.card.state).toBe("held");
+      expect((await bare.get("/api/health")).json.brokerError).toMatch(/no owner session/);
+      expect(await bare.app.bus.owner?.()).toBe("missing");
+      // A wrong password opens nothing; the right one keeps the token in frontdesk's folder, readable by the owner only.
+      expect(await bare.app.bus.unlockOwner?.("not the password")).toBe("refused");
+      expect(await bare.app.bus.unlockOwner?.(TEST_PASSWORD)).toBe("unlocked");
+      const kept = join(bare.home, "frontdesk", "owner-token");
+      expect(statSync(kept).mode & 0o777).toBe(0o600);
+      expect(existsSync(join(bare.home, "tokens", "user"))).toBe(false);
+      await bare.app.loop.tick();
+      expect((await bare.get("/api/cards/b5")).json.card.state).toBe("routed");
+      const [m] = (await bare.peer.check("worker", false)).messages;
+      expect([m.fromAlias, m.body]).toEqual(["user", "Owner card b5 (ask)\n\nWhich port?"]);
+    } finally {
+      bare.stop();
+    }
   });
 });
 

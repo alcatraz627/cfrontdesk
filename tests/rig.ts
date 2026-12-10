@@ -5,7 +5,7 @@
  * all sit in a fresh temp folder, and `makeRig` refuses to continue otherwise.
  */
 
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, type App } from "../src/app.ts";
@@ -21,11 +21,21 @@ const { startBroker } = (await import(join(IPC, "broker/server.ts"))) as any;
 const { Client } = (await import(join(IPC, "client.ts"))) as any;
 const { SqliteBackend } = (await import(join(IPC, "storage/sqliteBackend.ts"))) as any;
 
+/** True when the claude-ipc under test has owner sessions: `user` speaks only with the owner token. */
+export const OWNER_SESSIONS = typeof Client.prototype.unlockOwner === "function";
+
+/** The stand-in login password the scratch broker and desk accept. Never a real one. */
+export const TEST_PASSWORD = `fixture-${crypto.randomUUID()}`;
+
 export interface Rig {
   home: string;
   app: App;
   /** A raw broker client, used to play the part of agent sessions. */
   peer: any;
+  /** A raw broker client that speaks as the owner, as frontdesk does, for looking into the owner's mailbox. */
+  owner: any;
+  /** The scratch broker's socket, for a second raw client. */
+  sock: string;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; json: any }>;
   get(path: string): Promise<{ status: number; json: any }>;
   /** Register a pretend Claude Code session working in `cwd`. */
@@ -35,8 +45,12 @@ export interface Rig {
 
 let seq = 0;
 
-/** `extra` adds settings for one test; it is handed the rig's scratch folder to build paths in. */
-export function makeRig(extra: (home: string) => Record<string, string> = () => ({})): Rig {
+/**
+ * `extra` adds settings for one test; it is handed the rig's scratch folder to build paths in.
+ * On a claude-ipc with owner sessions the broker requires identity tokens, as the live one will,
+ * and the desk starts set up with its owner token unless `owner` is false.
+ */
+export function makeRig(extra: (home: string) => Record<string, string> = () => ({}), opts: { owner?: boolean } = {}): Rig {
   const home = mkdtempSync(join(tmpdir(), "frontdesk-rig-"));
   if (!home.startsWith(tmpdir())) throw new Error("rig home is not under the temp folder");
   mkdirSync(join(home, "run"), { recursive: true });
@@ -47,7 +61,8 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
   const backend = new SqliteBackend(join(home, "data", "t.sqlite"));
   const now = (): number => Math.floor(Date.now() / 1000);
   const registry = new Registry(backend, now, { idleS: 300, offlineS: 1800 });
-  const router = new Router(backend, registry, now, () => `msg-t${++seq}`, null, () => {}, {}, false, null);
+  const trust = { tokensRequired: true, checkPassword: async (p: string) => p === TEST_PASSWORD };
+  const router = new Router(backend, registry, now, () => `msg-t${++seq}`, null, () => {}, {}, false, null, 600, trust);
   const broker = startBroker({ router, socketPath: sock });
 
   const cfg = loadConfig({
@@ -64,8 +79,19 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
     FRONTDESK_PROPOSE: join(home, "no-propose"),
     ...extra(home),
   });
+  if (OWNER_SESSIONS && opts.owner !== false) {
+    // What setup leaves behind: frontdesk's kept owner session, its token in frontdesk's own folder.
+    mkdirSync(cfg.home, { recursive: true, mode: 0o700 });
+    writeFileSync(join(cfg.home, "owner-token"), registry.openOwnerSession("frontdesk", true, 3600), { mode: 0o600 });
+  }
   const app = createApp(cfg, new IpcBus(cfg), { autoTick: false });
   const peer = new Client(sock, undefined, tokens);
+  // Where owner sessions exist, `user` answers only to the owner token, so the owner's mailbox is read with frontdesk's.
+  let owner = peer;
+  if (OWNER_SESSIONS && opts.owner !== false) {
+    owner = new Client(sock, undefined, tokens);
+    owner.useOwnerToken(readFileSync(join(cfg.home, "owner-token"), "utf8").trim());
+  }
 
   const call = async (path: string, init: RequestInit): Promise<{ status: number; json: any }> => {
     const r = await fetch(app.url + path, init);
@@ -76,6 +102,8 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
     home,
     app,
     peer,
+    owner,
+    sock,
     post: (path, body, headers = { "x-frontdesk": "1" }) =>
       call(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }),
     get: (path) => call(path, { method: "GET" }),

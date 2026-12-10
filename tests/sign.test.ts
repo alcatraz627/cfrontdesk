@@ -115,7 +115,7 @@ describe("signed cards", () => {
     const inbox = await get("/api/ipc/inbox/user", auth("/api/ipc/inbox/user"));
     expect(JSON.stringify(inbox.json)).toContain("may I rebase?");
     // Reading through the view leaves the mailbox as it was.
-    expect((await rig.peer.check("user", false)).messages.length).toBe(1);
+    expect((await rig.owner.check("user", false)).messages.length).toBe(1);
     expect((await get("/api/ipc/history?peer=worker", auth("/api/ipc/history?peer=worker"))).status).toBe(200);
 
     expect((await get("/api/ipc/peers")).status).toBe(401);

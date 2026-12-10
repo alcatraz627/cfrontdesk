@@ -7,11 +7,17 @@
  * because only mail from `user` is chased until someone answers it.
  */
 
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 
 export const OWNER = "user";
+
+/** Whether frontdesk can speak as the owner: it holds an owner session, has none yet, or talks to a broker from before owner sessions. */
+export type OwnerState = "held" | "missing" | "unsupported";
+
+/** The outcome of opening an owner session with the login password. */
+export type Unlock = "unlocked" | "refused" | "unsupported";
 
 export interface Peer {
   alias: string;
@@ -63,6 +69,10 @@ export interface Bus {
   reply(corrId: string, body: string): Promise<void>;
   /** Take back a message the owner sent, so nobody is reminded to answer it. */
   cancel(msgId: string): Promise<void>;
+  /** Whether frontdesk holds the owner's session. Optional so a stand-in bus need not have it. */
+  owner?(): Promise<OwnerState>;
+  /** Open frontdesk's kept owner session with the macOS login password, and keep its token. */
+  unlockOwner?(password: string): Promise<Unlock>;
 }
 
 /** The parts of claude-ipc's client this file uses. Its results are loosely typed at the source. */
@@ -75,6 +85,10 @@ interface IpcClient {
   reply(a: { from: string; corrId: string; body?: string; terminal?: boolean }): Promise<unknown>;
   count(alias: string): Promise<unknown>;
   cancel(corrId: string, as?: string): Promise<unknown>;
+  /** Present on a claude-ipc that knows owner sessions; absent on an older one. */
+  unlockOwner?(password: string, opts: { label: string; keep: boolean }): Promise<string>;
+  useOwnerToken?(token: string): void;
+  readonly isOwner?: boolean;
 }
 
 interface RawMessage {
@@ -116,22 +130,67 @@ export class IpcBus implements Bus {
     const mod = (await import(clientPath)) as { Client: new (sock: string, fallback?: undefined, tokens?: string) => IpcClient };
     const ipcConfig = (await import(join(this.cfg.ipcSrc, "config.ts"))) as { config: { socketPath: string; tokensDir: string } };
     this.tokens = this.cfg.ipcTokens ?? ipcConfig.config.tokensDir;
-    this.client = new mod.Client(this.cfg.ipcSocket ?? ipcConfig.config.socketPath, undefined, this.tokens);
-    return this.client;
+    const client = new mod.Client(this.cfg.ipcSocket ?? ipcConfig.config.socketPath, undefined, this.tokens);
+    // The owner token from setup lives only in frontdesk's own folder, and only in this process's memory once read.
+    const kept = this.ownerTokenFile();
+    if (client.useOwnerToken && existsSync(kept)) client.useOwnerToken(readFileSync(kept, "utf8").trim());
+    this.client = client;
+    return client;
   }
 
   private tokens = "";
   private checked = false;
 
+  /** Where frontdesk keeps the owner session it opened once at setup. Readable by the owner only. */
+  private ownerTokenFile(): string {
+    return join(this.cfg.home, "owner-token");
+  }
+
+  async owner(): Promise<OwnerState> {
+    const c = await this.connect();
+    if (!c.unlockOwner) return "unsupported";
+    return c.isOwner ? "held" : "missing";
+  }
+
   /**
-   * The owner mailbox is claimed only when nobody has claimed it on this machine yet.
-   * Where a token for it already exists, the mailbox is the owner's own and is left as
-   * it is; a failure to reach it then means the broker is down, not that it needs claiming.
+   * Open frontdesk's owner session with the login password. The broker checks the password and
+   * hands back a token that does not expire; it is written to frontdesk's folder with owner-only
+   * permissions, never to claude-ipc's shared tokens folder. The password is not kept anywhere.
+   */
+  async unlockOwner(password: string): Promise<Unlock> {
+    const c = await this.connect();
+    if (!c.unlockOwner) return "unsupported";
+    let token: string;
+    try {
+      token = await c.unlockOwner(password, { label: "frontdesk", keep: true });
+    } catch (e) {
+      if ((e as { code?: string }).code === "unauthorized") return "refused";
+      throw e;
+    }
+    mkdirSync(this.cfg.home, { recursive: true, mode: 0o700 });
+    const file = this.ownerTokenFile();
+    writeFileSync(file, `${token}\n`, { mode: 0o600 });
+    // A file left from an earlier setup keeps its old permissions through a write, so they are set again.
+    chmodSync(file, 0o600);
+    this.checked = false;
+    return "unlocked";
+  }
+
+  /**
+   * Make sure frontdesk can speak as the owner.
+   *
+   * On a claude-ipc with owner sessions, frontdesk's kept owner token claims the `user` mailbox
+   * as a service on every start; without that token nothing can be sent as the owner, and the
+   * error says how to open one. On an older claude-ipc the mailbox is claimed only when nobody
+   * has claimed it on this machine yet; where its token file exists it is left as it is.
    */
   async ready(): Promise<void> {
     if (this.checked) return;
     const c = await this.connect();
-    if (existsSync(join(this.tokens, encodeURIComponent(OWNER)))) {
+    if (c.unlockOwner) {
+      if (!c.isOwner) throw new Error("frontdesk holds no owner session yet: pair this desk in Settings, Signing, with the macOS login password");
+      await c.register(OWNER, { sessionId: `svc:${OWNER}`, cwd: this.cfg.home, service: true });
+    } else if (existsSync(join(this.tokens, encodeURIComponent(OWNER)))) {
       await c.count(OWNER);
     } else {
       await c.register(OWNER, { sessionId: `svc:${OWNER}`, cwd: this.cfg.home, service: true });

@@ -22,6 +22,7 @@ import { Loop } from "./loop.ts";
 export interface App {
   store: CardStore;
   loop: Loop;
+  bus: Bus;
   puller: Puller;
   bridge: Bridge | null;
   url: string;
@@ -72,6 +73,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   return {
     store,
     loop,
+    bus,
     puller,
     bridge,
     url: `http://${cfg.host}:${server.port}`,
