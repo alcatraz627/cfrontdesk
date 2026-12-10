@@ -535,10 +535,15 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     // Move files a card under another place; a card not yet sent goes there, one already
     // with an agent stays with that agent. Copy writes a new card there, naming the first.
     if (seg[1] === "cards" && seg[2] && (seg[3] === "move" || seg[3] === "copy") && write) {
-      const b = (await body(req)) as { project?: unknown } | null;
+      const b = (await body(req)) as { project?: unknown; version?: unknown } | null;
       const where = b?.project === null ? null : folder(b?.project);
       if (where === undefined || (seg[3] === "copy" && where === null)) throw new HttpError(400, "bad_place", "project must be a folder path");
       const card = d.store.get(seg[2]);
+      // Like close, a move made from the card as drawn stops if the card has changed since (an agent took it).
+      if (seg[3] === "move" && b && typeof b === "object" && "version" in b) {
+        if (typeof b.version !== "number" || !Number.isInteger(b.version)) throw new HttpError(400, "bad_version", "version must be the card's version number");
+        if (card.version !== b.version) throw new HttpError(409, "changed", "the card changed since you looked; read it again before moving it");
+      }
       if (seg[3] === "move") {
         const moved = d.store.refile(card.id, where);
         await d.loop.tick();
@@ -575,7 +580,9 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
-      const b = ((await body(req, true)) ?? {}) as Record<string, unknown>;
+      const raw = await body(req, true);
+      // Anything but an object (a bare `true`, a number) carries no version, so it is read as an empty body.
+      const b = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
       // `version` is the card as the owner's screen drew it. The close stops if the card has changed since
       // (a reply, a follow-up, a move: anything) or a message on it is still going out. A card already closed
       // is closed again, which retries a recall that failed. Without a version (the terminal) it goes through.

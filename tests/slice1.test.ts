@@ -473,6 +473,18 @@ describe("a receipt that is not an answer", () => {
     expect((await rig.post("/api/cards/r3/close", { version: drawn })).json.card.state).toBe("closed");
     await rig.post("/api/cards", { id: "r3b", verb: "task", text: "check the restores" });
     expect((await rig.post("/api/cards/r3b/close", undefined)).json.card.state).toBe("closed");
+    await rig.post("/api/cards", { id: "r3c", verb: "task", text: "check the mirrors" });
+    expect((await rig.post("/api/cards/r3c/close", true)).json.card.state).toBe("closed");
+  });
+
+  test("a move made from the card as drawn stops once the card has changed", async () => {
+    await rig.post("/api/cards", { id: "mv1", verb: "task", text: "sort the photos", project: A });
+    const drawn = (await rig.get("/api/cards/mv1")).json.card.version;
+    await rig.post("/api/cards/mv1/edit", { text: "sort the photos by year" });
+    const stale = await rig.post("/api/cards/mv1/move", { project: "/work/beta", version: drawn });
+    expect([stale.status, stale.json.error.code]).toEqual([409, "changed"]);
+    const now = (await rig.get("/api/cards/mv1")).json.card.version;
+    expect((await rig.post("/api/cards/mv1/move", { project: "/work/beta", version: now })).json.card.project).toBe("/work/beta");
   });
 
   test("is refused on a card that has no answer", async () => {
