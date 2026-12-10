@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
 import { loadConfig } from "../src/config.ts";
+import { IpcBus } from "../src/ipc.ts";
 import { IpcClient, makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -263,6 +264,20 @@ describe("pairing a browser", () => {
     expect((await rig.post("/api/cards", { id: "after", verb: "ask", text: "port?", session: "worker" })).json.card.state).toBe("routed");
   });
 
+  test("when the broker refuses or does not answer the owner session, pairing fails and installs no key", async () => {
+    for (const unlockOwner of [async () => "refused" as const, async () => { throw new Error("timed out"); }]) {
+      const refusing = makeRig(() => ({}), { bus: (real) => Object.assign(Object.create(real), { owner: async () => "missing", unlockOwner }) });
+      try {
+        const key = spki(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+        const r = await refusing.post("/api/pair", { password: TEST_PASSWORD, key, browser: "chrome" });
+        expect([r.status, r.json.error?.code]).toEqual([503, "no_owner_session"]);
+        expect((await refusing.get("/api/pair")).json.keys).toEqual([]);
+      } finally {
+        refusing.stop();
+      }
+    }
+  });
+
   test.if(OWNER_SESSIONS)("on a desk with no owner session yet, pairing also opens it", async () => {
     const bare = makeRig(() => ({}), { owner: false });
     try {
@@ -440,6 +455,121 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect(r.status).toBe(200);
     const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "nfu");
     expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
+  });
+
+  test.if(OWNER_SESSIONS)("a card sent before the desk kept its scope: a signed follow-up is for where the card went, never where it is filed now", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.session("other", "/work/beta");
+    await desk.post("/api/cards", { id: "old1", verb: "ask", text: "Which port?", project: "/work/alpha" });
+    // What a card sent by the desk before the upgrade looks like: no scope kept, only the address it went to.
+    (desk.app.store as any).db.query("UPDATE cards SET scope_project = NULL, scope_session = NULL WHERE id = 'old1'").run();
+    expect((await desk.post("/api/cards/old1/move", { project: "/work/beta" })).json.card).toMatchObject({ project: "/work/beta", scope: { project: "/work/alpha", session: null } });
+    const forB = fields({ id: "ofb", verb: "followup", parent: "old1", project: "/work/beta", session: null, text: "And the ledger?", nonce: "n-ofb" });
+    expect((await desk.post("/api/cards/old1/followup", sign(forB))).json.error?.code).toBe("bad_signature");
+    const forA = fields({ id: "ofa", verb: "followup", parent: "old1", project: "/work/alpha", session: null, text: "And the ledger?", nonce: "n-ofa" });
+    expect((await desk.post("/api/cards/old1/followup", sign(forA))).status).toBe(200);
+    expect((await desk.peer.check("other", false)).messages).toEqual([]);
+    const got = (await desk.peer.checkProject("/work/alpha", false, "worker")).messages.find((m: any) => m.contextPtr?.card?.id === "ofa");
+    expect(await frame(got, "worker", "/work/alpha")).toContain("owner, verified · signed card");
+  });
+
+  test.if(OWNER_SESSIONS)("a note whose older follow-up carried the note's own id: a signed follow-up goes out unsigned, marked, instead of being refused", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.post("/api/cards", { id: "n2", verb: "note", text: "The hub moved to 3999.", session: "worker" });
+    // A follow-up as the desk sent one before the upgrade: the note's own stamp, in a thread of its own.
+    const old = await desk.owner.send({ from: "user", to: "worker", kind: "query", body: "Owner follow-up on card n2\n\nTell the ledger too.", contextPtr: { card: { id: "n2", verb: "note", sig: null } } });
+    desk.app.store.addEntry({ cardId: "n2", msgId: old.msgId, kind: "sent", from: "user", body: "Tell the ledger too.", ts: NOW });
+    const fu = fields({ id: "n2fu", verb: "followup", parent: "n2", project: null, session: "worker", text: "And the readme.", nonce: "n-n2fu" });
+    expect((await desk.post("/api/cards/n2/followup", sign(fu))).status).toBe(200);
+    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.body.includes("And the readme."));
+    expect(await frame(got, "worker", "/work/alpha")).toContain("unverified · unsigned");
+    expect(desk.app.store.thread("n2").map((e) => e.body)).toContain("Unsigned · more than one thread on the broker");
+  });
+
+  test.if(OWNER_SESSIONS)("a card signed for a session that is gone goes to its project unsigned and marked, never with a signature the agent there reads as failed", async () => {
+    await desk.session("w2", "/work/alpha");
+    const r = await desk.post("/api/cards", signedBodyWith(key, "desk-test", fields({ id: "so1", nonce: "n-so1", verb: "task", session: "worker", project: "/work/alpha" })));
+    expect(r.status).toBe(200);
+    await desk.app.loop.tick();
+    const got = (await desk.peer.checkProject("/work/alpha", false, "w2")).messages.find((m: any) => m.contextPtr?.card?.id === "so1");
+    const seen = await frame(got, "w2", "/work/alpha");
+    expect(seen).not.toContain("FAILED");
+    expect(seen).toContain("unverified · unsigned");
+    expect((await desk.get("/api/cards/so1")).json.card.sig).toBeNull();
+    expect(desk.app.store.thread("so1").map((e) => e.body)).toContain("Unsigned · worker offline");
+  });
+
+  test.if(OWNER_SESSIONS)("a waiting signed card whose place is merged into another goes there unsigned and marked", async () => {
+    await desk.post("/api/cards", signedBodyWith(key, "desk-test", fields({ id: "mg1", nonce: "n-mg1", verb: "task", project: "/work/alpha" })));
+    await desk.app.loop.tick();
+    await desk.session("w2", "/work/beta");
+    expect((await desk.post("/api/places/merge", { from: "/work/alpha", into: "/work/beta" })).status).toBe(200);
+    const got = (await desk.peer.checkProject("/work/beta", false, "w2")).messages.find((m: any) => m.contextPtr?.card?.id === "mg1");
+    const seen = await frame(got, "w2", "/work/beta");
+    expect(seen).not.toContain("FAILED");
+    expect((await desk.get("/api/cards/mg1")).json.card).toMatchObject({ project: "/work/beta", sig: null });
+    expect(desk.app.store.thread("mg1").map((e) => e.body)).toContain("Unsigned · place merged into /work/beta");
+  });
+
+  test("Approve and Reject sent together: the first answer goes out, the second is refused with 409", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((ok) => (release = ok));
+    const slow = makeRig(() => ({}), { bus: (real) => Object.assign(Object.create(real), { reply: async (...a: [string, string]) => { await gate; return real.reply.apply(slow.app.bus, a); } }) });
+    try {
+      await slow.session("worker", "/work/alpha");
+      await slow.app.loop.tick();
+      const push = await slow.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
+      await slow.app.loop.tick();
+      const both = [slow.post(`/api/inbound/${push.msgId}/reply`, { text: "Approved." }), slow.post(`/api/inbound/${push.msgId}/reply`, { text: "Rejected." })];
+      await Bun.sleep(100);
+      release();
+      expect((await Promise.all(both)).map((r) => r.status).sort()).toEqual([200, 409]);
+      expect((await slow.peer.check("worker", false)).messages.filter((m: any) => m.corrId === push.msgId)).toHaveLength(1);
+    } finally {
+      slow.stop();
+    }
+  });
+
+  test("a signed answer or follow-up the broker did not take keeps its nonce, so the same message can be sent again", async () => {
+    let failNext = false;
+    const flaky = makeRig(() => ({ FRONTDESK_OWNER_KEYS: keysDir }), {
+      bus: (real) => Object.assign(Object.create(real), {
+        signs: async () => ({ followups: true, answers: true }),
+        reply: async () => { if (failNext) { failNext = false; throw new Error("broker unavailable"); } },
+        send: async (m: unknown) => { if (failNext) { failNext = false; throw new Error("broker unavailable"); } return real.send.call(flaky.app.bus, m as never); },
+      }),
+    });
+    try {
+      await flaky.session("worker", "/work/alpha");
+      await flaky.app.loop.tick();
+      const push = await flaky.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
+      await flaky.app.loop.tick();
+      const ans = sign(fields({ id: "fl1", verb: "answer", parent: push.msgId, project: null, session: "worker", text: "Approved.", nonce: "n-fl1" }));
+      failNext = true;
+      expect((await flaky.post(`/api/inbound/${push.msgId}/reply`, ans)).status).toBe(500);
+      expect((await flaky.post(`/api/inbound/${push.msgId}/reply`, ans)).status).toBe(200);
+
+      await flaky.post("/api/cards", { id: "f1", verb: "ask", text: "Which port?", session: "worker" });
+      const fu = sign(fields({ id: "flf", verb: "followup", parent: "f1", project: null, session: "worker", text: "And the ledger?", nonce: "n-flf" }));
+      failNext = true;
+      expect((await flaky.post("/api/cards/f1/followup", fu)).status).toBe(500);
+      expect((await flaky.post("/api/cards/f1/followup", fu)).status).toBe(200);
+      expect((await flaky.post("/api/cards/f1/followup", fu)).json.error?.code).toBe("nonce_reused");
+    } finally {
+      flaky.stop();
+    }
+  });
+});
+
+describe("what the running broker can check", () => {
+  test("signed answers are used only when the running broker takes a card on a reply, whatever the source folder says", async () => {
+    const probe = (code: string) => {
+      const bus = new IpcBus(loadConfig({ FRONTDESK_HOME: mkdtempSync(join(tmpdir(), "fd-probe-")) }));
+      (bus as any).client = { reply: async () => { throw Object.assign(new Error(code), { code }); } };
+      return bus.signs();
+    };
+    expect(await probe("no_origin")).toEqual({ followups: false, answers: false });
+    expect((await probe("wrong_verb")).answers).toBe(true);
   });
 });
 

@@ -56,13 +56,12 @@ export function cardBody(card: Card): string {
 
 /**
  * Who a signed follow-up on a card is for: the session or project folder the card itself was sent to
- * (`card.scope`), or for a card sent before that was kept, the session it names, else its project.
- * These stay put while the card moves between agents, so the page signs the same scope the desk checks.
+ * (`card.scope`, which for a card sent before it was kept is read from the address it went to). It never
+ * follows the card's filing, so a card filed elsewhere since keeps its thread where it was delivered, and the
+ * page signs the same scope the desk checks. A card never sent has no thread and gets none.
  */
-export function replyScope(card: Pick<Card, "project" | "session" | "scope">): { project: string | null; session: string | null } {
-  // The thread belongs to where the card itself went; a card filed elsewhere since keeps its thread there.
-  if (card.scope) return card.scope;
-  return card.session ? { project: null, session: card.session } : { project: card.project, session: null };
+export function replyScope(card: Pick<Card, "scope">): { project: string | null; session: string | null } {
+  return card.scope ?? { project: null, session: null };
 }
 
 /** A follow-up or answer the owner signed on a paired page: its own id, times, nonce and signature. */
@@ -208,8 +207,22 @@ export class Loop {
         return;
       }
       if (card.attempts >= MAX_ATTEMPTS) return;
+      // A card signed for one session reads as the owner's only to that session. With it gone, the card goes to its
+      // project as an ordinary unsigned card, as it did before signing, rather than carry a signature the agent there
+      // would read as forged.
+      if (card.sig && card.session && t.to !== card.session) {
+        this.store.resign(card.id, null);
+        this.dropped(card.id, `${card.session} offline`);
+        await this.sendCard(this.store.get(card.id), t.to);
+        return;
+      }
       await this.sendCard(card, t.to);
     });
+  }
+
+  /** Note on a card's thread that a signature was left off, and why, so the owner sees it went unsigned. */
+  private dropped(cardId: string, why: string): void {
+    this.store.addEntry({ cardId, msgId: `unsigned:${cardId}:${crypto.randomUUID()}`, kind: "notice", from: "frontdesk", body: `Unsigned · ${why}`, ts: this.now() });
   }
 
   private async sendCard(card: Card, to: string): Promise<void> {
@@ -294,11 +307,35 @@ export class Loop {
     return this.following.has(cardId);
   }
 
-  private async sendFollowUp(cardId: string, text: string, signed?: SignedReply): Promise<Card> {
+  /**
+   * The one conversation a signed follow-up on this card can join, as claude-ipc binds it: the thread of the messages
+   * that carried the card's own id. That is the card's first delivered message, which for a note is the note itself.
+   * A card that went out before follow-ups had ids of their own may have several such messages in different threads,
+   * and claude-ipc then refuses any signed follow-up on it; null says so.
+   */
+  private async signedThread(card: Card, thread: { kind: string; msgId: string }[]): Promise<string | null> {
+    const sent = thread.filter((e) => e.kind === "sent").map((e) => e.msgId);
+    const first = card.routedMsg ?? sent[0] ?? null;
+    if (!this.bus.carried) return card.verb === "note" ? first : card.conversationId;
+    const threads = new Set<string | null>();
+    for (const msgId of sent) {
+      const m = await this.bus.carried(msgId);
+      if (m?.cardId === card.id) threads.add(m.conversationId ?? (m.kind === "inform" ? msgId : null));
+    }
+    const [only] = threads;
+    return threads.size === 1 && only ? only : null;
+  }
+
+  private async sendFollowUp(cardId: string, text: string, signedAsked?: SignedReply): Promise<Card> {
     const card = this.store.get(cardId);
     const withAgent = card.state === "routed" || card.state === "delivered" || card.state === "claimed" || card.state === "answered";
     if (!withAgent || !card.routedTo) throw new CardError("bad_move", `card ${cardId} is ${card.state} and is not with an agent`);
     const thread = this.store.thread(cardId);
+    let signed = signedAsked;
+    const bound = signed ? await this.signedThread(card, thread) : null;
+    // No signed follow-up can pass claude-ipc's check here, so it goes as an ordinary one, as it did before signing.
+    const fellBack = !!signed && !bound;
+    if (fellBack) signed = undefined;
     const peers = await this.bus.peers();
     const lastAgent = [...thread].reverse().find((e) => e.kind === "reply" || e.kind === "progress")?.from;
     const replyBefore = [...thread].reverse().find((e) => e.kind === "reply")?.msgId;
@@ -315,10 +352,11 @@ export class Loop {
     const followups = (await this.bus.signs?.())?.followups === true;
     const own = followups ? { id, verb: "followup", parent: card.id, lane: card.lane } : stamp({ ...card, sig: null });
     const body = signed ? `Owner follow-up ${id} on ${card.id}\n\n${text}${this.trailer(text)}` : `Owner follow-up on card ${card.id}\n\n${text}${this.trailer(text)}`;
-    // A note opens no conversation of its own, so a signed follow-up on one joins the note's message, as claude-ipc binds it.
-    const conversationId = signed && card.verb === "note" ? card.routedMsg : card.conversationId;
+    // A signed follow-up joins the one thread claude-ipc binds it to; for a note, which opens none, that is the note's message.
+    const conversationId = signed ? bound : card.conversationId;
     const sent = await this.bus.send({ to, kind: "query", body, conversationId, card: signed ? { ...own, ...scope, text, created: signed.created, expires: signed.expires, nonce: signed.nonce, sig: signed.sig } : own });
     this.store.addEntry({ cardId, msgId: sent.msgId, kind: "sent", from: "user", body: text, ts: this.now() });
+    if (fellBack) this.dropped(cardId, "more than one thread on the broker");
     // The card may have moved while the question was going out. Its state now is what counts, not the one read before.
     const now = this.store.get(cardId);
     if (now.state === "closed") {

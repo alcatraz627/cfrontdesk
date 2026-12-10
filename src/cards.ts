@@ -78,7 +78,7 @@ export interface Card {
   /**
    * Who the card's thread belongs to: the session or project folder the card itself was last sent to.
    * A signed follow-up is signed for this, so moving the card's filing later does not move the thread.
-   * Null on a card never sent, or sent before this was kept.
+   * On a card sent before this was kept, it is read from where the card was sent. Null on a card never sent.
    */
   scope: { project: string | null; session: string | null } | null;
 }
@@ -227,8 +227,18 @@ function toCard(r: CardRow): Card {
     writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
     lane: r.lane ?? null,
     routedMsg: r.routed_msg ?? null,
-    scope: r.scope_project || r.scope_session ? { project: r.scope_project ?? null, session: r.scope_session ?? null } : null,
+    scope: r.scope_project || r.scope_session ? { project: r.scope_project ?? null, session: r.scope_session ?? null } : scopeOf(r.routed_to),
   };
+}
+
+/**
+ * Who a card's thread belongs to, read from the address it was sent to. A card sent before the desk kept its
+ * scope still records that address (or, after a follow-up, an agent who answered it there), and its filing may
+ * have moved since, so the address is what counts, never the project it is filed under now.
+ */
+function scopeOf(routedTo: string | null): Card["scope"] {
+  if (!routedTo) return null;
+  return routedTo.startsWith("proj:") ? { project: routedTo.slice("proj:".length), session: null } : { project: null, session: routedTo };
 }
 
 export class CardStore {
@@ -590,7 +600,14 @@ export class CardStore {
   mergePlaces(from: string, into: string): number {
     // Counted first: the version triggers add their own writes to the update's change count.
     const moved = (this.db.query("SELECT COUNT(*) AS n FROM cards WHERE project = ?").get(from) as { n: number }).n;
+    // A waiting signed card was signed for the place it leaves. It goes to the new place as an ordinary unsigned card,
+    // as it did before signing, rather than carry a signature over another place that its agent would read as forged.
+    const signed = this.db.query("SELECT id FROM cards WHERE project = ? AND sig IS NOT NULL AND state IN ('captured', 'held')").all(from) as { id: string }[];
     this.db.query("UPDATE cards SET project = ?, updated = ? WHERE project = ?").run(into, this.now(), from);
+    for (const { id } of signed) {
+      this.resign(id, null);
+      this.addEntry({ cardId: id, msgId: `unsigned:${id}:${crypto.randomUUID()}`, kind: "notice", from: "frontdesk", body: `Unsigned · place merged into ${into}`, ts: this.now() });
+    }
     this.db.query("UPDATE hints SET project = ? WHERE project = ?").run(into, from);
     const named = this.db.query("SELECT name FROM places WHERE path = ?").get(from) as { name: string | null } | null;
     if (named && !this.db.query("SELECT 1 FROM places WHERE path = ?").get(into)) this.namePlace(into, null);

@@ -86,6 +86,8 @@ export interface Bus {
   cancel(msgId: string): Promise<void>;
   /** Which signed messages the claude-ipc in use can check. Optional; a bus without it checks none. */
   signs?(): Promise<Signs>;
+  /** The card id a message the owner sent carried, its conversation and kind, or null when the broker has no such message. Optional. */
+  carried?(msgId: string): Promise<{ cardId: string | null; conversationId: string | null; kind: string } | null>;
   /** Whether frontdesk holds the owner's session. Optional so a stand-in bus need not have it. */
   owner?(): Promise<OwnerState>;
   /** Open frontdesk's kept owner session with the macOS login password, and keep its token. */
@@ -98,7 +100,7 @@ interface IpcClient {
   send(a: Record<string, unknown>): Promise<{ msgId: string; conversationId?: string | null }>;
   check(alias: string, consume?: boolean): Promise<{ messages?: RawMessage[] }>;
   list(): Promise<{ peers?: RawPeer[] }>;
-  status(msgId: string, asAlias?: string): Promise<{ deliveries?: { state: string }[] }>;
+  status(msgId: string, asAlias?: string): Promise<{ deliveries?: { state: string }[]; message?: { kind: string; conversationId?: string | null; contextPtr?: { card?: { id?: unknown } } | null } }>;
   reply(a: { from: string; corrId: string; body?: string; terminal?: boolean; contextPtr?: Record<string, unknown> }): Promise<unknown>;
   count(alias: string): Promise<unknown>;
   cancel(corrId: string, as?: string): Promise<unknown>;
@@ -180,21 +182,56 @@ export class IpcBus implements Bus {
     }
   }
 
-  private signsSeen: Signs | null = null;
+  private signsSeen: { signs: Signs; at: number } | null = null;
 
-  /** Read from claude-ipc's own card checker, once: does it sign a parent, and does it take a card on a reply. */
+  /**
+   * Which signed messages the running broker checks. The broker is asked, not the source folder: a broker started
+   * from older code keeps running after the source moves on, and it would drop a signed answer's card. A reply to no
+   * message, carrying a card that is not an answer, is refused by a broker that takes cards on replies for the card
+   * (`wrong_verb`), and by an older one for the missing message; neither sends anything. The answer is kept a minute,
+   * so a broker restarted onto other code is noticed. Follow-ups also need the claude-ipc client in use to sign a parent.
+   */
   async signs(): Promise<Signs> {
-    if (this.signsSeen) return this.signsSeen;
-    const file = join(this.cfg.ipcSrc, "ownerCard.ts");
-    if (!existsSync(file)) return (this.signsSeen = NO_SIGNS);
-    const mod = (await import(file)) as { cardSignedBytes?: (c: Record<string, unknown>) => string; SIGNED_REPLIES?: unknown };
-    let followups = false;
+    if (this.signsSeen && Date.now() - this.signsSeen.at < 60_000) return this.signsSeen.signs;
+    const c = await this.connect();
+    let takesCards = false;
     try {
-      followups = !!mod.cardSignedBytes && mod.cardSignedBytes({ id: "probe", verb: "followup", parent: "probe-parent", project: null, session: null, text: "", created: 0, expires: 0, nonce: "n" }).includes('"parent":"probe-parent"');
-    } catch {
-      followups = false;
+      await c.reply({ from: OWNER, corrId: "frontdesk-signs-probe", body: "", terminal: true, contextPtr: { card: { verb: "probe" } } });
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      // Without an owner session the broker cannot be asked; nothing goes out as the owner until there is one.
+      if (code === "unauthorized") return NO_SIGNS;
+      takesCards = code === "wrong_verb";
     }
-    return (this.signsSeen = { followups, answers: followups && mod.SIGNED_REPLIES === true });
+    const signs = { followups: takesCards && (await this.clientSignsParents()), answers: takesCards };
+    this.signsSeen = { signs, at: Date.now() };
+    return signs;
+  }
+
+  /** Whether the claude-ipc source in use puts a follow-up's parent in the bytes it signs. */
+  private async clientSignsParents(): Promise<boolean> {
+    const file = join(this.cfg.ipcSrc, "ownerCard.ts");
+    if (!existsSync(file)) return false;
+    const mod = (await import(file)) as { cardSignedBytes?: (c: Record<string, unknown>) => string };
+    try {
+      return !!mod.cardSignedBytes && mod.cardSignedBytes({ id: "probe", verb: "followup", parent: "probe-parent", project: null, session: null, text: "", created: 0, expires: 0, nonce: "n" }).includes('"parent":"probe-parent"');
+    } catch {
+      return false;
+    }
+  }
+
+  async carried(msgId: string): Promise<{ cardId: string | null; conversationId: string | null; kind: string } | null> {
+    const c = await this.connect();
+    let m;
+    try {
+      m = (await c.status(msgId, OWNER)).message;
+    } catch (e) {
+      if ((e as { code?: string }).code === "not_found") return null;
+      throw e;
+    }
+    if (!m) return null;
+    const id = m.contextPtr?.card?.id;
+    return { cardId: typeof id === "string" ? id : null, conversationId: m.conversationId ?? null, kind: m.kind };
   }
 
   /**

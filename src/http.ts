@@ -371,6 +371,27 @@ function pageBuild(webDir: string | null): string {
 
 export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
   const attempts = new Attempts();
+  /** Questions with an answer going out right now. */
+  const answering = new Set<string>();
+  /** Nonces of signed follow-ups and answers going out right now. */
+  const sending = new Set<string>();
+  /**
+   * Deliver a signed follow-up or answer and spend its nonce only once the broker has taken it. A delivery that fails
+   * leaves the nonce unspent, so the same signed message can be sent again; one already spent, or going out under
+   * another request, is refused before anything is sent.
+   */
+  const spendOnDelivery = async <T>(nonce: string, id: string, deliver: () => Promise<T>): Promise<T> => {
+    d.store.nonceFree(nonce);
+    if (sending.has(nonce)) throw new CardError("nonce_reused", `nonce is in use by ${id}, which is going out now`);
+    sending.add(nonce);
+    try {
+      const done = await deliver();
+      d.store.useNonce(nonce, id);
+      return done;
+    } finally {
+      sending.delete(nonce);
+    }
+  };
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -432,19 +453,26 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (!attempt) throw new HttpError(429, "too_many", "too many wrong passwords; try again in ten minutes");
       if (!(await (d.checkPassword ?? checkLoginPassword)(password))) throw new HttpError(401, "bad_password", "that is not the login password");
       attempts.passed(attempt);
+      // The same password opens frontdesk's owner session when it has none, or when the broker no longer
+      // accepts the one it holds, so setup is one step. The broker checks the password on its own; when it
+      // refuses or does not answer, the desk cannot send as the owner, so pairing fails and no key is installed.
+      let owner = d.bus.owner ? await d.bus.owner().catch(() => "missing" as const) : "unsupported";
+      if (owner === "missing" && d.bus.unlockOwner) {
+        const unlock = d.bus.unlockOwner;
+        const opened = await unlock.call(d.bus, password).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        if (opened !== "unlocked") {
+          const why = opened === "refused" ? "the broker refused the password" : opened === "unsupported" ? "the broker has no owner sessions" : `the broker did not answer: ${opened}`;
+          throw new HttpError(503, "no_owner_session", `not paired: ${why}`);
+        }
+        owner = "held";
+        await d.loop.tick();
+      }
       let keyId: string;
       try {
         keyId = installKey(d.ownerKeys, b.key, b.browser);
       } catch (e) {
         if (e instanceof PairError) throw new HttpError(400, e.code, e.message);
         throw e;
-      }
-      // The same password opens frontdesk's owner session when it has none, or when the broker no longer
-      // accepts the one it holds, so setup is one step.
-      let owner = d.bus.owner ? await d.bus.owner().catch(() => "missing" as const) : "unsupported";
-      if (owner === "missing" && d.bus.unlockOwner) {
-        owner = (await d.bus.unlockOwner(password)) === "unlocked" ? "held" : "missing";
-        await d.loop.tick();
       }
       return json({ keyId, owner });
     }
@@ -606,8 +634,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       const text = signedText(raw);
       const card = d.store.get(seg[2]);
       mustVerify({ id: signed.id, verb: "followup", parent: card.id, ...replyScope(card), text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
-      d.store.useNonce(signed.nonce, signed.id);
-      const moved = await d.loop.followUp(card.id, text, signed as SignedReply);
+      const moved = await spendOnDelivery(signed.nonce, signed.id, () => d.loop.followUp(card.id, text, signed as SignedReply));
       return json({ card: moved, thread: d.store.thread(moved.id) });
     }
 
@@ -788,13 +815,19 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       const asked = d.store.findInbound(seg[2]);
       if (!asked) throw new HttpError(404, "not_found", `no question ${seg[2]} is waiting for an answer`);
       if (asked.answered) throw new HttpError(409, "bad_move", "that question has already been answered");
+      // One answer per question: an Approve and a Reject pressed together cannot both reach the asker. The first holds
+      // the question until it is answered; another arriving meanwhile is refused, and nothing of it goes out.
+      if (answering.has(asked.msgId)) throw new HttpError(409, "bad_move", "an answer to that question is going out now");
       // A signed answer names the question it answers and the agent who asked it, so it reads as the owner's only to that agent.
-      if (signed) {
-        mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
-        d.store.useNonce(signed.nonce, signed.id);
+      if (signed) mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+      answering.add(asked.msgId);
+      try {
+        if (signed) await spendOnDelivery(signed.nonce, signed.id, () => d.loop.answer(asked, text, signed as SignedReply));
+        else await d.loop.answer(asked, text);
+        d.store.markInboundAnswered(asked.msgId);
+      } finally {
+        answering.delete(asked.msgId);
       }
-      await d.loop.answer(asked, text, signed ?? undefined);
-      d.store.markInboundAnswered(seg[2]);
       return json({ ok: true });
     }
 
