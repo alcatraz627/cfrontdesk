@@ -175,12 +175,20 @@ function dayWord(ts) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
+// The desk's build the page was loaded from, read once from the first health answer and never replaced. Every write
+// names it, so a desk upgraded since asks this page to reload instead of accepting a write made on old rules.
+let pageBuild = null;
 async function api(path, body, signal) {
-  const init = body === undefined ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1' }, body: JSON.stringify(body), signal };
+  const write = body !== undefined;
+  const init = !write ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1', ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: JSON.stringify(body), signal };
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code: j.error && j.error.code });
+  if (!r.ok) {
+    const code = j.error && j.error.code;
+    if (write && r.status === 409 && code === 'reload') askReload('Not saved.', 'try again');
+    throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code });
+  }
   return j;
 }
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
@@ -1023,6 +1031,8 @@ document.addEventListener('scroll', (e) => { if (picker.opts && !(e.target insta
 // A toast can carry one action, such as Reload; it then stays until it is pressed or another toast replaces it.
 const toast = { text: '', bad: false, fresh: false, timer: 0, action: null };
 function flash(text, bad, action) {
+  // Once the page is known to be out of date, nothing else the failed write reports matters until it is reloaded.
+  if (toast.text && toast.action && toast.action.act === 'reload' && !(action && action.act === 'reload')) return;
   clearTimeout(toast.timer);
   // Long enough to read; a failure stays a little longer.
   if (!action) toast.timer = setTimeout(() => { toast.text = ''; drawFloat(); }, bad ? 7000 : 4000);
@@ -1032,8 +1042,8 @@ function flash(text, bad, action) {
 const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (toast.fresh ? ' is-new' : '') + (toast.text && toast.action ? ' has-act' : '')} id="fd-sent" role="status" aria-live="polite" onAnimationEnd=${() => { toast.fresh = false; drawFloat(); }}>${toast.text
   ? [html`<span>${toast.text}</span>`, toast.action ? button(toast.action.label, toast.action.icon, toast.action.run, { cls: 'fd-toast-act', act: toast.action.act }) : null]
   : null}</p>`;
-// A desk newer than this page refuses its closes with `reload`; the page says so and offers the reload.
-const askReload = (word) => flash(word + ' Reload to close.', true, { label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
+// A desk newer than this page refuses its writes with `reload`; the page says so and offers the reload.
+const askReload = (word, then = 'close') => flash(word + ' Reload to ' + then + '.', true,{ label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
 
 // rows, shared by the list and the board
 
@@ -2094,6 +2104,7 @@ async function refresh() {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
       api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'),
     ]);
+    if (pageBuild === null && health.build) pageBuild = health.build;
     const read = JSON.stringify([waiting, cards, projects, health, closed, recent]);
     unchanged = read === lastRead;
     lastRead = read;

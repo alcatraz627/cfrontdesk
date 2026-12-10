@@ -101,6 +101,7 @@ SENTENCES = {"f1": "Not opened yet", "f2": "worker-7c", "f3": "ledger-2a", "f4":
 # Sentences that narrate instead of stating: the owner called these slop, so none may reach the screen.
 NARRATION = re.compile(r"whoever is working|Not seen yet|agents? working here|Nobody here|Kept until you choose|New cards go there|so it waits|cannot go on without you|Answering below|show up here|appear here until", re.I)
 MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
+BUILD = "b1f2c3d4e5a6"  # the stand-in desk's page build, as /api/health reports it
 ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
 BAD_MARKS = []
@@ -174,6 +175,12 @@ def serve(page, mode):
     def api(route):
         req = route.request
         path = req.url.split("/api/", 1)[1]
+        # The desk's build rule (src/http.ts): a write naming a build other than the desk's current one is refused 409
+        # `reload` before anything else; a write with no build named (the terminal) passes. A test sets mode["build"]
+        # to stand in for a desk upgraded since the page loaded.
+        if req.method == "POST" and req.headers.get("x-fd-build") not in (None, mode.get("build", BUILD)):
+            mode.setdefault("refused_build", []).append(path)
+            return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="reload", message="the desk was updated; reload the page and try again"))))
         if req.method == "POST" and path == "files":
             name = req.headers.get("x-filename", "file")
             mode["posts"].append((path, dict(name=name, type=req.headers.get("content-type"))))
@@ -286,7 +293,10 @@ def serve(page, mode):
         key = next((k for k in ("waiting", "projects", "health", "recent") if path.startswith(k)), "closed" if "state=closed" in path else "cards")
         # A test can answer one list from other data, as when the desk changed between two of the page's list reads.
         d = (mode.get("lists") or {}).get(key, d)
-        route.fulfill(content_type="application/json", body=json.dumps(stamped(d, d[key])))
+        sent = stamped(d, d[key])
+        if key == "health":
+            sent["build"] = mode.get("build", BUILD)
+        route.fulfill(content_type="application/json", body=json.dumps(sent))
     page.route("**/api/**", api)
 
 
@@ -2509,6 +2519,39 @@ def edge_notes(url, browser):
         ctx.close()
     row("when the desk asks the page to reload, Done, e, a row's Mark done, Close all and x x each say Reload to close with a Reload button that stays, and it reloads the page",
         len(got) == 5 and all(all(v[:5]) for v in got.values()), {k: v for k, v in got.items() if not all(v[:5])} or got)
+
+    # A page names the desk build it loaded on every write. After the desk is upgraded, any write is refused 409 `reload`
+    # (not only a close), the toast says so with a Reload button that other failures cannot replace, and nothing is
+    # sent. A page loaded after the upgrade writes fine.
+    upgraded = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        mode["build"] = "c9d8e7f6a5b4"
+        page.locator("#fd-text").fill("Written on an old page")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        said, btn = toast(page), page.locator("#fd-sent [data-act='reload']")
+        refused = (mode.get("refused_build", []), posts_to(mode, "cards"), said, btn.count(), page.locator("#fd-text").input_value())
+        if scheme == "dark":
+            shot(page, "reload-write-dark-1440", full=False)
+        else:
+            shot(page, "reload-write-light-1440", full=False)
+        if btn.count():
+            btn.click()
+        else:
+            page.reload()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+        page.locator("#fd-text").fill("Written on a fresh page")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        fresh = (posts_to(mode, "cards"), toast(page))
+        upgraded[scheme] = (refused[0] == ["cards"] and refused[1] == [] and said.split("\n")[0] == "Not saved. Reload to try again." and refused[3] == 1 and refused[4] == "Written on an old page",
+                            len(fresh[0]) == 1 and fresh[0][0][1]["text"] == "Written on a fresh page" and "Not saved" not in fresh[1], refused, fresh)
+        ctx.close()
+    row("a write from a page older than the desk is refused with Reload to try again and sends nothing, and a freshly loaded page writes",
+        all(v[0] and v[1] for v in upgraded.values()), {k: v for k, v in upgraded.items() if not (v[0] and v[1])} or upgraded)
 
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
