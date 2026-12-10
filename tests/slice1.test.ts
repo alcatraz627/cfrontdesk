@@ -443,6 +443,31 @@ describe("a receipt that is not an answer", () => {
     raw.close();
   });
 
+  test("a card that names another moves the named card's version, on create, edit and reply", async () => {
+    const store = rig.app.store;
+    await rig.post("/api/cards", { id: "n1", verb: "note", text: "the first", project: A });
+    const ref = store.get("n1").ref;
+    const at = () => store.get("n1").version;
+    const seen = [at()];
+    await rig.post("/api/cards", { id: "n2", verb: "note", text: `blocked by FD-${ref}`, project: A });
+    seen.push(at());
+    await rig.post("/api/cards", { id: "n3", verb: "note", text: "nothing yet", project: A, draft: true });
+    await rig.post("/api/cards/n3/edit", { text: `also see FD-${ref}` });
+    seen.push(at());
+    store.addEntry({ cardId: "n2", msgId: "n2-r", kind: "reply", from: "w", body: `done, FD-${ref} too`, ts: 3 });
+    seen.push(at());
+    expect(seen.every((v, i) => i === 0 || v > seen[i - 1]!)).toBe(true);
+  });
+
+  test("a page from an older build is asked to reload before it writes; callers without a build pass", async () => {
+    const build = (await rig.get("/api/health")).json.build;
+    expect(typeof build).toBe("string");
+    const old = await rig.post("/api/cards", { id: "b1", verb: "note", text: "x", project: A }, { "x-frontdesk": "1", "x-fd-build": "0000old" });
+    expect([old.status, old.json.error.code]).toEqual([409, "reload"]);
+    expect((await rig.post("/api/cards", { id: "b2", verb: "note", text: "x", project: A }, { "x-frontdesk": "1", "x-fd-build": build })).status).toBe(200);
+    expect((await rig.post("/api/cards", { id: "b3", verb: "note", text: "x", project: A })).status).toBe(200);
+  });
+
   test("a close from the card as drawn stops once the card has changed or a message is going out", async () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "r2", verb: "task", text: "tidy the docs", session: "worker" });
