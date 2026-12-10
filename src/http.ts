@@ -300,6 +300,11 @@ function serveFile(webDir: string, pathname: string): Response | null {
   const full = normalize(join(webDir, rel));
   if (!full.startsWith(webDir) || !existsSync(full)) return null;
   const ext = full.slice(full.lastIndexOf(".") + 1);
+  // The page carries the build it was served from, so it never stamps its writes with a newer one.
+  if (rel === "index.html") {
+    const page = readFileSync(full, "utf8").replace("</head>", `<meta name="fd-build" content="${pageBuild(webDir)}">\n</head>`);
+    return new Response(page, { headers: { "content-type": MIME.html ?? "text/html; charset=utf-8", "cache-control": "no-cache" } });
+  }
   return new Response(Bun.file(full), { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } });
 }
 
@@ -315,7 +320,6 @@ function pageBuild(webDir: string | null): string {
 }
 
 export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
-  const build = pageBuild(d.webDir);
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -338,8 +342,9 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     if (write && req.headers.get("x-frontdesk") !== "1") throw new HttpError(403, "missing_header", "state changes need the x-frontdesk header");
     // A page names the build it loaded. One from before the desk's last upgrade is asked to reload before it writes,
     // so it cannot act on rules it does not know. Callers without the header (the terminal) are not pages and pass.
+    // The build is read from the files on disk each time, so files replaced without a restart count as a new build.
     const seenBuild = req.headers.get("x-fd-build");
-    if (write && seenBuild && seenBuild !== build) throw new HttpError(409, "reload", "the desk was updated; reload the page and try again");
+    if (write && seenBuild && seenBuild !== pageBuild(d.webDir)) throw new HttpError(409, "reload", "the desk was updated; reload the page and try again");
 
     if (seg[0] !== "api") {
       if (req.method !== "GET") throw new HttpError(405, "bad_method", "only GET is served here");
@@ -354,7 +359,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (path === "/api/health" && req.method === "GET") {
-      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, lanes: d.lanes ?? DEFAULT_LANES, version: VERSION, build });
+      return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, lanes: d.lanes ?? DEFAULT_LANES, version: VERSION, build: pageBuild(d.webDir) });
     }
 
     if (path === "/api/cards" && write) {

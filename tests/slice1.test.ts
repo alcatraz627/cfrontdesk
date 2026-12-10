@@ -466,6 +466,9 @@ describe("a receipt that is not an answer", () => {
     expect([old.status, old.json.error.code]).toEqual([409, "reload"]);
     expect((await rig.post("/api/cards", { id: "b2", verb: "note", text: "x", project: A }, { "x-frontdesk": "1", "x-fd-build": build })).status).toBe(200);
     expect((await rig.post("/api/cards", { id: "b3", verb: "note", text: "x", project: A })).status).toBe(200);
+    // The page is served carrying that same build, so it never stamps writes with one it did not load.
+    const page = await (await fetch(rig.app.url + "/")).text();
+    expect(page).toContain(`<meta name="fd-build" content="${build}">`);
   });
 
   test("a close from the card as drawn stops once the card has changed or a message is going out", async () => {
