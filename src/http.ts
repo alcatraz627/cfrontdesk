@@ -579,6 +579,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // `version` is the card as the owner's screen drew it. The close stops if the card has changed since
       // (a reply, a follow-up, a move: anything) or a message on it is still going out. A card already closed
       // is closed again, which retries a recall that failed. Without a version (the terminal) it goes through.
+      // A page from before versions sends `seen`; it cannot prove what it drew, so it is asked to reload.
+      if ("seen" in b && !("version" in b)) throw new HttpError(409, "reload", "this page is out of date; reload it and close again");
       if ("version" in b) {
         if (typeof b.version !== "number" || !Number.isInteger(b.version)) throw new HttpError(400, "bad_version", "version must be the card's version number");
         const card = d.store.get(seg[2]);

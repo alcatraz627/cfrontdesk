@@ -435,7 +435,11 @@ describe("a receipt that is not an answer", () => {
     raw.query("UPDATE entries SET body = 'two' WHERE msg_id = 'v2-a'").run();
     const afterChange = at();
     raw.query("DELETE FROM entries WHERE msg_id = 'v2-a'").run();
-    expect([afterChange > before, at() > afterChange]).toEqual([true, true]);
+    const afterDrop = at();
+    store.addHint("v2", 2, A, "it is about the logs");
+    const afterHint = at();
+    store.setHint("v2", A, "it is about the logs, really");
+    expect([afterChange > before, afterDrop > afterChange, afterHint > afterDrop, at() > afterHint]).toEqual([true, true, true, true]);
     raw.close();
   });
 
@@ -463,6 +467,7 @@ describe("a receipt that is not an answer", () => {
     await rig.post("/api/cards", { id: "r3", verb: "task", text: "check the backups" });
     expect((await rig.post("/api/cards/r3/edit", undefined)).status).toBe(400);
     expect((await rig.post("/api/cards/r3/close", { version: "3" })).status).toBe(400);
+    expect((await rig.post("/api/cards/r3/close", { seen: "m1" })).json.error.code).toBe("reload");
     const drawn = (await rig.get("/api/cards/r3")).json.card.version;
     expect((await rig.post("/api/cards/r3/close", { version: drawn })).json.card.state).toBe("closed");
     expect((await rig.post("/api/cards/r3/close", { version: drawn })).json.card.state).toBe("closed");

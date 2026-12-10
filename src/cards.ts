@@ -286,6 +286,10 @@ export class CardStore {
         BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.card_id; END;
       CREATE TRIGGER IF NOT EXISTS card_version_entry_drop AFTER DELETE ON entries
         BEGIN UPDATE cards SET version = version + 1 WHERE id = OLD.card_id; END;
+      CREATE TRIGGER IF NOT EXISTS card_version_hint_add AFTER INSERT ON hints
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.card_id; END;
+      CREATE TRIGGER IF NOT EXISTS card_version_hint_change AFTER UPDATE ON hints
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.card_id; END;
     `);
     const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
     // Each column is added on its own, so a restart partway through still ends with all three.
