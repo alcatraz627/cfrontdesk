@@ -2181,6 +2181,24 @@ def edge_notes(url, browser):
     bad = [t for t in tried if t[1] != 1 or t[2] != "card:r1" or t[3]]
     row("with the keys sheet or settings over a picked card, e, u and x leave it alone", len(tried) == 4 and not bad, bad or tried)
 
+    # Enter on another card's row, table row or timeline event opens nothing under the keys sheet, so the open answer
+    # is neither left nor marked read behind it.
+    tried = []
+    for view, mine, other in (("list", ".fd-row[data-sel='card:r1']", ".fd-row[data-sel='card:f2']"), ("table", ".fd-tr[data-sel='card:r1']", ".fd-tr[data-sel='card:f2']"),
+                              ("recent", ".fd-event[data-sel='card:r1']", ".fd-event[data-sel='card:d1']")):
+        ctx, page, mode, errors = open_page(browser, url, view=view)
+        page.locator(mine).first.click()
+        page.wait_for_timeout(400)
+        page.locator(other).first.focus()
+        page.keyboard.press("?")
+        page.wait_for_timeout(150)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        tried.append((view, page.locator("#fd-detail .fd-keys").count(), page.evaluate("document.querySelector('#fd-view .is-sel')?.dataset.sel"), [m for m in marks_sent(mode) if m.startswith("card:r1")]))
+        ctx.close()
+    bad = [t for t in tried if t[1] != 1 or t[2] != "card:r1" or t[3]]
+    row("under the keys sheet, Enter on another card's row, table row or timeline event opens nothing and marks nothing read", len(tried) == 3 and not bad, bad or tried)
+
     # The Use chip caps its name and fades it, so it stays inside the capture box.
     long_place = "/Users/someone/Code/" + "p" * 100
     far = copy.deepcopy(FULL)

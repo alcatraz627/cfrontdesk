@@ -1025,10 +1025,19 @@ function useSettle(key) {
   }, []);
   return ref;
 }
+// Enter on a row, a table row or a timeline event opens its card. It opens nothing while a layer is up, the same as
+// every other card key; the hover card is only a preview and goes.
+const openByEnter = (key) => (e) => {
+  if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
+  hideHover();
+  if (layerOpen()) return;
+  e.preventDefault();
+  select(key, { focus: true });
+};
 // What every row shares: it is picked by a click, opened by Enter, and ringed all round while picked.
 function rowProps(it, cls) {
   const sel = state.sel === it.key;
-  const open = (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); select(it.key, { focus: true }); } };
+  const open = openByEnter(it.key);
   return { class: cls + (sel ? ' is-sel' : '') + (it.unread ? ' is-unread' : ''), 'data-sel': it.key, 'data-key': it.key, tabindex: '0', 'aria-current': sel ? 'true' : null, onClick: () => select(it.key), onKeyDown: open };
 }
 const hueStyle = (path) => '--h:' + (path ? hueOf(path) : 250);
@@ -1303,7 +1312,7 @@ function tableView(items) {
   const head = COLS.map((c) => html`<th scope="col" aria-sort=${state.sort.by === c.id ? (state.sort.dir === 1 ? 'ascending' : 'descending') : null}>
     <button type="button" class="kit-btn fd-th" onClick=${() => sortBy(c)}>${c.title}${state.sort.by === c.id ? icon('chevron', 'fd-chev' + (state.sort.dir === 1 ? ' is-up' : '')) : icon('sort', 'fd-sort-idle')}</button>
   </th>`);
-  const open = (it) => (e) => { if (e.key === 'Enter') { e.preventDefault(); select(it.key, { focus: true }); } };
+  const open = (it) => openByEnter(it.key);
   const body = sorted.map((it) => html`<tr key=${it.key} class=${'fd-tr' + (state.sel === it.key ? ' is-sel' : '') + (it.unread ? ' is-unread' : '')} data-sel=${it.key} tabindex="0" onClick=${() => select(it.key)} onKeyDown=${open(it)}>
     <td>${stagePip(it)}</td>
     <td class="fd-td-text"><span class="fd-voice fd-clip">${plain(it.text)}</span></td>
@@ -1357,7 +1366,7 @@ function recentView() {
     // Each event keeps its own element as newer ones arrive above it; two alike in the same second are told apart by count.
     const id = [e.card.id, e.ts, e.kind, e.from].join(':');
     keys.set(id, (keys.get(id) || 0) + 1);
-    out.push(html`<article key=${id + ':' + keys.get(id)} class=${'fd-event' + (state.sel === key ? ' is-sel' : '')} data-sel=${key} tabindex="0" onClick=${() => select(key)} onKeyDown=${(ev) => { if (ev.key === 'Enter') select(key, { focus: true }); }}>
+    out.push(html`<article key=${id + ':' + keys.get(id)} class=${'fd-event' + (state.sel === key ? ' is-sel' : '')} data-sel=${key} tabindex="0" onClick=${() => select(key)} onKeyDown=${openByEnter(key)}>
       <span class="fd-event-icon">${icon(ic)}</span>
       <p class="fd-meta">
         <span class="fd-event-lead">${lead}</span>
