@@ -59,6 +59,8 @@ export interface Card {
   conversationId: string | null;
   created: number;
   updated: number;
+  /** Goes up by one on every change to the card or its thread, so a screen can tell the card it drew is still current. */
+  version: number;
   expires: number | null;
   nonce: string | null;
   sig: Signature | null;
@@ -191,6 +193,7 @@ interface CardRow {
   written_ts: number | null;
   lane: string | null;
   routed_msg: string | null;
+  version: number | null;
 }
 
 function toCard(r: CardRow): Card {
@@ -206,6 +209,7 @@ function toCard(r: CardRow): Card {
     conversationId: r.conversation_id,
     created: r.created,
     updated: r.updated,
+    version: r.version ?? 0,
     expires: r.expires,
     nonce: r.nonce,
     sig: r.sig ? (JSON.parse(r.sig) as Signature) : null,
@@ -271,6 +275,18 @@ export class CardStore {
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
     if (!cols.some((c) => c.name === "lane")) this.db.exec("ALTER TABLE cards ADD COLUMN lane TEXT");
     if (!cols.some((c) => c.name === "routed_msg")) this.db.exec("ALTER TABLE cards ADD COLUMN routed_msg TEXT");
+    if (!cols.some((c) => c.name === "version")) this.db.exec("ALTER TABLE cards ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
+    // The database keeps the version, so no writer can change a card or its thread without moving it.
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS card_version_card AFTER UPDATE ON cards WHEN NEW.version = OLD.version
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.id; END;
+      CREATE TRIGGER IF NOT EXISTS card_version_entry_add AFTER INSERT ON entries
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.card_id; END;
+      CREATE TRIGGER IF NOT EXISTS card_version_entry_change AFTER UPDATE ON entries
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = NEW.card_id; END;
+      CREATE TRIGGER IF NOT EXISTS card_version_entry_drop AFTER DELETE ON entries
+        BEGIN UPDATE cards SET version = version + 1 WHERE id = OLD.card_id; END;
+    `);
     const hintCols = this.db.query("PRAGMA table_info(hints)").all() as { name: string }[];
     // Each column is added on its own, so a restart partway through still ends with all three.
     for (const [name, type] of [["model", "TEXT"], ["effort", "TEXT"], ["cost_usd", "REAL"]]) {
@@ -522,7 +538,9 @@ export class CardStore {
    * is forgotten. Returns how many cards moved. Cards not yet sent go to the new place.
    */
   mergePlaces(from: string, into: string): number {
-    const moved = this.db.query("UPDATE cards SET project = ?, updated = ? WHERE project = ?").run(into, this.now(), from).changes;
+    // Counted first: the version triggers add their own writes to the update's change count.
+    const moved = (this.db.query("SELECT COUNT(*) AS n FROM cards WHERE project = ?").get(from) as { n: number }).n;
+    this.db.query("UPDATE cards SET project = ?, updated = ? WHERE project = ?").run(into, this.now(), from);
     this.db.query("UPDATE hints SET project = ? WHERE project = ?").run(into, from);
     const named = this.db.query("SELECT name FROM places WHERE path = ?").get(from) as { name: string | null } | null;
     if (named && !this.db.query("SELECT 1 FROM places WHERE path = ?").get(into)) this.namePlace(into, null);

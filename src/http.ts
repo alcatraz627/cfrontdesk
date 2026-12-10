@@ -576,19 +576,16 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "close" && write) {
       const b = ((await body(req, true)) ?? {}) as Record<string, unknown>;
-      // `seen` names the reply the owner was shown, or null for none. With it, the close stops if the
-      // card has moved on since: a newer reply, back with its agent (unless `intent` is "withdraw"),
-      // or a follow-up still going out.
-      // Without it (the terminal, older pages) the close goes through as before.
-      if ("seen" in b) {
+      // `version` is the card as the owner's screen drew it. The close stops if the card has changed since
+      // (a reply, a follow-up, a move: anything) or a message on it is still going out. A card already closed
+      // is closed again, which retries a recall that failed. Without a version (the terminal) it goes through.
+      if ("version" in b) {
+        if (typeof b.version !== "number" || !Number.isInteger(b.version)) throw new HttpError(400, "bad_version", "version must be the card's version number");
         const card = d.store.get(seg[2]);
-        if (card.state === "closed") return json({ card });
-        if (b.seen !== null && (typeof b.seen !== "string" || !b.seen)) throw new HttpError(400, "bad_seen", "seen must be a reply id or null");
-        const newest = d.store.newestReply(seg[2])?.msg_id ?? null;
-        if (newest !== b.seen) throw new HttpError(409, "newer_reply", "a newer reply has come in; read it before closing");
-        // Done is about an answer, so the card must still be answered; withdrawing takes back an ask in any state.
-        if (b.seen !== null && b.intent !== "withdraw" && card.state !== "answered") throw new HttpError(409, "not_answered", "the card went back to its agent; it is no longer answered");
-        if (d.loop.sending.has(seg[2]) || d.loop.followingUp(seg[2])) throw new HttpError(409, "sending", "a message on this card is going out right now; try again in a moment");
+        if (card.state !== "closed") {
+          if (card.version !== b.version) throw new HttpError(409, "changed", "the card changed since you looked; read it again before closing");
+          if (d.loop.sending.has(seg[2]) || d.loop.followingUp(seg[2])) throw new HttpError(409, "sending", "a message on this card is going out right now; try again in a moment");
+        }
       }
       return json({ card: await d.loop.close(seg[2]) });
     }

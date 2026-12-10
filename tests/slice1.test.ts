@@ -4,6 +4,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CardStore } from "../src/cards.ts";
 import { takeCard } from "../src/http.ts";
 import { Loop } from "../src/loop.ts";
@@ -402,54 +406,68 @@ describe("a receipt that is not an answer", () => {
     expect(done.json.thread.map((e: any) => e.kind)).toEqual(["sent", "progress", "sent", "reply"]);
   });
 
-  test("a close made from a read reply stops when a newer reply has landed", async () => {
+  test("a card's version moves on every change to it or its thread", async () => {
+    const store = rig.app.store;
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "v1", verb: "task", text: "count the logs", session: "worker" });
+    const at = () => store.get("v1").version;
+    const seen: number[] = [at()];
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Twelve.", terminal: true });
+    await rig.app.loop.tick();
+    seen.push(at());
+    const reply = store.thread("v1").at(-1)!.msgId;
+    store.notAnswer("v1", reply);
+    seen.push(at());
+    store.addEntry({ cardId: "v1", msgId: "v1-p", kind: "progress", from: "worker", body: "Counting.", ts: 9 });
+    seen.push(at());
+    expect(seen.every((v, i) => i === 0 || v > seen[i - 1]!)).toBe(true);
+  });
+
+  test("the database moves the version for any write to a card's thread, whoever makes it", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fd-version-")), "desk.sqlite");
+    const store = new CardStore(file);
+    store.add({ id: "v2", verb: "note", text: "a note", project: A });
+    store.addEntry({ cardId: "v2", msgId: "v2-a", kind: "progress", from: "w", body: "one", ts: 1 });
+    const raw = new Database(file);
+    const at = () => store.get("v2").version;
+    const before = at();
+    raw.query("UPDATE entries SET body = 'two' WHERE msg_id = 'v2-a'").run();
+    const afterChange = at();
+    raw.query("DELETE FROM entries WHERE msg_id = 'v2-a'").run();
+    expect([afterChange > before, at() > afterChange]).toEqual([true, true]);
+    raw.close();
+  });
+
+  test("a close from the card as drawn stops once the card has changed or a message is going out", async () => {
     await rig.session("worker", A);
     await rig.post("/api/cards", { id: "r2", verb: "task", text: "tidy the docs", session: "worker" });
+    const version = async () => (await rig.get("/api/cards/r2")).json.card.version;
+    const drawn = await version();
     const [m] = await inbox("worker");
-    await rig.peer.reply({ from: "worker", corrId: m.id, body: "First pass done.", terminal: false });
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Done, two links fixed.", terminal: true });
     await rig.app.loop.tick();
-    const read = (await rig.get("/api/cards/r2")).json.thread.at(-1).msgId;
-    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Found two more broken links.", terminal: true });
-    await rig.app.loop.tick();
-    const stale = await rig.post("/api/cards/r2/close", { seen: read });
-    expect([stale.status, stale.json.error.code]).toEqual([409, "newer_reply"]);
-    expect((await rig.get("/api/cards/r2")).json.card.state).not.toBe("closed");
-    const newest = (await rig.get("/api/cards/r2")).json.thread.at(-1).msgId;
-    expect((await rig.post("/api/cards/r2/close", { seen: newest })).json.card.state).toBe("closed");
-  });
-
-  test("a close from a read reply stops once the card has gone back to its agent, and a bodyless close still works", async () => {
-    await rig.session("worker", A);
-    await rig.post("/api/cards", { id: "r3", verb: "task", text: "check the backups", session: "worker" });
-    const [m] = await inbox("worker");
-    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Backups are fine.", terminal: true });
-    await rig.app.loop.tick();
-    const read = (await rig.get("/api/cards/r3")).json.thread.at(-1).msgId;
-    await rig.post("/api/cards/r3/followup", { text: "And the offsite copy?" });
-    const back = await rig.post("/api/cards/r3/close", { seen: read });
-    expect([back.status, back.json.error.code]).toEqual([409, "not_answered"]);
-    // Withdrawing takes back the follow-up, so it goes through from the same reply.
-    expect((await rig.post("/api/cards/r3/close", { seen: read, intent: "withdraw" })).json.card.state).toBe("closed");
-    await rig.post("/api/cards", { id: "r3b", verb: "task", text: "check the restores", session: "worker" });
-    expect((await rig.post("/api/cards/r3b/close", undefined)).json.card.state).toBe("closed");
-  });
-
-  test("a close that says no reply was shown stops once one has landed, and a repeated close is not a conflict", async () => {
-    await rig.session("worker", A);
-    await rig.post("/api/cards", { id: "r4", verb: "task", text: "rotate the logs", session: "worker" });
-    expect((await rig.post("/api/cards/r4/edit", undefined)).status).toBe(400);
-    const [m] = await inbox("worker");
-    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Rotated.", terminal: true });
-    await rig.app.loop.tick();
-    const none = await rig.post("/api/cards/r4/close", { seen: null });
-    expect([none.status, none.json.error.code]).toEqual([409, "newer_reply"]);
-    const newest = (await rig.get("/api/cards/r4")).json.thread.at(-1).msgId;
-    rig.app.loop.sending.add("r4");
-    const busy = await rig.post("/api/cards/r4/close", { seen: newest });
+    const stale = await rig.post("/api/cards/r2/close", { version: drawn });
+    expect([stale.status, stale.json.error.code]).toEqual([409, "changed"]);
+    const answered = await version();
+    await rig.post("/api/cards/r2/followup", { text: "And the images?" });
+    expect((await rig.post("/api/cards/r2/close", { version: answered })).json.error.code).toBe("changed");
+    rig.app.loop.sending.add("r2");
+    const busy = await rig.post("/api/cards/r2/close", { version: await version() });
     expect([busy.status, busy.json.error.code]).toEqual([409, "sending"]);
-    rig.app.loop.sending.delete("r4");
-    expect((await rig.post("/api/cards/r4/close", { seen: newest })).json.card.state).toBe("closed");
-    expect((await rig.post("/api/cards/r4/close", { seen: newest })).json.card.state).toBe("closed");
+    rig.app.loop.sending.delete("r2");
+    expect((await rig.post("/api/cards/r2/close", { version: await version() })).json.card.state).toBe("closed");
+  });
+
+  test("a repeated close closes again, a bodyless close works, and a bad version is refused", async () => {
+    await rig.post("/api/cards", { id: "r3", verb: "task", text: "check the backups" });
+    expect((await rig.post("/api/cards/r3/edit", undefined)).status).toBe(400);
+    expect((await rig.post("/api/cards/r3/close", { version: "3" })).status).toBe(400);
+    const drawn = (await rig.get("/api/cards/r3")).json.card.version;
+    expect((await rig.post("/api/cards/r3/close", { version: drawn })).json.card.state).toBe("closed");
+    expect((await rig.post("/api/cards/r3/close", { version: drawn })).json.card.state).toBe("closed");
+    await rig.post("/api/cards", { id: "r3b", verb: "task", text: "check the restores" });
+    expect((await rig.post("/api/cards/r3b/close", undefined)).json.card.state).toBe("closed");
   });
 
   test("is refused on a card that has no answer", async () => {

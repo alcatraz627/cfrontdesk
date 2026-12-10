@@ -9,7 +9,7 @@ const NOW = Math.floor(Date.now() / 1000);
 const P = "/work/alpha";
 
 function card(id: string, state: Card["state"], text: string, over: Partial<Card> = {}): Card {
-  return { id, verb: "note", text, project: P, session: null, state, reason: null, routedTo: null, conversationId: null, created: NOW - 60, updated: NOW - 60, expires: null, nonce: null, sig: null, attempts: 0, ref: 1, needsOwner: null, writtenBy: null, lane: null, routedMsg: null, ...over };
+  return { id, verb: "note", text, project: P, session: null, state, reason: null, routedTo: null, conversationId: null, created: NOW - 60, updated: NOW - 60, version: 0, expires: null, nonce: null, sig: null, attempts: 0, ref: 1, needsOwner: null, writtenBy: null, lane: null, routedMsg: null, ...over };
 }
 
 const fixed: JournalSources = {
