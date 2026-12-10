@@ -650,6 +650,30 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
       flaky.stop();
     }
   });
+
+  test("a question from before the broker kept the asking session still takes the owner's answer, unsigned", async () => {
+    const replies: unknown[][] = [];
+    const old = makeRig(() => ({ FRONTDESK_OWNER_KEYS: keysDir }), {
+      bus: (real) => Object.assign(Object.create(real), {
+        signs: async () => ({ followups: true, answers: true }),
+        reply: async (...a: unknown[]) => {
+          if (a[2]) throw Object.assign(new Error("asker_unknown"), { code: "asker_unknown" });
+          replies.push(a);
+        },
+      }),
+    });
+    try {
+      await old.session("worker", "/work/alpha");
+      await old.app.loop.tick();
+      const push = await old.peer.send({ from: "worker", to: "user", kind: "request", body: "Push to main?" });
+      await old.app.loop.tick();
+      const ans = sign(fields({ id: "au1", verb: "answer", parent: push.msgId, terminal: true, project: null, session: "worker", text: "Approved.", nonce: "n-au1" }));
+      expect((await old.post(`/api/inbound/${push.msgId}/reply`, ans)).status).toBe(200);
+      expect(replies).toEqual([[push.msgId, "Approved."]]);
+    } finally {
+      old.stop();
+    }
+  });
 });
 
 describe("what the running broker can check", () => {

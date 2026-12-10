@@ -817,7 +817,13 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
           await withNonce(signed.nonce, signed.id, async () => {
             d.store.nonceFree(signed.nonce);
             const capable = (await d.bus.signs?.(asked.msgId))?.answers;
-            await d.loop.answer(asked, text, capable ? signed : undefined);
+            try {
+              await d.loop.answer(asked, text, capable ? signed : undefined);
+            } catch (e) {
+              // A question asked before the broker kept the asking session cannot take a signed answer; it gets the plain reply it always did.
+              if (!capable || (e as { code?: string }).code !== "asker_unknown") throw e;
+              await d.loop.answer(asked, text);
+            }
             d.store.useNonce(signed.nonce, signed.id);
           });
         } else await d.loop.answer(asked, text);
