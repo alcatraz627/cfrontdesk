@@ -1972,6 +1972,7 @@ function paint() {
   const was = document.activeElement;
   const sel = was && was.closest && was.closest('#fd-view') && was.dataset.sel;
   for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
+  syncInert();
   // The bento grid places each group by name; the areas follow which groups are on the desk.
   $('fd-view').style.setProperty('--fd-areas', state.view === 'list' && now.areas ? now.areas : 'none');
   syncCapture();
@@ -2082,6 +2083,21 @@ const popupOpen = () => !!(menu.opts || picker.opts || state.showMore || !$('fd-
 // take the card's pane, and the hover card. Card shortcuts check this one thing, so none can act on a card
 // the owner cannot see.
 const layerOpen = () => !!(popupOpen() || state.settings || state.showKeys || state.showPlaces || hover.key !== null);
+// While any menu, picker, sheet or window is open, the parts of the page behind it are inert: no key, click or native
+// button press reaches a card the owner cannot see. The part that holds the open layer stays live, and so do the
+// toasts and the scrim that closes a sheet. The hover card is only a preview, so it leaves the page live.
+const INERT_PARTS = ['.kit-bar', '#fd-rail', '#fd-main', '#fd-detail', '#fd-modal'];
+function syncInert() {
+  const open = [
+    menu.opts && menuEl, picker.opts && pickerEl, state.showMore && document.querySelector('#fd-detail .fd-more-menu'),
+    !$('fd-size-menu').hidden && $('fd-size-menu'), barEl().classList.contains('is-low-open') && $('fd-bar-low'),
+    state.settings && $('fd-modal'), (state.showKeys || state.showPlaces) && $('fd-detail'),
+  ].filter(Boolean);
+  for (const sel of INERT_PARTS) {
+    const part = document.querySelector(sel);
+    if (part) part.inert = open.length > 0 && !open.some((layer) => part.contains(layer));
+  }
+}
 function move(dir) {
   if (!state.order.length) return;
   const i = state.order.indexOf(state.sel);
@@ -2121,6 +2137,8 @@ document.addEventListener('keydown', (e) => {
   if (popupOpen() || (t instanceof Element && t.closest('.fd-menu, .fd-more-menu'))) return;
   const it = state.sel ? findItem(state.sel) : null;
   const k = e.key;
+  // A sheet in the card's place answers only ? to close it: moving or switching behind it would act on what it covers.
+  if ((state.showKeys || state.showPlaces) && k !== '?') return;
   // A held key must not work through several cards: the owner reads each one first.
   if (e.repeat && 'esx'.includes(k)) return;
   if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
@@ -2333,6 +2351,7 @@ function sizeMenu(open) {
   const menu = $('fd-size-menu');
   menu.hidden = !open;
   $('fd-size').setAttribute('aria-expanded', String(open));
+  syncInert();
   if (open) (menu.querySelector('[aria-checked="true"]') || menu.querySelector('button')).focus();
 }
 $('fd-size').addEventListener('click', () => sizeMenu($('fd-size-menu').hidden));
@@ -2378,6 +2397,7 @@ function lowOpen(open) {
   $('fd-bar-more').setAttribute('aria-expanded', String(open));
   // Closing More closes the Display menu opened from it, which would otherwise stay open out of sight and hold the keys.
   if (!open &&barEl().classList.contains('is-low') && !$('fd-size-menu').hidden) sizeMenu(false);
+  syncInert();
 }
 // A phone header may wrap, so there "does not fit" also means a control has dropped off the first row.
 // The view tabs and the opened search have rows of their own by design.
@@ -2573,7 +2593,7 @@ function Handles() {
 function Float() {
   return [html`<${Toast} key="toast"/>`, html`<${Handles} key="handles"/>`, html`<${Picker} key="picker"/>`, html`<${Menu} key="menu"/>`, html`<${Hover} key="hover"/>`];
 }
-const drawFloat = () => render(html`<${Float}/>`, $('fd-float'));
+const drawFloat = () => { render(html`<${Float}/>`, $('fd-float')); syncInert(); };
 
 // A wheel over any strip of tabs moves along it: the views, the places, and the board's lanes.
 (() => {

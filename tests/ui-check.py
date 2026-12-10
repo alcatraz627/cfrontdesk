@@ -536,10 +536,15 @@ def owner_notes(url, browser):
     row("the toast clears itself after a few seconds", page.locator("#fd-sent").inner_text() == "")
     bars = page.evaluate("""(() => [...document.querySelectorAll('.fd-back, .fd-snippet, .fd-lane, .fd-notice')].filter((el) => { const s = getComputedStyle(el); const w = ['Top', 'Right', 'Bottom', 'Left'].map((k) => parseFloat(s['border' + k + 'Width'])); const c = ['Top', 'Right', 'Bottom', 'Left'].map((k) => s['border' + k + 'Color']); return new Set(w).size > 1 || new Set(c).size > 1; }).map((el) => el.className))()""")
     row("no answer, snippet, lane or notice has a coloured bar on one side", not bars, bars)
+    # The place manager makes the page behind it inert, so the picker is opened once it is closed.
+    DOTS = """(() => [...document.querySelectorAll('body *')].filter((el) => el.offsetParent && getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.className))()"""
     page.locator(".fd-manage").click()
+    page.wait_for_timeout(250)
+    dots = page.evaluate(DOTS)
+    page.keyboard.press("Escape")
     page.locator("#fd-place").click()
     page.wait_for_timeout(250)
-    dots = page.evaluate("""(() => [...document.querySelectorAll('body *')].filter((el) => el.offsetParent && getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.className))()""")
+    dots += page.evaluate(DOTS)
     row("nothing on the page or in the place manager and picker is cut with dots", not dots, dots)
     faded = page.evaluate("""(() => [...document.querySelectorAll('.fd-pick-name, .fd-pick-path')].filter((el) => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).maskImage !== 'none').map((el) => el.textContent))()""")
     row("a place name that fits in the picker is not faded", not faded, faded)
@@ -696,6 +701,8 @@ def review_notes(url, browser):
         if "held" in mode:
             break
         page.wait_for_timeout(50)
+    # The page behind the open picker is inert, so a click outside it closes the picker first and the next opens the card.
+    page.mouse.click(700, 980)
     page.locator(".fd-row[data-sel='card:r1']").click()
     route, got = mode.pop("held")
     route.fulfill(content_type="application/json", body=json.dumps(dict(place=dict(path=got.get("path"), name=None))))
@@ -2341,6 +2348,44 @@ def edge_notes(url, browser):
         ctx.close()
     bad = [t for t in tried if t[1] != 1 or t[2] != "card:r1" or t[3]]
     row("under the keys sheet, Enter on another card's row, table row or timeline event opens nothing and marks nothing read", len(tried) == 3 and not bad, bad or tried)
+
+    # Under the keys sheet the page behind is inert, so a button focused before it opened cannot be pressed with Enter
+    # or Space, and the arrow keys and j and k move nothing: the open answer is neither closed, left nor marked read.
+    # When the sheet closes the page is live again.
+    INERT_NOW = "['.kit-bar', '#fd-rail', '#fd-main'].map((s) => document.querySelector(s).inert)"
+    tried = []
+    for scheme in ("dark", "light"):
+        for focus_on, press in (("a row's Mark done", "Enter"), ("a row's Mark done", " "), ("Close all", "Enter"), ("the page", "ArrowDown"), ("the page", "ArrowUp"), ("the page", "j")):
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme, data=two)
+            page.locator(".fd-row[data-sel='card:r1']").click()
+            page.wait_for_timeout(400)
+            if focus_on == "a row's Mark done":
+                page.locator(".fd-row[data-sel='card:b1']").hover()
+                page.locator(".fd-row[data-sel='card:b1'] button[aria-label='Mark done']").focus()
+            elif focus_on == "Close all":
+                mark_all(page).click()
+                page.wait_for_timeout(200)
+                close_btn(page).focus()
+            else:
+                blur(page)
+            page.wait_for_timeout(100)
+            marked = len(marks_sent(mode))
+            page.keyboard.press("?")
+            page.wait_for_timeout(150)
+            behind = page.evaluate(INERT_NOW)
+            if press == "ArrowDown" and focus_on == "the page":
+                shot(page, f"keys-sheet-inert-over-card-{scheme}-1440", full=False)
+            page.keyboard.press(press)
+            page.keyboard.press(press)
+            page.wait_for_timeout(300)
+            sheet, sel = page.locator("#fd-detail .fd-keys").count(), page.evaluate(picked)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+            tried.append((scheme, focus_on, press, behind, sheet, sel, closes(mode), [m for m in marks_sent(mode)[marked:] if m.startswith("card:r1")], page.evaluate(INERT_NOW)))
+            ctx.close()
+    bad = [t for t in tried if t[3] != [True, True, True] or t[4] != 1 or t[5] != "card:r1" or t[6] or t[7] or t[8] != [False, False, False]]
+    row("under the keys sheet the page is inert: Enter or Space on a focused Mark done or Close all and the arrow keys, j and k do nothing, and it is live once the sheet closes",
+        len(tried) == 12 and not bad, bad or tried[:2])
 
     # The Use chip caps its name and fades it, so it stays inside the capture box.
     long_place = "/Users/someone/Code/" + "p" * 100
