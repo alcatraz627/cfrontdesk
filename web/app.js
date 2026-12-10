@@ -120,7 +120,6 @@ const state = {
   showQuiet: false,
   opened: false, // the pane has opened on the newest answer once, at the first load
   earlier: new Set(), // earlier messages in the open card the owner unfolded
-  replyLeads: false, // after a refused close, the open card's newest reply leads, ahead of any progress note
   showMore: false, // the open card's More menu
   settings: null, // { tab, query } while the settings window is open
 };
@@ -398,7 +397,7 @@ function leave() {
 }
 function deselect() { leave(); state.sel = null; state.showMore = false; }
 function select(key, opts) {
-  if (state.sel !== key) { leave(); state.earlier = new Set(); state.replyLeads = false; state.showMore = false; }
+  if (state.sel !== key) { leave(); state.earlier = new Set(); state.showMore = false; }
   state.sel = key;
   state.armed = null;
   state.showKeys = false;
@@ -432,6 +431,8 @@ function keepUnread(it) {
 const paneDraws = (it) => state.sel === it.key && state.threadVersions[it.card.id] !== undefined && (state.threads[it.card.id] || []).some((e) => e.kind !== 'notice');
 // The reply this page showed the owner for a card: the one the open pane drew, else the one its row shows, else none.
 const shownReply = (it) => paneDraws(it) ? drawn.get(it.key) || null : (it.reply && it.reply.msgId) || null;
+// The newest reply on the card in what the screen draws from: the pane's thread read, else the row's answer.
+const newestReply = (it) => paneDraws(it) ? ((state.threads[it.card.id] || []).findLast((e) => e.kind === 'reply' && e.msgId) || {}).msgId || null : (it.reply && it.reply.msgId) || null;
 // The version of the card as the owner's screen drew it: the pane's thread read, else the row's.
 const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : it.version;
 // Every close the page sends goes through here and names the version of the card as drawn. The desk refuses when the
@@ -439,9 +440,13 @@ const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : 
 // closes over what the owner has not seen. Close all passes the version it was armed on.
 async function closeCard(it, version = drawnVersion(it)) {
   const shown = shownReply(it);
+  const changed = () => Object.assign(new Error('the card changed'), { status: 409, code: 'changed', shown });
   // An answered card whose answer this page never drew has no version to name: the list that said it is answered is
-  // ahead of what was drawn. It is refused here as the desk would refuse a card that changed.
-  if (it.stage === 'answered' && !shown) throw Object.assign(new Error('the answer is not drawn yet'), { status: 409, code: 'changed', shown });
+  // ahead of what was drawn. A card whose newest reply is not the one drawn is the same. Each is refused here as the
+  // desk would refuse a card that changed.
+  if (it.stage === 'answered' && !shown) throw changed();
+  const newest = newestReply(it);
+  if (newest && shown !== newest) throw changed();
   try { return await api('/api/cards/' + it.card.id + '/close', { version }); } catch (e) { e.shown = shown; throw e; }
 }
 // Why the desk kept a card open, in the toast's words. A card that changed has just been read again, so the toast
@@ -454,15 +459,9 @@ function notClosedWhy(it, e, fresh) {
   if (newest && newest.msgId !== e.shown) return e.shown ? 'A newer reply came in.' : 'An answer came in.';
   return refWord(it.card) + ' changed.';
 }
-// A refused close leaves the card open and reads it again. When the open pane is on it, the newest reply leads
-// there, ahead of any progress note, so the owner sees what came in before closing again. Returns the fresh read.
-async function reread(it) {
-  const fresh = await loadThread(it.card.id);
-  if (state.sel === it.key && !state.replyLeads) { state.replyLeads = true; paint(); }
-  return fresh;
-}
+// A refused close leaves the card open and reads it again, so the owner sees what came in before closing again.
 async function refused(it, e, word) {
-  const fresh = e.code === 'changed' || e.code === 'sending' ? await reread(it) : null;
+  const fresh = e.code === 'changed' || e.code === 'sending' ? await loadThread(it.card.id) : null;
   flash(word + ' ' + notClosedWhy(it, e, fresh), true);
 }
 function done(it) {
@@ -1206,9 +1205,9 @@ function closeAll(list) {
       const it = armedItems.get(id);
       try { await closeCard(it, version); n += 1; } catch (e) { e.shown = msgId || null; failed.push([it, e]); }
     }
-    // A card the desk refused is read again, and when it is the open one its newest reply leads, as after a refused Done.
+    // A card the desk refused is read again, as after a refused Done.
     let why = '';
-    for (const [it, e] of failed) { const fresh = e.code === 'changed' || e.code === 'sending' ? await reread(it) : null; why = notClosedWhy(it, e, fresh); }
+    for (const [it, e] of failed) { const fresh = e.code === 'changed' || e.code === 'sending' ? await loadThread(it.card.id) : null; why = notClosedWhy(it, e, fresh); }
     // The toast accounts for every armed card: closed, or refused by the desk with why.
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
@@ -1868,9 +1867,9 @@ function detailBody(it) {
   const extra = state.extras[card.id] || { links: [], mentionedBy: [], files: {} };
   // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
   const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
-  // The newest word from the agent leads; with none yet, what the owner sent leads. After a refused close the reply
-  // that came in leads instead, so a progress note after it cannot fold it away.
-  const at = said.findLastIndex((e) => state.replyLeads ? e.kind === 'reply' : e.kind !== 'sent');
+  // The newest reply leads, so nothing said after it (a progress note, a follow-up) can fold an answer away; those sit
+  // under it, newest first. With no reply yet the agent's newest word leads, and with none, what the owner sent.
+  const at = said.findLastIndex((e) => e.kind === 'reply');
   const lead = at >= 0 ? said[at] : said.findLast((e) => e.kind !== 'sent') || said[said.length - 1];
   const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
