@@ -37,14 +37,19 @@ REFS = iter(range(1, 1000))
 def card(cid, verb, text, state, **kw):
     base = dict(id=cid, verb=verb, text=text, project=A, session=None, state=state, reason=None, routedTo="worker-7c",
                 conversationId="conv-1", created=NOW - 900, updated=NOW - 300, expires=None, nonce=None, sig=None, attempts=1, ref=next(REFS))
-    return {**base, **kw}
+    got = {**base, **kw}
+    # Who the thread belongs to, as the desk reports it: where the card was delivered (src/cards.ts scopeOf).
+    to = got["routedTo"]
+    got.setdefault("scope", None if not to else dict(project=to[5:], session=None) if to.startswith("proj:") else dict(project=None, session=to))
+    return got
 
 
 def entry(cid, mid, kind, who, body, ago):
     return {"cardId": cid, "msgId": mid, "kind": kind, "from": who, "body": body, "ts": NOW - ago}
 
 
-REPLY = card("r1", "ask", "Which port does the service hub listen on, and is it claimed in the ledger?", "answered")
+# Delivered to alpha's project address, as the real desk the trust rows sign against delivers it; worker-7c answered there.
+REPLY = card("r1", "ask", "Which port does the service hub listen on, and is it claimed in the ledger?", "answered", scope=dict(project=A, session=None))
 ANSWER = "It listens on 3999. The ledger lists it under service-hub, claimed on the first of the month."
 FLIGHT = [
     card("f1", "task", "Add a health route to the hub and cover it with a test.", "routed", routedTo=f"proj:{A}", updated=NOW - 60),
@@ -3920,6 +3925,52 @@ def trust_notes(url, browser):
     sent = posts_to(mode, "inbound/m22/reply")[-1][1]
     row("approval: an answer draft kept for the request comes back in the comment box", kept == "Keep a backup first.", kept)
     row("approval: Approve on the tile carries the comment written in the open card", sent.get("text") == "Approved.\n\nOnly after the backup completes.", sent)
+    ctx.close()
+
+    # One decision per request: while Approve from the pane is out, Approve and Reject on the tile wait too.
+    ctx, page, mode, errors = open_page(browser, url, data=APPROVALS, hold="/reply")
+    pair(page)
+    page.locator(".fd-row[data-sel='ask:m21']").click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    page.locator("#fd-detail .fd-approval [data-act='approve']").click()
+    for _ in range(40):
+        if "held" in mode:
+            break
+        page.wait_for_timeout(50)
+    tile_btns = page.locator(".fd-tilecard[data-sel='ask:m21'] [data-act]")
+    waiting = [tile_btns.nth(i).is_disabled() for i in range(tile_btns.count())] + [page.locator("#fd-detail .fd-approval [data-act='reject']").is_disabled()]
+    page.locator(".fd-tilecard[data-sel='ask:m21'] [data-act='reject']").click(force=True)
+    page.wait_for_timeout(200)
+    out = len(posts_to(mode, "inbound/m21/reply"))
+    route, _ = mode.pop("held")
+    route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True)))
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Approved')")
+    row("approval: while one decision is going out, Approve and Reject wait in the pane and on the tile, and only one is sent",
+        waiting == [True, True, True] and out == 1, (waiting, out))
+
+    # A comment that would take the answer past the desk's limit once the Approved line is added is caught before Send.
+    mode["posts"].clear()
+    page.locator(".fd-row[data-sel='ask:m22']").click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    page.locator("#fd-detail .fd-approval textarea").fill("x" * 7995)
+    said = page.locator("#fd-detail .fd-approval .fd-err").inner_text()
+    page.locator("#fd-detail .fd-approval [data-act='approve']").click()
+    page.wait_for_timeout(200)
+    row("approval: a comment that the Approved line would push over the limit is named before Send, and nothing goes out",
+        said == "Comment 6 characters over the limit." and not posts_to(mode, "inbound/m22/reply"), (said, mode["posts"][-1:]))
+    row("no script errors deciding approvals", not errors, errors)
+    ctx.close()
+
+    # A paired page on a desk whose claude-ipc cannot check signed answers says Unsigned, never Signed.
+    ctx, page, mode, errors = open_page(browser, url, data=APPROVALS, signs=dict(followups=True, answers=False))
+    pair(page)
+    page.locator(".fd-row[data-sel='ask:m21']").click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    page.wait_for_timeout(200)
+    shot(page, "trust-approval-unsigned-dark-1440", full=False)
+    chip = page.locator("#fd-detail .fd-approval .fd-unsigned")
+    row("approval: on the unsigned path the form shows Unsigned and no lock",
+        chip.count() == 1 and chip.inner_text() == "Unsigned" and page.locator("#fd-detail .fd-approval .fd-signed").count() == 0 and not page.evaluate(CONTRAST), chip.count())
     ctx.close()
 
     # On a desk whose claude-ipc cannot check signed follow-ups and answers, a paired page sends them exactly as before: no signature.
