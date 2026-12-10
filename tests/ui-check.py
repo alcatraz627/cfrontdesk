@@ -2604,6 +2604,40 @@ def edge_notes(url, browser):
         (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
     ctx.close()
 
+    # Reload throws away what the page held, so the words not yet sent wait in storage and come back into the same card's
+    # box: a follow-up under its card, and the text in an open editor.
+    kept = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        page.locator(".fd-row[data-sel='card:f2']").click()
+        page.wait_for_timeout(300)
+        page.locator("#fd-detail textarea[data-draft='detail']").fill("A follow-up written before the upgrade")
+        page.locator(".fd-row[data-sel='card:f4']").click()
+        page.wait_for_timeout(300)
+        page.locator("#fd-detail textarea[data-draft='edit:f4']").fill("An edit made before the upgrade")
+        mode["build"] = "c9d8e7f6a5b4"
+        page.locator("#fd-text").fill("Written on an old page")
+        page.locator("#fd-send").click()
+        page.wait_for_timeout(500)
+        shot(page, f"reload-keeps-words-prompt-{scheme}-1440", full=False)
+        page.locator("#fd-sent [data-act='reload']").click()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+        page.locator(".fd-row[data-sel='card:f2']").click()
+        page.wait_for_timeout(300)
+        back_reply = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+        shot(page, f"reload-keeps-words-followup-{scheme}-1440", full=False)
+        page.locator(".fd-row[data-sel='card:f4']").click()
+        page.wait_for_timeout(300)
+        back_edit = page.locator("#fd-detail textarea[data-draft='edit:f4']").input_value()
+        shot(page, f"reload-keeps-words-editor-{scheme}-1440", full=False)
+        left = page.evaluate("localStorage.getItem('fd-words-before-reload')")
+        kept[scheme] = (back_reply == "A follow-up written before the upgrade" and back_edit == "An edit made before the upgrade" and left is None, back_reply, back_edit, left)
+        ctx.close()
+    row("after Reload the follow-up and the open editor's words come back in their own card's box, and are not kept again",
+        all(v[0] for v in kept.values()), kept)
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)

@@ -1048,7 +1048,7 @@ const Toast = () => html`<p class=${'fd-sent' + (toast.bad ? ' is-bad' : '') + (
   ? [html`<span>${toast.text}</span>`, toast.action ? button(toast.action.label, toast.action.icon, toast.action.run, { cls: 'fd-toast-act', act: toast.action.act }) : null]
   : null}</p>`;
 // A desk newer than this page refuses its writes with `reload`; the page says so and offers the reload.
-const askReload = (word, then = 'close') => flash(word + ' Reload to ' + then + '.', true,{ label: 'Reload', icon: 'reload', act: 'reload', run: () => location.reload() });
+const askReload = (word, then = 'close') => flash(word + ' Reload to ' + then + '.', true,{ label: 'Reload', icon: 'reload', act: 'reload', run: () => { keepWordsForReload(); location.reload(); } });
 
 // rows, shared by the list and the board
 
@@ -1649,7 +1649,26 @@ function useWriter(area) {
 
 // Half-written replies, kept per card while the owner looks at another one.
 const replies = new Map();
-
+// Words in a card's open editor that the card does not hold yet, by card id, brought back after a reload.
+const editWords = new Map();
+// Reload throws away what is on the page, so the words not yet sent wait in storage, by card, and come back into
+// the same card's box after the load. They are taken out of storage as they are read, so they come back once.
+const KEPT_WORDS = 'fd-words-before-reload';
+function keepWordsForReload() {
+  const edits = {};
+  for (const ta of document.querySelectorAll('textarea[data-draft^="edit:"]')) if (ta.value.trim() && ta.value !== ta.defaultValue) edits[ta.dataset.draft.slice(5)] = ta.value;
+  const answers = {};
+  for (const [key, text] of replies) if (text.trim()) answers[key] = text;
+  store(KEPT_WORDS, { replies: answers, edits });
+}
+try {
+  const kept = JSON.parse(localStorage.getItem(KEPT_WORDS) || 'null');
+  localStorage.removeItem(KEPT_WORDS);
+  if (kept) {
+    for (const [key, text] of Object.entries(kept.replies || {})) if (typeof text === 'string' && !replies.has(key)) replies.set(key, text);
+    for (const [id, text] of Object.entries(kept.edits || {})) if (typeof text === 'string') editWords.set(id, text);
+  }
+} catch (e) { /* private mode, or words stored by something else */ }
 // A reply or follow-up box under a card. What is written stays with that card until it is sent.
 function ReplyBox({ keep, placeholder, label, send }) {
   const area = useRef(null);
@@ -1757,6 +1776,9 @@ function Editor({ it }) {
   // picker, say) still sends this draft's own words.
   const hold = useRef((el) => { if (el) area.current = el; }).current;
   const writer = useWriter(area);
+  useLayoutEffect(() => {
+    if (editWords.has(card.id) && area.current) { area.current.value = editWords.get(card.id); editWords.delete(card.id); writer.onInput(); }
+  }, []);
   const save = (patch) => act(() => api('/api/cards/' + card.id + '/edit', patch));
   const sendNow = () => act(async () => { await api('/api/cards/' + card.id + '/edit', { text: area.current.value }); await api('/api/cards/' + card.id + '/send', {}); });
   const keys = (e) => {
