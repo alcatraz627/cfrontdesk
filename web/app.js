@@ -2339,12 +2339,16 @@ function offRow(bar) {
 }
 function fitBar() {
   const bar = barEl();
+  const had = document.activeElement;
   bar.classList.remove('is-low', 'is-find');
   const over = () => bar.scrollWidth > bar.clientWidth + 1 || offRow(bar);
   if (over()) bar.classList.add('is-low');
   // On a phone search is already an icon, so only the wider bar has this second step.
   if (matchMedia('(min-width: 821px)').matches && over()) bar.classList.add('is-find');
   if (!bar.classList.contains('is-low')) lowOpen(false);
+  // A control that had focus and is now folded away hands it to More, so the keyboard is not dropped on the page.
+  const more = $('fd-bar-more');
+  if (had instanceof HTMLElement && had !== more && bar.contains(had) && !had.getClientRects().length && more.getClientRects().length) more.focus();
 }
 $('fd-bar-more').addEventListener('click', () => lowOpen(!barEl().classList.contains('is-low-open')));
 $('fd-bar-low').addEventListener('click', (e) => {

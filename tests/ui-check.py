@@ -2208,6 +2208,32 @@ def edge_notes(url, browser):
         ctx.close()
     row("closing the bar's More by Enter or by a click closes Display with it, and / then opens Find", all(v == (True, False, "fd-search") for v in got.values()), got)
 
+    # A control that has focus when the bar folds it under More hands focus to More, not to the page.
+    def large_by_keys(page):
+        page.locator("#fd-size").click()
+        page.locator("#fd-size-menu [data-size='lg']").focus()
+        page.keyboard.press("Enter")
+
+    def large_by_click(page):
+        page.locator("#fd-size").click()
+        page.locator("#fd-size-menu [data-size='lg']").click()
+
+    def narrower_window(page):
+        page.locator("#fd-keys").focus()
+        page.set_viewport_size(dict(width=1024, height=900))
+    fold_ways = [("Large chosen by keys at 1024", "sm", 1024, large_by_keys), ("Large chosen by a click at 1024", "sm", 1024, large_by_click),
+                 ("the window narrowed to 1024 with focus on Keyboard shortcuts", "lg", 1440, narrower_window)]
+    got = {}
+    for how, size, width, fold in fold_ways:
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=900, size=size)
+        page.wait_for_timeout(200)
+        wide = page.evaluate("!document.querySelector('.fd-bar').classList.contains('is-low')")
+        fold(page)
+        page.wait_for_timeout(250)
+        got[how] = (wide, page.evaluate("document.querySelector('.fd-bar').classList.contains('is-low')"), page.evaluate("document.activeElement.id || document.activeElement.tagName"))
+        ctx.close()
+    row("when the bar folds the control that has focus under More, focus moves to More", all(v == (True, True, "fd-bar-more") for v in got.values()), got)
+
     # Text size, from the bar's menu, re-fits the bar at once, both ways.
     FIT = """() => { const bar = document.querySelector('.fd-bar'); const t = document.querySelector('[data-kit-theme]'); const r = t.getBoundingClientRect();
       return {over: bar.scrollWidth - bar.clientWidth, right: t.offsetParent ? Math.round(r.right) : 0, low: bar.classList.contains('is-low')}; }"""
