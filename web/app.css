@@ -761,6 +761,8 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-pill:hover { border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
 .fd-pill.is-main { color: var(--brand-content); background: var(--brand); border-color: var(--brand); box-shadow: var(--shadow-sm); }
 .fd-pill .fd-tile.is-small { width: calc(16px * var(--c)); height: calc(16px * var(--c)); }
+.fd-pill.is-no { color: var(--err-line); border-color: color-mix(in srgb, var(--err-line) 40%, var(--border)); }
+.fd-pill.is-no:hover { background: color-mix(in srgb, var(--err-line) 10%, var(--surface)); border-color: var(--err-line); }
 
 /* The new answers: the newest is the hero, full width in the largest type on the page. */
 .fd-answers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
@@ -899,6 +901,15 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-pair-field input::placeholder { color: var(--dim); }
 .fd-pair-form .fd-send { border-radius: 999px; box-shadow: var(--shadow-md); }
 .fd-pair-form .fd-err { flex-basis: 100%; }
+/* An approval: the agent's request in its tinted block, then a comment well with Reject and Approve. */
+.fd-approval { display: grid; gap: 8px; padding: 10px 12px 12px; background: var(--surface); border: 1px solid var(--cell-edge); border-radius: var(--radius-lg); box-shadow: var(--rim), var(--shadow-md); }
+.fd-approval .fd-draft { margin: 0; padding: 8px 12px; background: var(--bg); border-radius: 12px; box-shadow: var(--well); }
+.fd-approval-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.fd-approval-foot .fd-err:not(:empty) { flex-basis: 100%; order: -1; }
+.fd-approval-foot .kit-btn { border-radius: 999px; }
+.fd-approval-foot .fd-approve { box-shadow: var(--shadow-md); }
+.fd-reject { color: var(--err-line); background: var(--surface); border: 1px solid color-mix(in srgb, var(--err-line) 45%, var(--border)); }
+.fd-reject:hover { background: color-mix(in srgb, var(--err-line) 10%, var(--surface)); border-color: var(--err-line); }
 .fd-signed { display: inline-flex; flex: none; align-items: center; justify-content: center; width: calc(26px * var(--c)); height: calc(26px * var(--c)); color: var(--ok-line); background: color-mix(in srgb, var(--ok-line) 12%, var(--surface)); border-radius: 999px; }
 .fd-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--bg); border-radius: 999px; box-shadow: var(--well); }
 .fd-segment { display: inline-flex; align-items: center; gap: 6px; min-height: calc(28px * var(--c)); padding: 0 12px; font: 600 var(--fd-small)/1 var(--kit-sans); color: var(--text-2); background: none; border: 0; border-radius: 999px; cursor: pointer; }

@@ -24,6 +24,7 @@ const nobody: Bus = {
   ownerMail: async () => [
     { id: "m20", kind: "query", from: "ledger-2a", body: "May I delete the old cache folder? It is 4 GB and nothing reads it.", corrId: null, terminal: false, declined: false, ts: 1 },
     { id: "m21", kind: "request", from: "ledger-2a", body: "Push the release branch to main? The checks are green.", corrId: null, terminal: false, declined: false, ts: 1 },
+    { id: "m22", kind: "request", from: "ledger-2a", body: "Drop the old sessions table? Nothing has read it since March.", corrId: null, terminal: false, declined: false, ts: 1 },
   ],
   peers: async () => [{ alias: "worker-7c", sessionId: "sid-w", cwd: ALPHA, live: true, status: "live" }],
   deliveries: async () => [],

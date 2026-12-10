@@ -280,6 +280,28 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     expect(got.conversationId).toBe(q.conversationId);
     expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
   });
+
+  test.if(OWNER_SESSIONS)("an approval asked for with claude-ipc's request: Approve and Reject both reach the asker as the owner's, comment carried", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.app.loop.tick();
+    // The colleague rule's way to ask: claude-ipc send --to user --kind request "<what and why>".
+    const push = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Push the release branch to main? The checks are green." });
+    const drop = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Drop the old sessions table?" });
+    await desk.app.loop.tick();
+    expect((await desk.get("/api/waiting")).json.asks.map((a: any) => `${a.msgId} ${a.kind}`).sort()).toEqual([`${push.msgId} request`, `${drop.msgId} request`].sort());
+    const answer = (id: string, parent: string, text: string) => sign(fields({ id, verb: "answer", parent, project: null, session: "worker", text, nonce: `n-${id}` }));
+    expect((await desk.post(`/api/inbound/${push.msgId}/reply`, answer("ap1", push.msgId, "Approved.\n\nAfter the 3pm deploy."))).status).toBe(200);
+    expect((await desk.post(`/api/inbound/${drop.msgId}/reply`, answer("ap2", drop.msgId, "Rejected.\n\nKeep it until the export lands."))).status).toBe(200);
+    const mail = (await desk.peer.check("worker", false)).messages;
+    const yes = await frame(mail.find((m: any) => m.contextPtr?.card?.id === "ap1"), "worker", "/work/alpha");
+    const no = await frame(mail.find((m: any) => m.contextPtr?.card?.id === "ap2"), "worker", "/work/alpha");
+    expect(yes).toContain("owner, verified · signed card");
+    expect(yes).toContain("Approved.\n\nAfter the 3pm deploy.");
+    expect(yes).toContain(`Parent ${push.msgId}: Push the release branch to main?`);
+    expect(no).toContain("owner, verified · signed card");
+    expect(no).toContain("Rejected.\n\nKeep it until the export lands.");
+    expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
+  });
 });
 
 function signedBodyWith(k: KeyObject, keyId: string, f: SignedFields): Record<string, unknown> {

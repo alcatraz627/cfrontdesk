@@ -2725,11 +2725,12 @@ def edge_notes(url, browser):
         dict(name="proposal", key="fd-draft:proposal:r1", open=open_proposal, fields=[("[data-draft='prop-title:r1']", "A title changed before the page was reloaded"), ("[data-draft='prop-body:r1']", "A body changed before the page was reloaded")], clear=lambda p: p.locator("#fd-detail [data-act='proposal-file']").click(), frame="proposal"),
         dict(name="place-name (manager)", key=f"fd-draft:place-name:{B}", open=open_manager_name, fields=[("#fd-detail .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
         dict(name="place-name (picker)", key=f"fd-draft:place-name:{B}", open=open_picker_name, fields=[(".fd-picker .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
+        dict(name="approval", key="fd-draft:approval:m21", open=open_row("ask:m21"), data=APPROVALS, fields=[("#fd-detail textarea[data-keeps='approval']", "A comment written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-approval [data-act='approve']").click()),
     ]
     kept = {}
     for scheme in ("dark", "light"):
         for box in boxes:
-            ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme, data=box.get("data", FULL))
             page.wait_for_timeout(300)
             # A draft is kept in the tab's own session storage under its key; only the capture box uses shared storage.
             stored_raw = lambda: page.evaluate("k => (k.startsWith('fd-draft:') ? sessionStorage : localStorage).getItem(k)", box["key"]) or ""
@@ -2766,7 +2767,8 @@ def edge_notes(url, browser):
     # find field (data-find), and the names it keeps are exactly the ones walked above.
     source = (ROOT / "web" / "app.js").read_text() + (ROOT / "web" / "index.html").read_text()
     tags = [t for t in re.findall(r"<(?:textarea|input)\b[^>]*", source) if not re.search(r'type="(?:file|hidden)"', t)]
-    unnamed = [t[:60] for t in tags if "data-keeps" not in t and "data-find" not in t]
+    # The login password box is the one box never kept anywhere: it is marked secret and is a password field.
+    unnamed = [t[:60] for t in tags if "data-keeps" not in t and "data-find" not in t and not ("data-secret" in t and 'type="password"' in t)]
     named = set(re.findall(r'data-keeps="([^"]+)"', source)) | set(re.findall(r'<\$\{ReplyBox\} box="([^"]+)"', source))
     row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
         len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
@@ -3775,6 +3777,24 @@ KEY_IN_BROWSER = """() => new Promise((ok) => { const o = indexedDB.open('fd-tru
       ok(k ? {keyId: k.keyId, privateOut: k.key.privateKey.extractable, alg: k.key.privateKey.algorithm.namedCurve} : null); }; }; })"""
 
 
+APPROVALS = copy.deepcopy(FULL)
+APPROVALS["waiting"]["asks"] += [
+    dict(msgId="m21", **{"from": "ledger-2a"}, kind="request", body="Push the release branch to main? The checks are green.", ts=NOW - 60, answered=False),
+    dict(msgId="m22", **{"from": "ledger-2a"}, kind="request", body="Drop the old sessions table? Nothing has read it since March.", ts=NOW - 70, answered=False),
+]
+
+
+def pair(page):
+    """Pair the page's browser through Settings with the stand-in password, then close Settings."""
+    open_signing(page)
+    page.locator("#fd-pair-password").fill("right-password")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".fd-pair-state[data-paired='1']")
+    page.wait_for_function("document.activeElement && document.activeElement.dataset.act === 'pair-again'")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+
+
 def open_signing(page):
     page.locator("#fd-settings-btn").click()
     page.locator(".fd-settings [role=tab][data-tab='signing']").click()
@@ -3809,6 +3829,8 @@ def trust_notes(url, browser):
     page.reload()
     page.wait_for_selector(".fd-row")
     open_signing(page)
+    stored = page.evaluate("JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
+    row("pairing: the password is kept nowhere in the page's storage", "right-password" not in stored and "not the password" not in stored)
     row("pairing: a paired browser is still paired after a reload", page.locator(".fd-pair-state[data-paired='1']").count() == 1)
     page.keyboard.press("Escape")
     page.wait_for_timeout(150)
@@ -3858,6 +3880,44 @@ def trust_notes(url, browser):
     page.wait_for_timeout(300)
     row("an unpaired page sends a follow-up unsigned and shows no lock", posts_to(mode, "cards/r1/followup")[-1][1] == {"text": "plain words"} and page.locator("#fd-detail .fd-signed").count() == 0, posts_to(mode, "cards/r1/followup")[-1:])
     ctx.close()
+
+    # Approval cards: an agent's request shows Approve and Reject, and either goes back as the owner's signed answer.
+    ctx, page, mode, errors = open_page(browser, url, data=APPROVALS)
+    pair(page)
+    tile = page.locator(".fd-tilecard[data-sel='ask:m21']")
+    shown = tile.get_attribute("data-approval") == "1" and "asks your approval" in tile.inner_text() and tile.locator("[data-act='approve']").count() == 1 and tile.locator("[data-act='reject']").count() == 1
+    shot(page, "trust-approval-tiles-dark-1440", full=False)
+    tile.click()
+    page.wait_for_selector("#fd-detail .fd-approval")
+    page.locator("#fd-detail [data-keeps='approval']").fill("After the 3pm deploy.")
+    shot(page, "trust-approval-open-dark-1440", full=False)
+    page.locator("#fd-detail .fd-approval [data-act='approve']").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Approved')")
+    yes = posts_to(mode, "inbound/m21/reply")[-1][1]
+    yes_taken = desk_call("api/inbound/m21/reply", yes)
+    page.locator(".fd-tilecard[data-sel='ask:m22'] [data-act='reject']").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Rejected')")
+    no = posts_to(mode, "inbound/m22/reply")[-1][1]
+    no_taken = desk_call("api/inbound/m22/reply", no)
+    row("approval: an agent's request shows as an approval card with Approve and Reject", shown, tile.inner_text())
+    row("approval: Approve sends the comment as the owner's signed answer, and the real desk takes it",
+        yes.get("text") == "Approved.\n\nAfter the 3pm deploy." and (yes.get("sig") or {}).get("key_id") and yes_taken["status"] == 200, (yes, yes_taken))
+    row("approval: Reject from the list sends the owner's signed answer, and the real desk takes it",
+        no.get("text") == "Rejected." and (no.get("sig") or {}).get("key_id") and no_taken["status"] == 200, (no, no_taken))
+    row("no script errors on approval cards", not errors, errors)
+    ctx.close()
+    for scheme in ("dark", "light"):
+        for width in (1440, 390):
+            ctx, page, mode, errors = open_page(browser, url, data=APPROVALS, width=width, height=900, scheme=scheme, phone=width < 500)
+            pair(page)
+            page.locator(".fd-row[data-sel='ask:m21']").click()
+            page.wait_for_selector("#fd-detail .fd-approval")
+            page.wait_for_timeout(300)
+            over = page.evaluate(OVERFLOW)
+            bad = page.evaluate(CONTRAST)
+            row(f"an open approval fits and keeps text readable ({scheme}, {width})", over["page"] <= 0 and not over["controls"] and not over["detail"] and not bad, (over, bad))
+            shot(page, f"trust-approval-open-{scheme}-{width}", full=False)
+            ctx.close()
 
     # The Signing tab in both colour modes, at the desk's width and a phone's, before and after pairing.
     for scheme in ("dark", "light"):

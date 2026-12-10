@@ -305,6 +305,14 @@ async function sendAnswer(ask, text) {
   return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
 }
 const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
+// An agent asks for the owner's approval with a request (claude-ipc's colleague rule); the owner answers yes or no,
+// with a comment if they like. The answer is the owner's signed answer, so the agent can act on it as theirs.
+const isApproval = (it) => it.type === 'ask' && it.ask.kind === 'request';
+const decisionText = (approve, comment) => (approve ? 'Approved.' : 'Rejected.') + (comment && comment.trim() ? '\n\n' + comment.trim() : '');
+const decide = (ask, approve, comment) => act(async () => {
+  await sendAnswer(ask, decisionText(approve, comment));
+  flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
+});
 function browserWord() {
   const ua = navigator.userAgent;
   return /Edg\//.test(ua) ? 'edge' : /Firefox\//.test(ua) ? 'firefox' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'browser';
@@ -1199,6 +1207,7 @@ function stagePip(it) {
   return html`<span class=${'fd-pip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>`;
 }
 function rowActions(it, inTile) {
+  if (isApproval(it)) return [quick('Approve', 'check', () => decide(it.ask, true)), quick('Reject', 'close', () => decide(it.ask, false))];
   if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
   const out = [];
   if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
@@ -1283,6 +1292,17 @@ function TileRow({ it }) {
   const card = it.card;
   const cls = 'fd-row fd-tilecard in-' + g + (tone === 'warn' || tone === 'bad' ? ' is-' + tone : '');
   const props = rowProps(it, cls);
+  if (isApproval(it)) {
+    const pick = (approve) => (e) => { e.stopPropagation(); decide(it.ask, approve); };
+    return html`<article ref=${ref} ...${props} style=${hueStyle(null)} data-approval="1">
+      <p class="fd-cardhead">${unseenDot(it)}${face(it.ask.from)}<b class="fd-agent">${it.ask.from}</b><span class="fd-verb">asks your approval</span>${timeOf(it.ts)}</p>
+      <p class="fd-back-body fd-ask-q fd-clip">${plain(it.text)}</p>
+      <div class="fd-tile-acts">
+        <button type="button" class="fd-pill is-main" data-act="approve" onClick=${pick(true)}>${icon('check')}<span>Approve</span></button>
+        <button type="button" class="fd-pill is-no" data-act="reject" onClick=${pick(false)}>${icon('close')}<span>Reject</span></button>
+      </div>
+    </article>`;
+  }
   if (it.type === 'ask') {
     return html`<article ref=${ref} ...${props} style=${hueStyle(null)}>
       <p class="fd-cardhead">${unseenDot(it)}${face(it.ask.from)}<b class="fd-agent">${it.ask.from}</b><span class="fd-verb">asks you</span>${timeOf(it.ts)}</p>
@@ -1835,6 +1855,35 @@ function ReplyBox({ box, id, placeholder, label, send }) {
   </div>`;
 }
 
+// Approve or Reject an agent's request, with an optional comment carried in the answer.
+function ApprovalBox({ ask }) {
+  const area = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const go = async (approve) => {
+    if (busy) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await sendAnswer(ask, decisionText(approve, area.current.value));
+      draftDrop('approval', ask.msgId);
+      flash((approve ? 'Approved: ' : 'Rejected: ') + ask.from + '.');
+      refresh();
+    } catch (e) { setErr('Not sent. ' + e.message); }
+    setBusy(false);
+  };
+  useLayoutEffect(() => { area.current.value = draftRead('approval', ask.msgId); }, []);
+  return html`<div class="fd-approval">
+    <textarea ref=${area} class="fd-draft" data-keeps="approval" rows="1" aria-label="Comment, optional" placeholder="Comment, optional" data-draft="detail" onInput=${() => draftWrite('approval', ask.msgId, area.current.value)}></textarea>
+    <div class="fd-approval-foot">
+      <p class="fd-err" role="alert">${err || null}</p>
+      ${paired() ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>` : null}
+      <button type="button" class="kit-btn fd-reject" data-act="reject" disabled=${busy} onClick=${() => go(false)}>${icon('close')}<span>Reject</span></button>
+      <button type="button" class="kit-btn fd-send fd-approve" data-act="approve" disabled=${busy} onClick=${() => go(true)}>${icon('check')}<span>Approve</span></button>
+    </div>
+  </div>`;
+}
+
 function KeysSheet() {
   return [
     html`<div class="fd-detail-head"><h2>Keyboard</h2>${quick('Close', 'close', () => { state.showKeys = false; drawAll(); }, 'Esc')}</div>`,
@@ -2096,6 +2145,15 @@ function turnWho(e) {
   return html`<p class="fd-turn-who">${face(e.from)}<b class="fd-back-name">${e.from}</b><span>${e.kind === 'progress' ? 'said' : 'answered'}</span>${e.ts ? html`<span class="fd-time">${ago(e.ts)}</span>` : null}</p>`;
 }
 function detailBody(it) {
+  if (isApproval(it)) {
+    return [
+      html`<div class="fd-back fd-newest fd-approval-ask">
+        <p class="fd-back-who">${face(it.ask.from)}<span class="fd-back-name">${it.ask.from}</span>asks your approval<span class="fd-time">${ago(it.ts)}</span></p>
+        <p class="fd-back-body">${it.ask.body}</p>
+      </div>`,
+      html`<${ApprovalBox} key=${it.ask.msgId} ask=${it.ask}/>`,
+    ];
+  }
   if (it.type === 'ask') {
     return [
       html`<div class="fd-back fd-newest">
@@ -2539,6 +2597,8 @@ function PairControl() {
       const r = await pairBrowser(password);
       field.current.value = '';
       setAsking(false);
+      // The password box goes away, so focus moves to what replaces it and stays inside Settings, where Esc still closes it.
+      requestAnimationFrame(() => { const again = document.querySelector('.fd-pair [data-act="pair-again"]'); if (again) again.focus(); });
       flash('Paired as ' + r.keyId + '.');
       refresh();
     } catch (e) {
@@ -2552,7 +2612,7 @@ function PairControl() {
       ? html`<p class="fd-pair-state is-warn" data-paired="0">${icon('alert')}<b>Key not on the desk</b><span class="fd-pair-key">${trust.keyId}</span></p>`
       : html`<p class="fd-pair-state is-warn" data-paired="0">${icon('alert')}<b>Not paired</b><span>Unsigned</span></p>`;
   const form = html`<form class="fd-pair-form" onSubmit=${(e) => { e.preventDefault(); go(); }}>
-    <label class="fd-pair-field">${icon('keys')}<input ref=${field} id="fd-pair-password" type="password" autocomplete="off" placeholder="macOS login password" aria-label="macOS login password" disabled=${busy}/></label>
+    <label class="fd-pair-field">${icon('keys')}<input ref=${field} id="fd-pair-password" type="password" data-secret="" autocomplete="off" placeholder="macOS login password" aria-label="macOS login password" disabled=${busy}/></label>
     <button type="submit" class="kit-btn fd-send" data-act="pair" disabled=${busy}>${icon('lock')}<span>${busy ? 'Pairing' : 'Pair'}</span></button>
     <p class="fd-err" role="alert">${err || null}</p>
   </form>`;
