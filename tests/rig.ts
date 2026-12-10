@@ -21,6 +21,9 @@ const { startBroker } = (await import(join(IPC, "broker/server.ts"))) as any;
 const { Client } = (await import(join(IPC, "client.ts"))) as any;
 const { SqliteBackend } = (await import(join(IPC, "storage/sqliteBackend.ts"))) as any;
 
+/** claude-ipc's own client, for a test that needs a second connection to the scratch broker. */
+export const IpcClient = Client;
+
 /** True when the claude-ipc under test has owner sessions: `user` speaks only with the owner token. */
 export const OWNER_SESSIONS = typeof Client.prototype.unlockOwner === "function";
 

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { CardStore } from "../src/cards.ts";
 import { takeCard } from "../src/http.ts";
 import { Loop } from "../src/loop.ts";
-import { makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
+import { IpcClient as rig_Client, makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 let rig: Rig;
 beforeEach(() => {
@@ -1047,6 +1047,10 @@ describe("the owner's identity, where the broker has owner sessions", () => {
       expect((await bare.get("/api/cards/b5")).json.card.state).toBe("routed");
       const [m] = (await bare.peer.check("worker", false)).messages;
       expect([m.fromAlias, m.body]).toEqual(["user", "Owner card b5 (ask)\n\nWhich port?"]);
+      // Setup run again elsewhere replaces frontdesk's owner session; what the desk then sends is refused, and says why.
+      await new rig_Client(bare.sock).unlockOwner(TEST_PASSWORD, { label: "frontdesk", keep: true });
+      const refused = await bare.post("/api/cards/b5/followup", { text: "and the staging port?" });
+      expect([refused.status, refused.json.error.code]).toEqual([503, "no_owner_session"]);
     } finally {
       bare.stop();
     }

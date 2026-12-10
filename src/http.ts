@@ -812,6 +812,10 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         const status = e.code === "not_found" ? 404 : e.code === "bad_card" ? 400 : 409;
         return json({ error: { code: e.code, message: e.message } }, status);
       }
+      // The broker refused frontdesk as the owner: its owner session is missing or was replaced. Nothing went out.
+      if ((e as { code?: unknown }).code === "unauthorized") {
+        return json({ error: { code: "no_owner_session", message: "frontdesk holds no owner session; pair the desk in Settings, Signing, and send again" } }, 503);
+      }
       return json({ error: { code: "internal", message: e instanceof Error ? e.message : String(e) } }, 500);
     }
   };
