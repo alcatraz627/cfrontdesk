@@ -353,6 +353,26 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
     if (!(await desk.app.bus.signs?.())?.answers) expect(await frame(yes, "worker", "/work/alpha")).toContain("unverified · unsigned");
   });
 
+  test.if(OWNER_SESSIONS)("a paired Approve with a comment goes back as a signed reply: the request closes, the asker wakes, and reads it as the owner's", async () => {
+    expect((await desk.app.bus.signs?.())?.answers).toBe(true);
+    await desk.session("worker", "/work/alpha");
+    await desk.app.loop.tick();
+    const push = await desk.peer.send({ from: "worker", to: "user", kind: "request", body: "Push the release branch to main? The checks are green.\nDetails in the PR." });
+    await desk.app.loop.tick();
+    const text = "Approved.\n\nAfter the 3pm deploy.";
+    const ans = fields({ id: "apr1", verb: "answer", parent: push.msgId, project: null, session: "worker", text, nonce: "n-apr1" });
+    expect((await desk.post(`/api/inbound/${push.msgId}/reply`, sign(ans))).status).toBe(200);
+    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.corrId === push.msgId);
+    // A terminal response to the request: it closes the ask and is what wakes the asker.
+    expect([got.kind, got.terminal]).toEqual(["response", true]);
+    expect((await desk.owner.status(push.msgId, "user")).awaiting.state).toBe("responded");
+    expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
+    const seen = await frame(got, "worker", "/work/alpha");
+    expect(seen).toContain("owner, verified · signed card");
+    expect(seen).toContain(`Parent ${push.msgId}: Push the release branch to main? The checks are green.`);
+    expect(seen).toContain("After the 3pm deploy.");
+  });
+
   test("where claude-ipc takes the owner's card on a reply, a signed answer rides on that reply, naming the request it answers", async () => {
     const replies: unknown[][] = [];
     const signsAll = makeRig(() => ({ FRONTDESK_OWNER_KEYS: keysDir }), {
@@ -375,8 +395,10 @@ describe("signed follow-ups and answers, read by an agent through the broker", (
   });
 
   test("follow-ups and answers are signed only where claude-ipc checks what they are about", async () => {
-    // claude-ipc-trust checks a follow-up's parent but cannot yet take a card on a reply; main checks neither.
-    expect(await desk.app.bus.signs?.()).toEqual(OWNER_SESSIONS ? { followups: true, answers: false } : { followups: false, answers: false });
+    // Follows what the claude-ipc under test says it checks: claude-ipc-trust signs parents, and takes a card on a reply
+    // once it exports SIGNED_REPLIES; main checks neither.
+    const replies = (await import(join(loadConfig().ipcSrc, "ownerCard.ts")) as { SIGNED_REPLIES?: unknown }).SIGNED_REPLIES === true;
+    expect(await desk.app.bus.signs?.()).toEqual(OWNER_SESSIONS ? { followups: true, answers: replies } : { followups: false, answers: false });
     await desk.session("worker", "/work/alpha");
     await desk.post("/api/cards", { id: "g1", verb: "ask", text: "Which port?", session: "worker" });
     const [asked] = (await desk.peer.check("worker", false)).messages;
