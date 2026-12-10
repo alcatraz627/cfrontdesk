@@ -118,6 +118,7 @@ const state = {
   showQuiet: false,
   opened: false, // the pane has opened on the newest answer once, at the first load
   earlier: new Set(), // earlier messages in the open card the owner unfolded
+  replyLeads: false, // after a refused close, the open card's newest reply leads, ahead of any progress note
   showMore: false, // the open card's More menu
   settings: null, // { tab, query } while the settings window is open
 };
@@ -392,7 +393,7 @@ function leave() {
 }
 function deselect() { leave(); state.sel = null; state.showMore = false; }
 function select(key, opts) {
-  if (state.sel !== key) { leave(); state.earlier = new Set(); state.showMore = false; }
+  if (state.sel !== key) { leave(); state.earlier = new Set(); state.replyLeads = false; state.showMore = false; }
   state.sel = key;
   state.armed = null;
   state.showKeys = false;
@@ -435,10 +436,14 @@ const notClosedWhy = (it, e) => e.code === 'newer_reply' ? (e.seen === null ? 'A
   : e.code === 'not_answered' ? refWord(it.card) + ' is back with ' + (target(it.card) || 'its agent') + '.'
   : e.code === 'sending' ? 'A message is still going out.'
   : e.message.replace(/\.?$/, '.');
-// A refused close leaves the card open and reads its thread again, so the pane shows what came in.
+// A refused close leaves the card open and reads its thread again. When the open pane is on it, the newest reply
+// leads there, ahead of any progress note, so the owner sees what came in and the next close names it.
 async function refused(it, e, word) {
   flash(word + ' ' + notClosedWhy(it, e), true);
   await loadThread(it.card.id);
+  if (state.sel !== it.key || state.replyLeads) return;
+  state.replyLeads = true;
+  paint();
 }
 function done(it) {
   const next = nextNeeding(it);
@@ -1829,9 +1834,10 @@ function detailBody(it) {
   const extra = state.extras[card.id] || { links: [], mentionedBy: [], files: {} };
   // Quoting puts the agent's words into the follow-up box, marked as a quote, ready to answer under.
   const quote = (e) => { const area = document.querySelector('[data-draft="detail"]'); if (!area) return; area.value = (area.value ? area.value.trimEnd() + '\n\n' : '') + e.body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); };
-  // The newest word from the agent leads; with none yet, what the owner sent leads.
-  const at = said.findLastIndex((e) => e.kind !== 'sent');
-  const lead = at >= 0 ? said[at] : said[said.length - 1];
+  // The newest word from the agent leads; with none yet, what the owner sent leads. After a refused close the reply
+  // that came in leads instead, so a progress note after it cannot fold it away.
+  const at = said.findLastIndex((e) => state.replyLeads ? e.kind === 'reply' : e.kind !== 'sent');
+  const lead = at >= 0 ? said[at] : said.findLast((e) => e.kind !== 'sent') || said[said.length - 1];
   const earlier = said.filter((e) => e !== lead).reverse();
   const open = it.stage !== 'done';
   // The record keeps the newest reply this pane has drawn, whole in the lead or opened under Earlier on this card.

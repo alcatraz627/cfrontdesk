@@ -1941,6 +1941,27 @@ def edge_notes(url, browser):
         row(f"{how} on an answer whose correction landed after the pane drew it is refused: the card stays open showing the correction, and the next press closes it",
             first == [dict(seen="m9")] and kept == "card:r1" and "newer reply" in said and "Correction" in pane and both == [dict(seen="m9"), dict(seen="m10")], (first, kept, said, pane[:60], both))
         ctx.close()
+    # The same with a progress note after the correction: the refusal puts the correction in the lead, not the note,
+    # and the next press names it.
+    noted = [*saved, fix, entry("r1", "m11", "progress", "worker-7c", "Checking staging as well.", 2)]
+    got = {}
+    for how, (press, scheme) in triggers.items():
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        page.wait_for_timeout(300)
+        THREADS["r1"] = noted
+        try:
+            mode["desk"] = corrected
+            press(page)
+            page.wait_for_timeout(500)
+            pane = text_of(page, "#fd-detail .fd-newest")
+            press(page)
+            page.wait_for_timeout(500)
+        finally:
+            THREADS["r1"] = saved
+        got[how] = (close_bodies(mode, "r1"), pane[:80])
+        ctx.close()
+    row("after a newer-reply refusal with a progress note behind the correction, the correction leads and the next Done or e names it",
+        all(v[0] == [dict(seen="m9"), dict(seen="m10")] and "Correction" in v[1] and "Checking staging" not in v[1] for v in got.values()), got)
     # From a row, with another card open, the close names the reply that row shows.
     THREADS["b1"] = bill_thread
     two_fixed = copy.deepcopy(two)
