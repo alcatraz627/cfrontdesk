@@ -87,34 +87,70 @@ function store(key, value) { try { localStorage.setItem(key, JSON.stringify(valu
 
 // Drafts: every box the owner writes words in keeps them as they are typed, and gives them back whenever that box
 // opens for that card (or place, for a place name). Only the owner ends a draft, by sending, saving or discarding it.
-// This tab's words live in memory first, so a browser that refuses the write (storage full, private mode) never costs
-// a word here; the copy in storage, fd-draft:<box>:<id>, is what a reload or a closed tab leaves behind. The capture
-// box keeps its own record, fd-scratch.
+// Each tab keeps its own copy, fd-draft:<box>:<id>:<tab>, with the time it was written, and never writes or removes
+// another tab's copy; a box that opens takes the newest copy from any tab. The one exception is a draft that ends: its
+// words went out, so every copy holding exactly those words goes, in every tab. This tab's words live in memory
+// first, so a browser that refuses the write (storage full, private mode) never costs a word here. The capture box
+// keeps its own record, fd-scratch.
 const DRAFTS = 'fd-draft:';
+// A tab keeps its name across its own reloads, so it goes on writing the copy it left behind. The name is taken out of
+// the tab's session storage while the page is open and put back as it unloads, so a duplicated tab, which starts with
+// a copy of that storage, never shares it.
+const TAB = (() => {
+  let id = null;
+  try { id = sessionStorage.getItem('fd-tab'); sessionStorage.removeItem('fd-tab'); } catch (e) { /* private mode */ }
+  if (!id || !/^[a-z0-9]+$/.test(id)) id = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  addEventListener('pagehide', () => { try { sessionStorage.setItem('fd-tab', id); } catch (e) { /* private mode */ } });
+  addEventListener('pageshow', (e) => { if (e.persisted) { try { sessionStorage.removeItem('fd-tab'); } catch (err) { /* private mode */ } } });
+  return id;
+})();
 const drafts = new Map();
 const draftKey = (box, id) => DRAFTS + box + ':' + id;
+// Two copies hold the same words when they would send the same thing: a place name is sent trimmed, and a proposal
+// is its fields, whatever model wrote them.
+function sameWords(box, a, b) {
+  if (box === 'place-name') return a.trim() === b.trim();
+  if (box !== 'proposal') return a === b;
+  const fields = (s) => { try { const d = JSON.parse(s); return JSON.stringify([d.title, d.body, d.category, d.effort, d.tags]); } catch (e) { return s; } };
+  return fields(a) === fields(b);
+}
+// Every tab's copy of one box's draft, as { key, text, at }.
+function draftCopies(box, id) {
+  const base = draftKey(box, id) + ':';
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(base) || key.slice(base.length).includes(':')) continue;
+      try { const v = JSON.parse(localStorage.getItem(key)); if (v && typeof v.text === 'string') out.push({ key, text: v.text, at: Number(v.at) || 0 }); } catch (e) { /* not a copy */ }
+    }
+  } catch (e) { /* private mode */ }
+  return out;
+}
 function draftRead(box, id) {
   const k = draftKey(box, id);
   if (drafts.has(k)) return drafts.get(k);
-  try { return localStorage.getItem(k) || ''; } catch (e) { return ''; }
+  const newest = draftCopies(box, id).filter((c) => c.text.trim()).sort((a, b) => b.at - a.at)[0];
+  return newest ? newest.text : '';
 }
 // Returns whether storage took the change, so a caller moving words in from elsewhere knows when to let go of the old copy.
 function draftWrite(box, id, text) {
   const k = draftKey(box, id);
   const has = !!(text && text.trim());
   if (has) drafts.set(k, text); else drafts.delete(k);
-  try { if (has) localStorage.setItem(k, text); else localStorage.removeItem(k); return true; } catch (e) { return false; }
+  const mine = k + ':' + TAB;
+  try { if (has) localStorage.setItem(mine, JSON.stringify({ text, at: Date.now() })); else localStorage.removeItem(mine); return true; } catch (e) { return false; }
 }
 const draftDrop = (box, id) => draftWrite(box, id, '');
-// A send or a save ends the draft only for the words that went out; words written while it was on its way stay.
-// Storage is held to the same test as memory, so words another tab wrote there are never taken out with these.
+// A send, a save or a filing ends the draft only for the words that went out: here, and in every tab's copy that holds
+// exactly those words. Words written while it was on its way, in this tab or another, stay.
 function draftDropIf(box, id, sent) {
   const k = draftKey(box, id);
-  if (drafts.get(k) === sent) drafts.delete(k);
-  try { if (localStorage.getItem(k) === sent) localStorage.removeItem(k); } catch (e) { /* private mode */ }
+  if (drafts.has(k) && sameWords(box, drafts.get(k), sent)) drafts.delete(k);
+  for (const c of draftCopies(box, id)) if (sameWords(box, c.text, sent)) { try { localStorage.removeItem(c.key); } catch (e) { /* private mode */ } }
 }
-// A draft ended in another tab (its words were sent there) is gone here too, and an open box still showing exactly
-// those words lets them go. A box holding anything else keeps it.
+// Tabs tell each other what went out. A tab hearing it lets go of those words, and an open box still showing exactly
+// them empties, so they cannot go out twice; a box holding anything else keeps it. Hearing never writes to storage.
 const draftWatchers = new Map();
 function draftWatch(box, id, onGone) {
   const k = draftKey(box, id);
@@ -122,28 +158,34 @@ function draftWatch(box, id, onGone) {
   draftWatchers.get(k).add(onGone);
   return () => draftWatchers.get(k).delete(onGone);
 }
-window.addEventListener('storage', (e) => {
-  if (!e.key || !e.key.startsWith(DRAFTS) || e.newValue !== null || !e.oldValue) return;
-  const mine = drafts.get(e.key);
-  if (mine === e.oldValue) drafts.delete(e.key);
-  // Words this tab holds that are not the ones sent go back into storage, where the removal took them out.
-  else if (mine) { try { localStorage.setItem(e.key, mine); } catch (err) { /* private mode */ } }
-  for (const onGone of draftWatchers.get(e.key) || []) onGone(e.oldValue);
-});
+const draftNews = (() => { try { return new BroadcastChannel('fd-drafts'); } catch (e) { return null; } })();
+function draftSent(box, id, sent) {
+  draftDropIf(box, id, sent);
+  try { if (draftNews) draftNews.postMessage({ box, id, sent }); } catch (e) { /* closed channel */ }
+}
+if (draftNews) draftNews.onmessage = (e) => {
+  const { box, id, sent } = e.data || {};
+  if (typeof box !== 'string' || typeof id !== 'string' || typeof sent !== 'string') return;
+  const k = draftKey(box, id);
+  if (drafts.has(k) && sameWords(box, drafts.get(k), sent)) drafts.delete(k);
+  for (const onGone of draftWatchers.get(k) || []) onGone(sent);
+};
 // Words kept by a page from before the drafts store, waiting in storage under one key by card, move into the store.
 (() => {
   let old;
   try { old = JSON.parse(localStorage.getItem('fd-words-before-reload') || 'null'); } catch (e) { return; }
   if (!old || typeof old !== 'object') return;
-  const move = (box, id, text) => typeof text !== 'string' || !text.trim() || draftRead(box, id) || draftWrite(box, id, text);
-  const moved = [];
+  // Each entry moves on its own. One storage refused stays under the old key for the next load; one that moved leaves
+  // it, so words sent after this load never come back from there.
+  const moved = (box, id, text) => typeof text !== 'string' || !text.trim() || !!draftRead(box, id) || draftWrite(box, id, text);
+  const left = { replies: {}, edits: {} };
   for (const [key, text] of Object.entries(old.replies || {})) {
     const m = /^(ask|card):(.+)$/.exec(key);
-    if (m) moved.push(move(m[1] === 'ask' ? 'answer' : 'followup', m[2], text));
+    if (m && !moved(m[1] === 'ask' ? 'answer' : 'followup', m[2], text)) left.replies[key] = text;
   }
-  for (const [id, text] of Object.entries(old.edits || {})) moved.push(move('edit', id, text));
-  // The old key goes only once every word in it is in the store; storage that is full keeps it for the next load.
-  if (moved.every((ok) => ok !== false)) { try { localStorage.removeItem('fd-words-before-reload'); } catch (e) { /* private mode */ } }
+  for (const [id, text] of Object.entries(old.edits || {})) if (!moved('edit', id, text)) left.edits[id] = text;
+  const rest = Object.keys(left.replies).length + Object.keys(left.edits).length;
+  try { if (rest) localStorage.setItem('fd-words-before-reload', JSON.stringify(left)); else localStorage.removeItem('fd-words-before-reload'); } catch (e) { /* private mode */ }
 })();
 
 const state = {
@@ -248,7 +290,8 @@ async function api(path, body, signal) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const code = j.error && j.error.code;
-    if (write && r.status === 409 && code === 'reload') askReload('Not saved.', 'try again');
+    // A read the owner never pressed for is kept and sent again on the next load, so it asks nothing of them.
+    if (write && r.status === 409 && code === 'reload' && path !== '/api/reads') askReload('Not saved.', 'try again');
     throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code });
   }
   return j;
@@ -999,7 +1042,7 @@ const nameDraft = (p) => { const kept = draftRead('place-name', p.path); return 
 const nameTyped = (p) => (e) => draftWrite('place-name', p.path, e.currentTarget.value === p.slug ? '' : e.currentTarget.value);
 const renamePlace = (p, name, then) => act(async () => {
   await api('/api/places', { path: p.path, name });
-  if (draftRead('place-name', p.path).trim() === name) draftDrop('place-name', p.path);
+  draftSent('place-name', p.path, name);
   if (then) then();
 });
 function RenameField({ p }) {
@@ -1375,7 +1418,9 @@ function moveAll(drawn, to) {
     const said = [];
     if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
     if (stale) { said.push(cards(left.length + stale) + ' not moved.'); askReload(said.join(' '), 'try again'); return; }
-    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left[left.length - 1] : left[0]) + '.');
+    // The toast names five skipped cards at most and counts the rest, so it fits on a phone.
+    const named = left.length > 5 ? [...left.slice(0, 5), (left.length - 5) + ' more'] : left;
+    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (named.length > 1 ? named.slice(0, -1).join(', ') + ' and ' + named[named.length - 1] : named[0]) + '.');
     flash(said.join(' '), !!left.length);
   });
 }
@@ -1751,10 +1796,14 @@ function ReplyBox({ box, id, placeholder, label, send }) {
     setBusy(true);
     setErr('');
     const sent = area.current.value;
+    // The desk refuses words another tab sent a moment ago; they went out once, so the draft ends here as well.
     try { await send(sent.trim()); }
-    catch (e) { setErr('Not sent. ' + e.message); setBusy(false); return; }
+    catch (e) {
+      if (e.code !== 'duplicate') { setErr('Not sent. ' + e.message); setBusy(false); return; }
+      flash('Already sent.');
+    }
     // Only what was sent is cleared: a newer message written while this one was out stays.
-    draftDropIf(box, id, sent);
+    draftSent(box, id, sent);
     if (area.current && area.current.value === sent) { area.current.value = ''; setBlank(true); }
     // The box may have closed while the message was out; the desk still reads the change straight away.
     refresh();
@@ -1848,12 +1897,12 @@ function Editor({ it }) {
     else if (kept) draftDrop('edit', card.id);
   }, []);
   const typed = () => { draftWrite('edit', card.id, area.current.value === card.text ? '' : area.current.value); writer.onInput(); };
-  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftDropIf('edit', card.id, patch.text); });
+  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftSent('edit', card.id, patch.text); });
   const sendNow = () => act(async () => {
     const text = area.current.value;
     await api('/api/cards/' + card.id + '/edit', { text });
     await api('/api/cards/' + card.id + '/send', {});
-    draftDropIf('edit', card.id, text);
+    draftSent('edit', card.id, text);
   });
   const keys = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save({ text: area.current.value }); }
@@ -1934,11 +1983,15 @@ async function fileIt(card) {
   setProposal({ phase: 'filing', error: null, draft });
   try {
     const r = await api('/api/cards/' + card.id + '/proposal/file', draft);
-    draftDropIf('proposal', card.id, sent);
+    draftSent('proposal', card.id, sent);
     state.proposal = null;
     flash(r.said);
     drawAll();
-  } catch (e) { if (state.proposal) setProposal({ phase: 'edit', error: e.message }); }
+  } catch (e) {
+    // Filed already, from another tab: the draft ends here too.
+    if (e.code === 'duplicate') { draftDropIf('proposal', card.id, sent); state.proposal = null; flash('Already filed.'); drawAll(); return; }
+    if (state.proposal) setProposal({ phase: 'edit', error: e.message });
+  }
 }
 // A short fixed choice is a row of chips, the same as the model choice above it, never a plain select.
 function Choice({ name, label, options, value, picked }) {
@@ -1950,6 +2003,14 @@ function Choice({ name, label, options, value, picked }) {
   </div>`;
 }
 function ProposalPanel({ card }) {
+  // The same proposal filed from another tab closes here, so it cannot be filed twice. One changed since stays.
+  useLayoutEffect(() => draftWatch('proposal', card.id, (sent) => {
+    const now = state.proposal;
+    if (!now || now.id !== card.id || now.phase !== 'edit' || !sameWords('proposal', JSON.stringify(proposalFields(card.id)), sent)) return;
+    state.proposal = null;
+    flash('Already filed.');
+    drawAll();
+  }), [card.id]);
   const p = state.proposal && state.proposal.id === card.id ? state.proposal : null;
   if (!p) return null;
   const head = html`<div class="fd-detail-head"><p class="fd-label">gcc proposal from this card</p>${quick('Close the proposal', 'close', () => setProposal(null))}</div>`;

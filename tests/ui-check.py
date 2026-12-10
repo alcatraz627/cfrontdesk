@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, themes) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -203,6 +203,18 @@ def serve(page, mode):
             # A read mark names an agent's question, or a card and the reply id the owner was shown; anything else is a bug, in any row.
             if path == "reads":
                 BAD_MARKS.extend(m for m in json.loads(req.post_data or "{}").get("marks", []) if not re.fullmatch(r"ask:.+|card:[^:]+:.+", m))
+            # The desk's duplicate rule (src/http.ts): the same follow-up or answer on the same card or question as one it
+            # took, and a proposal already filed from the card, are refused 409 `duplicate`. A send held back counts as taken.
+            dup = re.fullmatch(r"cards/[A-Za-z0-9_-]+/(?:followup|proposal/file)|inbound/[^/]+/reply", path)
+            if dup:
+                got = json.loads(req.post_data or "{}")
+                said = (path, got.get("text", "").strip() if "text" in got else json.dumps(got, sort_keys=True))
+                taken = mode.setdefault("taken", set())
+                if said in taken:
+                    mode.setdefault("duplicates", []).append(path)
+                    return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="duplicate", message="these words were just sent on this card"))))
+                if not mode.get("fail_post") and not (mode.get("conflict") and path.endswith(mode["conflict"])):
+                    taken.add(said)
             # A test can hold back the answer to one kind of write, to act on the page while it is out.
             if mode.get("hold") and path.endswith(mode["hold"]):
                 mode["held"] = (route, json.loads(req.post_data or "{}"))
@@ -2703,7 +2715,8 @@ def edge_notes(url, browser):
         for box in boxes:
             ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
             page.wait_for_timeout(300)
-            stored_raw = lambda: page.evaluate("k => localStorage.getItem(k)", box["key"]) or ""
+            # A draft is kept as one copy per tab, under its key and the tab's name.
+            stored_raw = lambda: page.evaluate("k => Object.keys(localStorage).filter(x => x === k || x.startsWith(k + ':')).map(x => localStorage.getItem(x)).join(' ')", box["key"]) or ""
             words = box["fields"][0][1]
             want = [t for _, t in box["fields"]]
             try:
@@ -2755,7 +2768,7 @@ def edge_notes(url, browser):
         open_row("card:f2")(page)
         back = page.locator(follow_box).input_value()
         shot(page, f"drafts-storage-full-{scheme}-1440", full=False)
-        full_storage[scheme] = (back == "Words typed while the browser refuses to store them" and page.evaluate("localStorage.getItem('fd-draft:followup:f2')") is None and not errors, back, errors)
+        full_storage[scheme] = (back == "Words typed while the browser refuses to store them" and not page.evaluate("Object.keys(localStorage).some(k => k.startsWith('fd-draft:followup:f2'))") and not errors, back, errors)
         ctx.close()
     row("with storage full, words typed in a box are still there after leaving the card and coming back",
         all(v[0] for v in full_storage.values()), {k: v for k, v in full_storage.items() if not v[0]} or sorted(full_storage))
@@ -3580,6 +3593,247 @@ def edge_notes(url, browser):
         ctx.close()
 
 
+def draft_tab_notes(url, browser):
+    """Two tabs on one box: words sent or filed from one never go out again from the other, and no tab's write takes another tab's newer words."""
+    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    send_btn = "#fd-detail .fd-reply-foot .fd-send"
+    file_btn = "#fd-detail [data-act='proposal-file']"
+    rename_box = ".fd-picker .fd-pick-rename"
+    toast = lambda page: page.locator("#fd-sent").inner_text()
+    texts = lambda mode, path: [q[1].get("text") for q in posts_to(mode, path)]
+
+    def open_row(page, sel):
+        page.locator(f".fd-row[data-sel='{sel}']").click()
+        page.wait_for_timeout(250)
+
+    def reload_page(page):
+        page.reload()
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(300)
+
+    def held(page, mode):
+        for _ in range(40):
+            if "held" in mode:
+                return mode.pop("held")[0]
+            page.wait_for_timeout(50)
+        raise AssertionError("the write was never sent")
+
+    def open_proposal(page):
+        open_row(page, "card:r1")
+        page.locator("#fd-detail .fd-morebtn").click()
+        page.locator(".fd-more-menu [data-act='proposal']").click()
+        page.wait_for_selector("#fd-detail [data-proposal]")
+        page.wait_for_timeout(300)
+        if page.locator("#fd-detail [data-proposal='pick']").count():
+            page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
+            page.locator("#fd-detail [data-proposal] [role=radio]", has_text="sonnet").click()
+            page.locator("#fd-detail [data-act='proposal-draft']").click()
+            page.wait_for_selector("#fd-detail [data-proposal='edit']")
+
+    def open_picker_name(page):
+        page.locator("#fd-place").click()
+        page.locator(f".fd-picker [data-pick='{B}']").hover()
+        page.locator(f".fd-picker [data-pick='{B}'] .fd-pick-edit").click()
+
+    ok_body = json.dumps(dict(ok=True, card=card("f2", "ask", "x", "routed"), thread=[], said="Filed as gcc proposal prop-20261206-120000-ab."))
+
+    # A follow-up sent from one tab leaves the other tab's box even when the sender has already typed its next message,
+    # and two tabs that both press Send before either hears back get the words out once: the desk refuses the second as
+    # a duplicate, and that tab says "Already sent." and lets the words go.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme, hold="/followup")
+        other = second_tab(ctx, url, mode)
+        try:
+            open_row(page, "card:f2")
+            page.locator(follow_box).fill("First message")
+            open_row(other, "card:f2")
+            shows = other.locator(follow_box).input_value()
+            page.locator(send_btn).click()
+            route = held(page, mode)
+            page.locator(follow_box).fill("Second message")
+            route.fulfill(content_type="application/json", body=ok_body)
+            page.wait_for_timeout(500)
+            emptied, locked = other.locator(follow_box).input_value(), other.locator(send_btn).is_disabled()
+            other.locator(follow_box).press("Control+Enter")
+            other.wait_for_timeout(300)
+            shot(other, f"drafts-sent-elsewhere-{scheme}-1440", full=False)
+            went, mine = texts(mode, "cards/f2/followup"), page.locator(follow_box).input_value()
+            # Both tabs press Send on the same words before either hears back.
+            open_row(page, "card:r1")
+            page.locator(follow_box).fill("Both tabs press Send")
+            open_row(other, "card:r1")
+            page.locator(send_btn).click()
+            route = held(page, mode)
+            other.locator(send_btn).click()
+            other.wait_for_timeout(400)
+            second = (toast(other), other.locator(follow_box).input_value(), other.locator(".fd-reply-foot .fd-err").inner_text())
+            shot(other, f"drafts-already-sent-{scheme}-1440", full=False)
+            route.fulfill(content_type="application/json", body=ok_body)
+            page.wait_for_timeout(400)
+            got[scheme] = (shows == "First message" and emptied == "" and locked and went == ["First message"] and mine == "Second message"
+                           and mode.get("duplicates") == ["cards/r1/followup"] and second[0].startswith("Already sent.") and second[1] == "" and second[2] == "" and not errors,
+                           shows, emptied, locked, went, mine, mode.get("duplicates"), second, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a follow-up sent from one tab cannot be sent again from another, even after the sender typed its next message, and a second press at once says Already sent",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
+    # A proposal filed from one tab closes in the other tab showing it, which cannot file it again; two tabs that press
+    # File at once file it once, and the second says "Already filed."
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+        other = second_tab(ctx, url, mode)
+        try:
+            open_proposal(page)
+            open_proposal(other)
+            restored = other.locator("[data-draft='prop-title:r1']").input_value()
+            page.locator(file_btn).click()
+            page.wait_for_timeout(500)
+            offered = other.locator(file_btn).count() > 0 and other.locator(file_btn).is_enabled()
+            if offered:
+                other.locator(file_btn).click()
+                other.wait_for_timeout(400)
+            shot(other, f"drafts-filed-elsewhere-{scheme}-1440", full=False)
+            once = len(posts_to(mode, "cards/r1/proposal/file"))
+            told = toast(other)
+            ctx.close()
+            ctx, page, mode, errors2 = open_page(browser, url, scheme=scheme, hold="/file")
+            other = second_tab(ctx, url, mode)
+            open_proposal(page)
+            open_proposal(other)
+            page.locator(file_btn).click()
+            route = held(page, mode)
+            other.locator(file_btn).click()
+            other.wait_for_timeout(400)
+            both = (toast(other), other.locator("#fd-detail [data-proposal]").count(), mode.get("duplicates"))
+            route.fulfill(content_type="application/json", body=ok_body)
+            page.wait_for_timeout(400)
+            got[scheme] = (restored == PROPOSAL["title"] and not offered and once == 1 and told.startswith("Already filed.")
+                           and both[0].startswith("Already filed.") and both[1] == 0 and both[2] == ["cards/r1/proposal/file"] and not errors and not errors2,
+                           restored, offered, once, told, both, errors, errors2)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a proposal filed from one tab cannot be filed again from another, and a second press at once says Already filed",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
+    # A tab that hears late that another tab sent the words writes nothing: newer words a third tab typed meanwhile are
+    # what a reload brings back. The late event is the one the browser would have delivered, dispatched by hand.
+    ctx, page, mode, errors = open_page(browser, url)
+    third = second_tab(ctx, url, mode)
+    try:
+        open_row(page, "card:f2")
+        page.locator(follow_box).fill("Words this tab wrote first")
+        open_row(third, "card:f2")
+        third.locator(follow_box).fill("Words the third tab wrote last")
+        page.evaluate("""() => { for (const key of new Set([...Object.keys(localStorage), 'fd-draft:followup:f2'])) if (key.startsWith('fd-draft:followup:f2'))
+            window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'Words a first tab sent', newValue: null, storageArea: localStorage })); }""")
+        page.wait_for_timeout(200)
+        fresh = second_tab(ctx, url, mode)
+        open_row(fresh, "card:f2")
+        back = fresh.locator(follow_box).input_value()
+        late = (back == "Words the third tab wrote last" and not errors, back, errors)
+    except Exception as e:
+        late = (False, repr(e)[:200])
+    ctx.close()
+    row("a tab that hears late of a send in another tab writes nothing, so newer words from a third tab are what a reload brings back", late[0], late)
+
+    # A rename made in one tab ends only its own words: another tab that has since typed a newer name keeps it after a reload.
+    ctx, page, mode, errors = open_page(browser, url)
+    other = second_tab(ctx, url, mode)
+    try:
+        open_picker_name(page)
+        page.locator(rename_box).fill("billing-v2")
+        open_picker_name(other)
+        other.locator(rename_box).fill("billing-v3")
+        page.locator(rename_box).press("Enter")
+        page.wait_for_timeout(400)
+        reload_page(other)
+        open_picker_name(other)
+        back = other.locator(rename_box).input_value()
+        renamed = [q[1].get("name") for q in posts_to(mode, "places")]
+        named = (renamed == ["billing-v2"] and back == "billing-v3" and not errors, renamed, back, errors)
+    except Exception as e:
+        named = (False, repr(e)[:200])
+    ctx.close()
+    row("a rename from one tab keeps the newer name another tab is typing for the same place, through a reload", named[0], named)
+
+    # Words from the page before the drafts store move one by one: when storage refuses one, the others still move and
+    # leave the old key, so a follow-up sent after that load does not come back on the next.
+    ctx, page, mode, errors = open_page(browser, url)
+    try:
+        page.evaluate("""localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'A follow-up from the old page', 'ask:m20': 'An answer from the old page'}}))""")
+        page.add_init_script("""if (!sessionStorage.getItem('fd-check-full-once')) { sessionStorage.setItem('fd-check-full-once', '1'); const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (k, v) { if (this === localStorage && String(k).startsWith('fd-draft:answer:')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }""")
+        reload_page(page)
+        open_row(page, "card:f2")
+        first = page.locator(follow_box).input_value()
+        page.locator(send_btn).click()
+        page.wait_for_timeout(500)
+        reload_page(page)
+        open_row(page, "card:f2")
+        again = page.locator(follow_box).input_value()
+        open_row(page, "ask:m20")
+        answer = page.locator("#fd-detail textarea[data-keeps='answer']").input_value()
+        left = page.evaluate("localStorage.getItem('fd-words-before-reload')")
+        moved = ((first, again, answer, left, texts(mode, "cards/f2/followup")) == ("A follow-up from the old page", "", "An answer from the old page", None, ["A follow-up from the old page"]) and not errors,
+                 first, again, answer, left, texts(mode, "cards/f2/followup"), errors)
+    except Exception as e:
+        moved = (False, repr(e)[:200])
+    ctx.close()
+    row("old reload words move one by one, so a follow-up sent after a load where storage refused another word does not come back", moved[0], moved)
+
+    # A read the desk refuses because it was upgraded is tried again on the next load, and says nothing: the count of a
+    # batch cut short by the same upgrade stays on screen.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    mode["upgrade_after"] = 1
+    page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(500)
+    before = toast(page)
+    # Leaving an answer the owner opened marks it read.
+    open_row(page, "card:r1")
+    open_row(page, "card:f2")
+    page.wait_for_timeout(400)
+    after = toast(page)
+    row("a refused read sent after a batch was cut short keeps the batch's count on screen",
+        after.split("\n")[0] == "1 of 3 sent. 2 still in the box. Reload to send the rest." and "reads" in mode.get("refused_build", []), (before, after, mode.get("refused_build")))
+    ctx.close()
+
+    # A group move that leaves many cards names the first few and counts the rest, so the toast fits on a phone.
+    many = copy.deepcopy(FULL)
+    ids = [f"g{i}" for i in range(100)]
+    many["cards"]["cards"] += [card(i, "note", f"Held note number {n}.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0) for n, i in enumerate(ids)]
+    taken = copy.deepcopy(many)
+    taken["cards"]["cards"] = [{**c, "state": "claimed", "reason": None, "routedTo": "ledger-2a"} if c["id"] in ids or c["id"] == "f4" else c for c in taken["cards"]["cards"]]
+    fit = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=800, phone=True, data=many, scheme=scheme)
+        try:
+            page.wait_for_timeout(300)
+            page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+            page.wait_for_timeout(300)
+            mode["data"] = taken
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_timeout(400)
+            page.locator(f".fd-picker [data-pick='{A}']").click()
+            page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Left')", timeout=20000)
+            said = toast(page)
+            box = page.evaluate("(() => { const r = document.getElementById('fd-sent').getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; })()")
+            page.wait_for_timeout(500)
+            shot(page, f"held-move-many-{scheme}-390", full=False)
+            fit[scheme] = (said.startswith("Left 101 cards where they are: ") and said.count("(an agent took it)") == 5 and "and 96 more." in said and box[0] >= 0 and box[1] <= box[2] and not errors, said[:200], box, errors)
+        except Exception as e:
+            fit[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("a group move that leaves many cards names five and counts the rest, and its toast fits on a phone",
+        all(v[0] for v in fit.values()), {k: v for k, v in fit.items() if not v[0]} or sorted(fit))
+
+
 def theme_notes(url, browser):
     """Each theme in both colour modes, and the frames of the list and an open card the owner reads."""
     # Each theme draws as itself, in both colour modes, with nothing overflowing and text kept readable.
@@ -3638,7 +3892,7 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, themes=theme_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)
