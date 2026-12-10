@@ -1772,9 +1772,35 @@ def redesign_notes(url, browser):
     page.locator(f".fd-picker [data-pick='{A}']").click()
     page.wait_for_timeout(300)
     row("Send to another place moves a held place's cards together", posts_to(mode, "cards/f4/move") == [("cards/f4/move", {"project": A})], mode["posts"][-2:])
+    ctx.close()
+
+    # An open held card that was never sent keeps its editor, as on main, with Send to another place beside Save; one an
+    # agent already tried has no editor. Y1.
+    ctx, page, mode, errors = open_page(browser, url)
+    for cid in ("f4", "u1"):
+        page.locator(f".fd-row[data-sel='card:{cid}']").click()
+        page.wait_for_timeout(200)
+        det = page.locator("#fd-detail")
+        row(f"an open unsent card ({cid}) has its editor: kind, words, place, Save and Discard", det.locator("textarea.fd-edit").count() == 1 and det.locator(".fd-kind").count() >= 4 and det.get_by_role("button", name="Save").count() == 1 and det.get_by_role("button", name="Discard").count() == 1, det.inner_text())
     page.locator(".fd-row[data-sel='card:f4']").click()
+    page.wait_for_timeout(200)
     det = page.locator("#fd-detail")
-    row("an open held card offers Send to another place instead of an editor", det.locator("[data-act='send-elsewhere']").count() == 1 and det.locator("textarea.fd-edit").count() == 0)
+    side = det.locator(".fd-actions").evaluate("el => [...el.querySelectorAll('button')].map(b => b.innerText.replace(/\\s+/g, ' ').trim())")
+    row("an open held unsent card offers Send to another place in the same row as Save and Discard, and no Send", det.locator("[data-act='send-elsewhere']").count() == 1 and any(w.startswith("Save") for w in side) and any(w.startswith("Discard") for w in side) and not any(w == "Send" or w.startswith("Send ⌘") for w in side), side)
+    shot(page, "held-editor-dark-1440", full=False)
+    area = det.locator("textarea.fd-edit")
+    area.fill("The staging database moves on Saturday.")
+    det.get_by_role("button", name="Save").click()
+    page.wait_for_timeout(300)
+    row("saving an open held card's edit sends the new words to the desk", posts_to(mode, "cards/f4/edit") == [("cards/f4/edit", {"text": "The staging database moves on Saturday."})], mode["posts"][-2:])
+    page.locator(".fd-row[data-sel='card:f5']").click()
+    page.wait_for_timeout(200)
+    row("a held card an agent already tried has no editor", page.locator("#fd-detail textarea.fd-edit").count() == 0 and page.locator("#fd-detail [data-act='send-elsewhere']").count() == 1)
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, scheme="light")
+    page.locator(".fd-row[data-sel='card:f4']").click()
+    page.wait_for_timeout(300)
+    shot(page, "held-editor-light-1440", full=False)
     ctx.close()
 
     # The rail lists places in use, busiest first, with quiet ones folded and one live dot each.

@@ -1699,7 +1699,7 @@ function moreMenu(card) {
 function closeCardMenu() { if (menu.opts && menu.opts.card) closeMenu(false); }
 
 // A card not yet sent opens as something to rewrite: its kind, its words, its place, and Save, Send or Discard.
-function Editor({ it }) {
+function Editor({ it, more }) {
   const card = it.card;
   const area = useRef(null);
   // The box is kept after this pane closes, so a save that finishes later (a place added through the
@@ -1726,6 +1726,7 @@ function Editor({ it }) {
     html`<div class="fd-actions">
       ${button('Save', 'save', () => save({ text: area.current.value }), { key: '⌘S' })}
       ${it.stage === 'draft' ? button('Send', 'send', sendNow, { cls: 'fd-send', key: '⌘↵' }) : null}
+      ${more || null}
       ${button(armed ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}
     </div>`,
   ];
@@ -1881,8 +1882,11 @@ function detailBody(it) {
     : html`<p class=${'fd-where' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}<b>${s.word}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`;
   // An answer goes straight under the actions; its kind, place and state wait below it.
   const head = it.stage === 'answered' ? [] : [meta, where];
-  const unsent = it.stage === 'draft' || (it.stage === 'unsorted' && card.attempts === 0);
-  if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`];
+  const held = groupOf(it) === 'held';
+  const elsewhere = (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll([it], to) });
+  // A card never sent can still be rewritten: a draft, an unsorted card, or one held for want of a live agent.
+  const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
+  if (unsent) return [...head, html`<${Editor} it=${it} more=${held ? button('Send to another place', 'move', elsewhere, { cls: 'fd-send', act: 'send-elsewhere' }) : null}/>`, html`<${ProposalPanel} card=${card}/>`];
   const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
   // Until the full thread arrives, show what the list already knows: the card and its latest answer.
   const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -1926,8 +1930,6 @@ function detailBody(it) {
   const related = [...extra.links.map((c) => ({ c, word: 'Mentions' })), ...extra.mentionedBy.map((c) => ({ c, word: 'Mentioned by' }))];
   const about = () => { const area = $('fd-text'); area.value = 'Re ' + refWord(card) + ': '; area.dispatchEvent(new Event('input', { bubbles: true })); if (card.project) setPlace({ project: card.project, session: null }); area.focus(); };
   const armed = state.armed === it.key;
-  const held = groupOf(it) === 'held';
-  const elsewhere = (e) => placePicker(e.currentTarget, { title: 'Send ' + refWord(card) + ' to', exclude: card.project ? [card.project] : [], current: null, onPick: (to) => to && moveAll([it], to) });
   return [...head, html`<div class="fd-thread">${newest}</div>`,
     it.stage === 'answered' ? meta : null,
     earlier.length ? html`<div class="fd-earlier"><p class="fd-label">Earlier on this card<span class="fd-count">${String(earlier.length)}</span></p>${earlier.map(fold)}</div>` : null,
