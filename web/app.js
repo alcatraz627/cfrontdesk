@@ -2327,6 +2327,8 @@ function barEl() { return document.querySelector('.fd-bar'); }
 function lowOpen(open) {
   barEl().classList.toggle('is-low-open', open);
   $('fd-bar-more').setAttribute('aria-expanded', String(open));
+  // Closing More closes the Display menu opened from it, which would otherwise stay open out of sight and hold the keys.
+  if (!open &&barEl().classList.contains('is-low') && !$('fd-size-menu').hidden) sizeMenu(false);
 }
 // A phone header may wrap, so there "does not fit" also means a control has dropped off the first row.
 // The view tabs and the opened search have rows of their own by design.

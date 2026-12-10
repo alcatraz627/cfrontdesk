@@ -2187,6 +2187,27 @@ def edge_notes(url, browser):
     row("closing Settings returns focus to More, the gear or the row that opened it", opened and via_more == "fd-bar-more" and via_gear == "fd-settings-btn" and via_row == "card:f2", (opened, via_more, via_gear, via_row))
     ctx.close()
 
+    # Closing the bar's More closes the Display menu opened from it, so nothing invisible is left holding the keys.
+    def more_by_enter(page):
+        page.locator("#fd-bar-more").focus()
+        page.keyboard.press("Enter")
+    shut_ways = {"Enter on More": more_by_enter, "a click on More": lambda page: page.locator("#fd-bar-more").click()}
+    got = {}
+    for how, shut in shut_ways.items():
+        ctx, page, mode, errors = open_page(browser, url, width=1024, height=900, size="lg")
+        page.wait_for_timeout(200)
+        page.locator("#fd-bar-more").click()
+        page.locator("#fd-size").click()
+        opened = page.locator("#fd-size-menu").is_visible()
+        shut(page)
+        page.wait_for_timeout(100)
+        left_open = page.evaluate("!document.getElementById('fd-size-menu').hidden")
+        page.keyboard.press("/")
+        page.wait_for_timeout(100)
+        got[how] = (opened, left_open, page.evaluate("document.activeElement.id"))
+        ctx.close()
+    row("closing the bar's More by Enter or by a click closes Display with it, and / then opens Find", all(v == (True, False, "fd-search") for v in got.values()), got)
+
     # Text size, from the bar's menu, re-fits the bar at once, both ways.
     FIT = """() => { const bar = document.querySelector('.fd-bar'); const t = document.querySelector('[data-kit-theme]'); const r = t.getBoundingClientRect();
       return {over: bar.scrollWidth - bar.clientWidth, right: t.offsetParent ? Math.round(r.right) : 0, low: bar.classList.contains('is-low')}; }"""
