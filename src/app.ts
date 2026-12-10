@@ -29,7 +29,7 @@ export interface App {
   stop(): void;
 }
 
-export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources; inbox?: InboxRunner | null } = {}): App {
+export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; journal?: JournalSources; inbox?: InboxRunner | null; checkPassword?: (password: string) => Promise<boolean> } = {}): App {
   const store = new CardStore(cfg.dbPath);
   const clerk = cfg.clerk.enabled ? new Clerk(store, { ...cfg.clerk, cwd: cfg.home }) : undefined;
   const files = new Files(store, join(cfg.home, "files"));
@@ -57,6 +57,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       proposals: { bin: cfg.clerk.bin, usageGate: cfg.clerk.usageGate, cwd: cfg.home, ...cfg.proposals },
       openRules: join(cfg.home, "open-rules.json"),
       lanes: cfg.lanes,
+      checkPassword: opts.checkPassword,
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);

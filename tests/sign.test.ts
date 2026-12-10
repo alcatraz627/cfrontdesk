@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
-import { makeRig, type Rig } from "./rig.ts";
+import { makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
 let rig: Rig;
@@ -151,5 +151,49 @@ describe("signed cards", () => {
     expect(verifySignature(v.card, v.sig, keys).ok).toBe(false);
     chmodSync(keys, 0o700);
     expect(verifySignature(v.card, v.sig, keys)).toEqual({ ok: true });
+  });
+});
+
+describe("pairing a browser", () => {
+  const spki = (k: KeyObject): string => k.export({ type: "spki", format: "der" }).toString("base64");
+
+  test("the login password installs the browser's key, and what it signs then verifies; a wrong password installs nothing", async () => {
+    const browser = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const keys = join(rig.home, "frontdesk", "owner-keys");
+    const wrong = await rig.post("/api/pair", { password: "not it", key: spki(browser.publicKey), browser: "Chrome" });
+    expect([wrong.status, wrong.json.error.code]).toEqual([401, "bad_password"]);
+    expect(JSON.stringify(wrong.json)).not.toContain("not it");
+    expect((await rig.get("/api/pair")).json.keys).toEqual(["day"]);
+
+    const paired = await rig.post("/api/pair", { password: TEST_PASSWORD, key: spki(browser.publicKey), browser: "Chrome" });
+    expect(paired.status).toBe(200);
+    expect(paired.json.keyId).toMatch(/^desk-chrome-\d{8}$/);
+    expect(statSync(join(keys, `${paired.json.keyId}.pem`)).mode & 0o777).toBe(0o600);
+    // Pairing the same key again keeps its name.
+    expect((await rig.post("/api/pair", { password: TEST_PASSWORD, key: spki(browser.publicKey), browser: "Chrome" })).json.keyId).toBe(paired.json.keyId);
+    const card = signedBody(fields({ id: "p1", nonce: "n-p1" }), browser.privateKey, paired.json.keyId);
+    expect((await rig.post("/api/cards", card)).status).toBe(200);
+  });
+
+  test("pairing is refused through the phone's relay, and after five wrong passwords", async () => {
+    const key = spki(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+    const relayed = await rig.post("/api/pair", { password: TEST_PASSWORD, key, browser: "chrome" }, { "x-frontdesk": "1", "x-forwarded-for": "10.0.0.2" });
+    expect([relayed.status, relayed.json.error.code]).toEqual([403, "not_here"]);
+    for (let i = 0; i < 5; i++) await rig.post("/api/pair", { password: `guess ${i}`, key, browser: "chrome" });
+    const locked = await rig.post("/api/pair", { password: TEST_PASSWORD, key, browser: "chrome" });
+    expect([locked.status, locked.json.error.code]).toEqual([429, "too_many"]);
+  });
+
+  test.if(OWNER_SESSIONS)("on a desk with no owner session yet, pairing also opens it", async () => {
+    const bare = makeRig(() => ({}), { owner: false });
+    try {
+      expect((await bare.get("/api/pair")).json.owner).toBe("missing");
+      const key = spki(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+      const r = await bare.post("/api/pair", { password: TEST_PASSWORD, key, browser: "safari" });
+      expect([r.status, r.json.owner]).toEqual([200, "held"]);
+      expect(existsSync(join(bare.home, "frontdesk", "owner-token"))).toBe(true);
+    } finally {
+      bare.stop();
+    }
   });
 });

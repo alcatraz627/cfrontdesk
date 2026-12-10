@@ -232,6 +232,67 @@ async function api(path, body, signal) {
 }
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, '');
 
+// Signing: a browser paired with the desk signs what the owner sends from it, so agents can tell the owner's own words
+// from anyone else's. The key pair is made here and kept in this browser's IndexedDB. Its private half cannot be read
+// out, even by this page; only the public half went to the desk, at pairing, after the macOS login password.
+const trust = { key: null, keyId: null, installed: null };
+function keyStore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('fd-trust', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('keys');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('keys', mode);
+      const req = fn(tx.objectStore('keys'));
+      tx.oncomplete = () => { open.result.close(); resolve(req.result); };
+      tx.onerror = () => { open.result.close(); reject(tx.error); };
+    };
+  });
+}
+// The key this browser holds, and whether the desk still has its public half.
+async function loadTrust() {
+  try { const kept = await keyStore('readonly', (s) => s.get('owner')); if (kept) { trust.key = kept.key; trust.keyId = kept.keyId; } } catch (err) { /* no key store in this browser */ }
+  if (!trust.key) return;
+  try { trust.installed = (await api('/api/pair')).keys.includes(trust.keyId); } catch (err) { /* asked again on the next load */ }
+}
+const paired = () => !!(trust.key && trust.installed);
+const hexOf = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
+// WebCrypto gives the signature's two numbers side by side; the desk and claude-ipc read the DER form the phone sends.
+function derOf(raw) {
+  const int = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; const t = [...b.slice(i)]; return t[0] & 0x80 ? [0, ...t] : t; };
+  const r = int(raw.slice(0, 32)), s = int(raw.slice(32));
+  const seq = [0x02, r.length, ...r, 0x02, s.length, ...s];
+  return new Uint8Array([0x30, seq.length, ...seq]);
+}
+// The bytes the desk and claude-ipc check, in this order (src/sign.ts): a follow-up or an answer also signs what it is about.
+async function signatureOf(f) {
+  const textSha = hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(f.text)));
+  const bytes = JSON.stringify({ v: 1, id: f.id, verb: f.verb, ...(f.verb === 'followup' || f.verb === 'answer' ? { parent: f.parent } : {}), project: f.project ?? null, session: f.session ?? null, text_sha256: textSha, created: f.created, expires: f.expires, nonce: f.nonce });
+  const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, trust.key.privateKey, new TextEncoder().encode(bytes)));
+  return { key_id: trust.keyId, alg: 'ES256', value: base64(derOf(raw)) };
+}
+// The signed parts to send with a message from this browser, or none when it is not paired. Each is good for a week.
+async function signing(f) {
+  if (!paired()) return {};
+  const created = Math.floor(Date.now() / 1000);
+  const extra = { created, expires: created + 7 * 86400, nonce: newId() };
+  return { ...extra, sig: await signatureOf({ ...f, ...extra }) };
+}
+function browserWord() {
+  const ua = navigator.userAgent;
+  return /Edg\//.test(ua) ? 'edge' : /Firefox\//.test(ua) ? 'firefox' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'browser';
+}
+// Pair this browser: a new key pair whose private half stays here, its public half installed by the desk.
+async function pairBrowser(password) {
+  const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey));
+  const r = await api('/api/pair', { password, key: base64(spki), browser: browserWord() });
+  await keyStore('readwrite', (s) => s.put({ key, keyId: r.keyId, ts: Date.now() }, 'owner'));
+  Object.assign(trust, { key, keyId: r.keyId, installed: true });
+  return r;
+}
+
 // Each place keeps one colour and two letters, so it can be recognised at a glance anywhere.
 // Blues through magentas only: green, amber and red are kept for "fine", "careful" and "broken".
 const HUES = [220, 245, 270, 295, 320];
@@ -2408,6 +2469,7 @@ const SETTING_TABS = [
   { id: 'appearance', word: 'Appearance', icon: 'size' },
   { id: 'cards', word: 'New cards', icon: 'task' },
   { id: 'places', word: 'Places', icon: 'folder' },
+  { id: 'signing', word: 'Signing', icon: 'lock' },
   { id: 'keys', word: 'Keys', icon: 'keys' },
 ];
 const SETTINGS = [
@@ -2429,9 +2491,45 @@ const SETTINGS = [
     control: () => button('Open places', 'pencil', () => { closeSettings(false); state.showPlaces = true; state.showKeys = false; deselect(); drawAll(); }) },
   { tab: 'places', id: 'widths', title: 'Column widths', help: 'The rail and the card pane keep the width you drag them to.', words: 'resize width rail pane reset',
     control: () => button('Reset widths', 'close', () => { setWidth('rail', null); setWidth('detail', null); flash('Widths reset.'); }) },
+  { tab: 'signing', id: 'pair', title: 'Sign as you', help: 'What you send from this browser carries your signature, so agents act on it as your own words.', words: 'pair key password login trust verified owner signature', wide: true,
+    control: () => html`<${PairControl}/>` },
   { tab: 'keys', id: 'keys', title: 'Keyboard', help: 'Every key the page answers to.', words: KEYS.map(([k, w]) => k + ' ' + w).join(' '), wide: true,
     control: () => html`<dl class="fd-keys">${KEYS.map(([k, what]) => [html`<dt>${k.split(' ').map((x) => kbd(x))}</dt>`, html`<dd>${what}</dd>`])}</dl>` },
 ];
+// Pairing in Settings: the browser's key and its state, and the password box that pairs it.
+function PairControl() {
+  const [asking, setAsking] = useState(!trust.key);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const field = useRef(null);
+  const go = async () => {
+    const password = field.current.value;
+    if (!password || busy) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await pairBrowser(password);
+      field.current.value = '';
+      setAsking(false);
+      flash('Paired as ' + r.keyId + '.');
+      refresh();
+    } catch (e) {
+      setErr(e.status === 401 ? 'Wrong password.' : e.message);
+    }
+    setBusy(false);
+  };
+  const status = paired()
+    ? html`<p class="fd-pair-state is-ok" data-paired="1">${icon('lock')}<b>Paired</b><span class="fd-pair-key">${trust.keyId}</span></p>`
+    : trust.key && trust.installed === false
+      ? html`<p class="fd-pair-state is-warn" data-paired="0">${icon('alert')}<b>Key not on the desk</b><span class="fd-pair-key">${trust.keyId}</span></p>`
+      : html`<p class="fd-pair-state is-warn" data-paired="0">${icon('alert')}<b>Not paired</b><span>Unsigned</span></p>`;
+  const form = html`<form class="fd-pair-form" onSubmit=${(e) => { e.preventDefault(); go(); }}>
+    <label class="fd-pair-field">${icon('keys')}<input ref=${field} id="fd-pair-password" type="password" autocomplete="off" placeholder="macOS login password" aria-label="macOS login password" disabled=${busy}/></label>
+    <button type="submit" class="kit-btn fd-send" data-act="pair" disabled=${busy}>${icon('lock')}<span>${busy ? 'Pairing' : 'Pair'}</span></button>
+    <p class="fd-err" role="alert">${err || null}</p>
+  </form>`;
+  return html`<div class="fd-pair">${status}${asking || !paired() ? form : button('Pair again', 'reload', () => setAsking(true), { act: 'pair-again' })}</div>`;
+}
 // Every word of the search has to appear somewhere in the setting: its name, help, tab or hidden words.
 const tabWord = (id) => SETTING_TABS.find((t) => t.id === id).word;
 function settingHits(it, q) {
@@ -2875,6 +2973,7 @@ window.addEventListener('resize', () => markClipped(document));
 
 syncSize();
 drawAll();
+loadTrust().then(drawAll);
 addEventListener('resize', applyWidths);
 addEventListener('resize', syncHandles);
 new ResizeObserver(syncHandles).observe($('fd-shell'));

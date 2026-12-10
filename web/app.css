@@ -883,6 +883,22 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-setting mark { padding: 0 1px; color: inherit; background: color-mix(in srgb, var(--brand) 26%, transparent); border-radius: 3px; }
 .fd-setting-fact { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
 .fd-setting .fd-keys { margin-top: 2px; }
+/* Pairing: the browser's key state as a tinted block, then the password well and Pair. */
+.fd-pair { display: grid; gap: 10px; }
+.fd-pair-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; padding: 10px 12px; font-size: var(--fd-small); color: var(--text); border-radius: 11px; box-shadow: var(--shadow-sm); }
+.fd-pair-state > .kit-i { flex: none; }
+.fd-pair-state.is-ok { background: color-mix(in srgb, var(--ok-line) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--ok-line) 40%, var(--border)); }
+.fd-pair-state.is-ok > .kit-i { color: var(--ok-line); }
+.fd-pair-state.is-warn { background: var(--fd-warn-tint); border: 1px solid color-mix(in srgb, var(--warn-line) 45%, var(--border)); }
+.fd-pair-state.is-warn > .kit-i, .fd-pair-state.is-warn b { color: var(--warn-line); }
+.fd-pair-key { min-width: 0; overflow-wrap: anywhere; font: 500 var(--fd-micro)/1.4 var(--kit-mono); color: var(--text-2); }
+.fd-pair-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.fd-pair-field { display: flex; flex: 1 1 220px; align-items: center; gap: 8px; min-width: 0; height: var(--control); padding: 0 12px; color: var(--dim); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; box-shadow: var(--well); }
+.fd-pair-field:focus-within { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--well); }
+.fd-pair-field input { flex: 1; min-width: 0; font: inherit; font-size: var(--fd-small); color: var(--text); background: none; border: 0; outline: none; }
+.fd-pair-field input::placeholder { color: var(--dim); }
+.fd-pair-form .fd-send { border-radius: 999px; box-shadow: var(--shadow-md); }
+.fd-pair-form .fd-err { flex-basis: 100%; }
 .fd-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--bg); border-radius: 999px; box-shadow: var(--well); }
 .fd-segment { display: inline-flex; align-items: center; gap: 6px; min-height: calc(28px * var(--c)); padding: 0 12px; font: 600 var(--fd-small)/1 var(--kit-sans); color: var(--text-2); background: none; border: 0; border-radius: 999px; cursor: pointer; }
 .fd-segment:hover { color: var(--text); }

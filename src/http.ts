@@ -16,6 +16,7 @@ import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
 import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
+import { Attempts, checkLoginPassword, installedKeys, installKey, PairError } from "./pair.ts";
 import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
 import { verifyRequest, verifySignature } from "./sign.ts";
 
@@ -51,6 +52,8 @@ export interface Deps {
   openRules?: string;
   /** The kinds of model a card may ask for. Unset means the built-in list. */
   lanes?: Lanes;
+  /** How pairing checks the macOS login password. The real check unless a test swaps it. */
+  checkPassword?: (password: string) => Promise<boolean>;
 }
 
 export class HttpError extends Error {
@@ -320,6 +323,7 @@ function pageBuild(webDir: string | null): string {
 }
 
 export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
+  const attempts = new Attempts();
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -360,6 +364,41 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
 
     if (path === "/api/health" && req.method === "GET") {
       return json({ ok: true, broker: d.loop.brokerError ? "down" : "up", brokerError: d.loop.brokerError, held: d.store.list({ state: "held" }).length, pi: d.pi?.() ?? { on: false, error: null }, clerk: d.clerk?.() ?? { state: "off", spentTodayUsd: 0, dailyUsd: 0, note: null }, openRules: d.openRules ? loadRules(d.openRules).problem : null, lanes: d.lanes ?? DEFAULT_LANES, version: VERSION, build: pageBuild(d.webDir) });
+    }
+
+    // Pairing a browser: the owner proves they are at this Mac with the login password, and the
+    // browser's public key is installed so what it sends carries their signature. The password
+    // is checked and dropped; no message here repeats it.
+    if (path === "/api/pair" && req.method === "GET") {
+      return json({ keys: installedKeys(d.ownerKeys), owner: d.bus.owner ? await d.bus.owner().catch(() => "missing") : "unsupported" });
+    }
+    if (path === "/api/pair" && write) {
+      // The phone reaches the desk through the csync agent; pairing is only for a browser on this Mac.
+      if (req.headers.get("x-forwarded-for")) throw new HttpError(403, "not_here", "pair from a browser on this Mac");
+      if (attempts.blocked()) throw new HttpError(429, "too_many", "too many wrong passwords; try again in ten minutes");
+      const b = (await body(req)) as Record<string, unknown> | null;
+      const password = b?.password;
+      if (typeof password !== "string" || !password || typeof b?.key !== "string" || typeof b?.browser !== "string") {
+        throw new HttpError(400, "bad_pair", "pairing needs the password, the public key and the browser's name");
+      }
+      if (!(await (d.checkPassword ?? checkLoginPassword)(password))) {
+        attempts.miss();
+        throw new HttpError(401, "bad_password", "that is not the login password");
+      }
+      let keyId: string;
+      try {
+        keyId = installKey(d.ownerKeys, b.key, b.browser);
+      } catch (e) {
+        if (e instanceof PairError) throw new HttpError(400, e.code, e.message);
+        throw e;
+      }
+      // The same password opens frontdesk's owner session when it has none, so setup is one step.
+      let owner = d.bus.owner ? await d.bus.owner().catch(() => "missing" as const) : "unsupported";
+      if (owner === "missing" && d.bus.unlockOwner) {
+        owner = (await d.bus.unlockOwner(password)) === "unlocked" ? "held" : "missing";
+        await d.loop.tick();
+      }
+      return json({ keyId, owner });
     }
 
     if (path === "/api/cards" && write) {

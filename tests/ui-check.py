@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes, trust) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -196,6 +197,19 @@ def serve(page, mode):
         if req.method == "GET" and path.startswith("search"):
             hit = [c for c in mode["data"]["cards"]["cards"] if "zephyrine" in req.url and c["id"] == "md1"]
             return route.fulfill(content_type="application/json", body=json.dumps(dict(cards=hit)))
+        if path == "pair":
+            # Pairing, as the desk does it (src/http.ts): the stand-in password installs the key, any other is refused.
+            # The key goes on to the real desk this check started, so what the page signs can be checked there.
+            if req.method == "GET":
+                return route.fulfill(content_type="application/json", body=json.dumps(dict(keys=mode.setdefault("keys", []), owner="held")))
+            got = json.loads(req.post_data or "{}")
+            mode["posts"].append((path, {k: v for k, v in got.items() if k != "password"}))
+            if got.get("password") != "right-password":
+                return route.fulfill(status=401, content_type="application/json", body=json.dumps(dict(error=dict(code="bad_password", message="that is not the login password"))))
+            real = desk_call("api/pair", dict(password="ui-check-password", key=got.get("key"), browser=got.get("browser")))
+            mode.setdefault("keys", []).append(real["json"].get("keyId"))
+            mode["real_pair"] = real
+            return route.fulfill(status=real["status"], content_type="application/json", body=json.dumps(real["json"]))
         if req.method == "GET" and path == "proposals/models":
             return route.fulfill(content_type="application/json", body=json.dumps(dict(models=["haiku", "sonnet"])))
         if req.method == "POST":
@@ -404,6 +418,20 @@ HUGE_CONTROLS = """() => { const box = document.querySelector('.fd-capture').get
     return {name: (b.id || b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 24), out: r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth, blocked: !(hit && b.contains(hit))}; })
     .filter(c => c.out || c.blocked); }"""
 IN_VIEW = "sel => { const e = document.querySelector(sel); if (!e || !e.offsetParent) return false; const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1; }"
+
+
+REAL = {"base": ""}
+
+
+def desk_call(path, body):
+    """A write to the real desk this check started (tests/serve-web.ts), not the stand-in the page talks to."""
+    req = urllib.request.Request(REAL["base"] + "/" + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", "x-frontdesk": "1"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return dict(status=r.status, json=json.loads(r.read() or b"{}"))
+    except urllib.error.HTTPError as e:
+        return dict(status=e.code, json=json.loads(e.read() or b"{}"))
 
 
 def posts_to(mode, path):
@@ -2112,7 +2140,7 @@ def redesign_notes(url, browser):
     page.wait_for_timeout(100)
     found = dlg.locator("[data-setting]").evaluate_all("els => els.map(e => e.dataset.setting)")
     counts = [c.strip() for c in dlg.locator("[role=tab] .fd-count").all_inner_texts()]
-    row("the settings search looks across every tab, counts the matches in each and marks the words", found == ["look", "quiet", "manage", "widths", "keys"] and counts == ["1", "0", "3", "1"] and dlg.locator("mark").count() > 0, (found, counts))
+    row("the settings search looks across every tab, counts the matches in each and marks the words", found == ["look", "quiet", "manage", "widths", "keys"] and counts == ["1", "0", "3", "0", "1"] and dlg.locator("mark").count() > 0, (found, counts))
     shot(page, "settings-search-dark-1440", full=False)
     page.keyboard.press("Escape")
     cleared = dlg.count() == 1 and page.locator("#fd-settings-find").input_value() == ""
@@ -3742,10 +3770,72 @@ def theme_notes(url, browser):
             ctx.close()
 
 
+KEY_IN_BROWSER = """() => new Promise((ok) => { const o = indexedDB.open('fd-trust', 1); o.onupgradeneeded = () => o.result.createObjectStore('keys');
+    o.onsuccess = () => { const r = o.result.transaction('keys').objectStore('keys').get('owner'); r.onsuccess = () => { const k = r.result; o.result.close();
+      ok(k ? {keyId: k.keyId, privateOut: k.key.privateKey.extractable, alg: k.key.privateKey.algorithm.namedCurve} : null); }; }; })"""
+
+
+def open_signing(page):
+    page.locator("#fd-settings-btn").click()
+    page.locator(".fd-settings [role=tab][data-tab='signing']").click()
+    page.wait_for_timeout(150)
+
+
+def trust_notes(url, browser):
+    """Signing: pairing this browser in Settings with the login password, and what a paired page then signs."""
+    ctx, page, mode, errors = open_page(browser, url)
+    open_signing(page)
+    state = page.locator(".fd-pair-state")
+    unpaired = state.get_attribute("data-paired") == "0" and "Not paired" in state.inner_text()
+    shot(page, "trust-unpaired-dark-1440", full=False)
+    page.locator("#fd-pair-password").fill("not the password")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".fd-pair-form .fd-err:not(:empty)")
+    refused = page.locator(".fd-pair-form .fd-err").inner_text()
+    kept_after_refusal = page.evaluate(KEY_IN_BROWSER)
+    row("pairing: a wrong password is refused and keeps no key in the browser", unpaired and refused == "Wrong password." and kept_after_refusal is None, (unpaired, refused, kept_after_refusal))
+    shot(page, "trust-wrong-password-dark-1440", full=False)
+    page.locator("#fd-pair-password").fill("right-password")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".fd-pair-state[data-paired='1']")
+    kept = page.evaluate(KEY_IN_BROWSER)
+    sent = [b for p, b in mode["posts"] if p == "pair"][-1]
+    real = mode.get("real_pair", {})
+    row("pairing: the right password installs the key on the real desk, and the browser keeps a private key it cannot read out",
+        real.get("status") == 200 and re.fullmatch(r"desk-chrome-\d{8}", real["json"].get("keyId", "")) and kept and kept["keyId"] == real["json"]["keyId"] and kept["privateOut"] is False and kept["alg"] == "P-256"
+        and sent.get("browser") == "chrome" and "password" not in sent and page.locator(".fd-pair-state").inner_text().find(kept["keyId"]) >= 0, (real, kept, sent))
+    shot(page, "trust-paired-dark-1440", full=False)
+    page.keyboard.press("Escape")
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    open_signing(page)
+    row("pairing: a paired browser is still paired after a reload", page.locator(".fd-pair-state[data-paired='1']").count() == 1)
+    row("no script errors while pairing", not errors, errors)
+    ctx.close()
+
+    # The Signing tab in both colour modes, at the desk's width and a phone's, before and after pairing.
+    for scheme in ("dark", "light"):
+        for width in (1440, 390):
+            for paired in (False, True):
+                ctx, page, mode, errors = open_page(browser, url, width=width, height=900, scheme=scheme, phone=width < 500)
+                open_signing(page)
+                if paired:
+                    page.locator("#fd-pair-password").fill("right-password")
+                    page.keyboard.press("Enter")
+                    page.wait_for_selector(".fd-pair-state[data-paired='1']")
+                over = page.evaluate(OVERFLOW)
+                bad = page.evaluate(CONTRAST)
+                name = f"trust-{'paired' if paired else 'unpaired'}-{scheme}-{width}"
+                row(f"the Signing tab fits and keeps text readable ({'paired' if paired else 'unpaired'}, {scheme}, {width})", over["page"] <= 0 and not over["controls"] and not bad, (over, bad))
+                shot(page, name, full=False)
+                ctx.close()
+
+
 if __name__ == "__main__":
     server = subprocess.Popen(["bun", "run", str(ROOT / "tests" / "serve-web.ts")], stdout=subprocess.PIPE, text=True, cwd=ROOT)
     try:
         base = server.stdout.readline().strip()
+        REAL["base"] = base
         # The desk puts its build in the page it serves; the stand-in desk's current build is that one.
         tag = re.search(r'<meta name="fd-build" content="([^"]+)"', urllib.request.urlopen(base + "/").read().decode())
         if tag:
@@ -3760,7 +3850,7 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes, trust=trust_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)

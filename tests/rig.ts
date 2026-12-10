@@ -84,7 +84,7 @@ export function makeRig(extra: (home: string) => Record<string, string> = () => 
     mkdirSync(cfg.home, { recursive: true, mode: 0o700 });
     writeFileSync(join(cfg.home, "owner-token"), registry.openOwnerSession("frontdesk", true, 3600), { mode: 0o600 });
   }
-  const app = createApp(cfg, new IpcBus(cfg), { autoTick: false });
+  const app = createApp(cfg, new IpcBus(cfg), { autoTick: false, checkPassword: async (p: string) => p === TEST_PASSWORD });
   const peer = new Client(sock, undefined, tokens);
   // Where owner sessions exist, `user` answers only to the owner token, so the owner's mailbox is read with frontdesk's.
   let owner = peer;
