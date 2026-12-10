@@ -543,6 +543,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (seg[3] === "move" && b && typeof b === "object" && "version" in b) {
         if (typeof b.version !== "number" || !Number.isInteger(b.version)) throw new HttpError(400, "bad_version", "version must be the card's version number");
         if (card.version !== b.version) throw new HttpError(409, "changed", "the card changed since you looked; read it again before moving it");
+        if (d.loop.sending.has(card.id) || d.loop.followingUp(card.id)) throw new HttpError(409, "sending", "this card is going out to an agent right now and cannot be moved");
       }
       if (seg[3] === "move") {
         const moved = d.store.refile(card.id, where);

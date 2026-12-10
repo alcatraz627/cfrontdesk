@@ -484,6 +484,9 @@ describe("a receipt that is not an answer", () => {
     const stale = await rig.post("/api/cards/mv1/move", { project: "/work/beta", version: drawn });
     expect([stale.status, stale.json.error.code]).toEqual([409, "changed"]);
     const now = (await rig.get("/api/cards/mv1")).json.card.version;
+    rig.app.loop.sending.add("mv1");
+    expect((await rig.post("/api/cards/mv1/move", { project: "/work/beta", version: now })).json.error.code).toBe("sending");
+    rig.app.loop.sending.delete("mv1");
     expect((await rig.post("/api/cards/mv1/move", { project: "/work/beta", version: now })).json.card.project).toBe("/work/beta");
   });
 
