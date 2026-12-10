@@ -431,6 +431,24 @@ describe("a receipt that is not an answer", () => {
     expect((await rig.post("/api/cards/r3/close", undefined)).json.card.state).toBe("closed");
   });
 
+  test("a close that says no reply was shown stops once one has landed, and a repeated close is not a conflict", async () => {
+    await rig.session("worker", A);
+    await rig.post("/api/cards", { id: "r4", verb: "task", text: "rotate the logs", session: "worker" });
+    expect((await rig.post("/api/cards/r4/edit", undefined)).status).toBe(400);
+    const [m] = await inbox("worker");
+    await rig.peer.reply({ from: "worker", corrId: m.id, body: "Rotated.", terminal: true });
+    await rig.app.loop.tick();
+    const none = await rig.post("/api/cards/r4/close", { seen: null });
+    expect([none.status, none.json.error.code]).toEqual([409, "newer_reply"]);
+    const newest = (await rig.get("/api/cards/r4")).json.thread.at(-1).msgId;
+    rig.app.loop.sending.add("r4");
+    const busy = await rig.post("/api/cards/r4/close", { seen: newest });
+    expect([busy.status, busy.json.error.code]).toEqual([409, "sending"]);
+    rig.app.loop.sending.delete("r4");
+    expect((await rig.post("/api/cards/r4/close", { seen: newest })).json.card.state).toBe("closed");
+    expect((await rig.post("/api/cards/r4/close", { seen: newest })).json.card.state).toBe("closed");
+  });
+
   test("is refused on a card that has no answer", async () => {
     await rig.post("/api/cards", { id: "r2", verb: "task", text: "x" });
     expect((await rig.post("/api/cards/r2/not-answer", { msgId: "m" })).status).toBe(409);

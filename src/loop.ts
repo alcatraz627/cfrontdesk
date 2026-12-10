@@ -269,6 +269,11 @@ export class Loop {
 
   private following = new Map<string, Promise<Card>>();
 
+  /** True while a follow-up on this card is still going out to its agent. */
+  followingUp(cardId: string): boolean {
+    return this.following.has(cardId);
+  }
+
   private async sendFollowUp(cardId: string, text: string): Promise<Card> {
     const card = this.store.get(cardId);
     const withAgent = card.state === "routed" || card.state === "delivered" || card.state === "claimed" || card.state === "answered";
