@@ -16,7 +16,7 @@ import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
 import { within, type Loop } from "./loop.ts";
 import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
-import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
+import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig, type ProposalDraft } from "./proposals.ts";
 import { verifyRequest, verifySignature } from "./sign.ts";
 
 export const VERSION = "0.1.0";
@@ -319,7 +319,33 @@ function pageBuild(webDir: string | null): string {
   return hash.digest("hex").slice(0, 12);
 }
 
+/** A short fingerprint of a proposal's fields, kept in the note a filing leaves, so the same proposal is filed once. */
+function proposalPrint(draft: ProposalDraft): string {
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(draft)).digest("hex").slice(0, 16);
+}
+
 export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
+  // Words the desk took in the last minute, by card or question. Two tabs that both send the same words before
+  // either hears of the other get them out once: the second is refused as a duplicate. A send still on its way counts.
+  const taken = new Map<string, { text: string; at: number }[]>();
+  const DUPLICATE_MS = 60_000;
+  async function once<T>(on: string, text: string, said: string, run: () => Promise<T>): Promise<T> {
+    const now = Date.now();
+    const recent = (taken.get(on) ?? []).filter((t) => now - t.at < DUPLICATE_MS);
+    if (recent.some((t) => t.text === text)) throw new HttpError(409, "duplicate", said);
+    const mine = { text, at: now };
+    taken.set(on, [...recent, mine]);
+    try {
+      const out = await run();
+      mine.at = Date.now();
+      return out;
+    } catch (e) {
+      const rest = (taken.get(on) ?? []).filter((t) => t !== mine);
+      if (rest.length) taken.set(on, rest);
+      else taken.delete(on);
+      throw e;
+    }
+  }
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -501,14 +527,25 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         const model = typeof b.model === "string" ? b.model : "";
         return json(await draftProposal(d.proposals, card, d.store.thread(card.id), model));
       }
-      const filed = await fileProposal(d.proposals, checkDraft(b), card);
-      const said = filed.outcome === "filed" ? `Filed as gcc proposal ${filed.id}.` : `Added as evidence to gcc proposal ${filed.id}, which already covers this.`;
-      d.store.addEntry({ cardId: card.id, msgId: `proposal:${filed.id}:${Date.now()}`, kind: "notice", from: "frontdesk", body: said, ts: Math.floor(Date.now() / 1000) });
-      return json({ ...filed, said });
+      // A proposal is filed once from a card: the note a filing leaves ends with the proposal's fingerprint, and a
+      // filing still on its way counts too.
+      const draft = checkDraft(b);
+      const print = proposalPrint(draft);
+      const already = "this proposal is already filed from this card";
+      if (d.store.thread(card.id).some((e) => e.kind === "notice" && e.msgId.startsWith("proposal:") && e.msgId.endsWith(":" + print))) throw new HttpError(409, "duplicate", already);
+      const proposals = d.proposals;
+      return once("proposal:" + card.id, print, already, async () => {
+        const filed = await fileProposal(proposals, draft, card);
+        const said = filed.outcome === "filed" ? `Filed as gcc proposal ${filed.id}.` : `Added as evidence to gcc proposal ${filed.id}, which already covers this.`;
+        d.store.addEntry({ cardId: card.id, msgId: `proposal:${filed.id}:${Date.now()}:${print}`, kind: "notice", from: "frontdesk", body: said, ts: Math.floor(Date.now() / 1000) });
+        return json({ ...filed, said });
+      });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
-      const card = await d.loop.followUp(seg[2], textOf(await body(req)));
+      const id = seg[2];
+      const text = textOf(await body(req));
+      const card = await once("card:" + id, text, "these words were just sent on this card", () => d.loop.followUp(id, text));
       return json({ card, thread: d.store.thread(card.id) });
     }
 
@@ -653,14 +690,17 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "inbound" && seg[2] && seg[3] === "reply" && write) {
+      const id = seg[2];
       const text = textOf(await body(req));
       // Only a question that was really put to the owner can be answered here.
-      const asked = d.store.findInbound(seg[2]);
-      if (!asked) throw new HttpError(404, "not_found", `no question ${seg[2]} is waiting for an answer`);
-      if (asked.answered) throw new HttpError(409, "bad_move", "that question has already been answered");
-      await d.bus.reply(seg[2], text);
-      d.store.markInboundAnswered(seg[2]);
-      return json({ ok: true });
+      const asked = d.store.findInbound(id);
+      if (!asked) throw new HttpError(404, "not_found", `no question ${id} is waiting for an answer`);
+      return once("ask:" + id, text, "this answer was just sent", async () => {
+        if (asked.answered) throw new HttpError(409, "bad_move", "that question has already been answered");
+        await d.bus.reply(id, text);
+        d.store.markInboundAnswered(id);
+        return json({ ok: true });
+      });
     }
 
     if (path === "/api/projects" && req.method === "GET") {

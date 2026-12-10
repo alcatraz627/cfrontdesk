@@ -225,6 +225,13 @@ describe("drafting a gcc proposal from a card", () => {
     const args = lines(join(rig.home, "filed.txt"));
     expect(args.slice(0, 3)).toEqual(["add", "--title", "Edited by the owner"]);
     expect(args[args.indexOf("--tags") + 1]).toBe("frontdesk card:FD-1 frontdesk-ui x");
+
+    // The same proposal filed again, from another tab or twice at once, is refused and propose.sh runs no more.
+    const again = { ...d.json.draft, title: "Edited by the owner" };
+    expect([(await rig.post("/api/cards/p1/proposal/file", again)).status, (await rig.post("/api/cards/p1/proposal/file", again)).json.error.code]).toEqual([409, "duplicate"]);
+    const both = await Promise.all([rig.post("/api/cards/p1/proposal/file", { ...again, title: "A second idea" }), rig.post("/api/cards/p1/proposal/file", { ...again, title: "A second idea" })]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect((await rig.get("/api/cards/p1")).json.thread.filter((e: any) => e.kind === "notice")).toHaveLength(2);
   });
 
   test("a model not on the list, a closed usage gate, and a refused filing each say why", async () => {
