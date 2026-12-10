@@ -229,6 +229,8 @@ def serve(page, mode):
                 if v != version_of(desk, moving.group(1)):
                     mode["data"] = desk
                     return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="changed", message="the card changed since you looked; read it again before moving it"))))
+                if moving.group(1) in mode.get("sending", ()):
+                    return route.fulfill(status=409, content_type="application/json", body=json.dumps(dict(error=dict(code="sending", message="this card is going out to an agent right now and cannot be moved"))))
             closing = re.fullmatch(r"cards/([A-Za-z0-9_-]+)/close", path)
             if closing:
                 # The desk's close rules (src/http.ts): version is the card as the owner's screen drew it, and must be
@@ -1906,6 +1908,79 @@ def redesign_notes(url, browser):
     pick_a(page)
     row("an open held card that is still held moves on its drawn version", posts_to(mode, "cards/f8/move") == [("cards/f8/move", {"project": A, "version": version_of(tried, "f8")})] and "Moved 1 card to alpha." in page.locator("#fd-sent").inner_text(), mode["posts"][-2:])
     ctx.close()
+
+    # Z2: the move names a version only when every read the page holds agrees on it, as close does. A place dispatched
+    # the card after the list loaded, then the card was opened before the next list read: the thread read is newer
+    # than the list entry that still says held. Neither the card's own button nor the place's moves it, and the card is
+    # read again.
+    THREADS["f8"] = [entry("f8", "mf8", "sent", "user", "Hold the deploy until Monday.", 300)]
+    try:
+        for how in ("its own button", "the place's button"):
+            ctx, page, mode, errors = open_page(browser, url, data=tried)
+            page.wait_for_timeout(300)
+            mode["desk"] = tried_gone
+            page.locator(".fd-row[data-sel='card:f8']").click()
+            page.wait_for_timeout(300)
+            if how == "its own button":
+                page.locator("#fd-detail [data-act='send-elsewhere']").click()
+            else:
+                page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+            page.wait_for_timeout(200)
+            pick_a(page)
+            said = page.locator("#fd-sent").inner_text()
+            row(f"a held card whose thread read is newer than its list entry is not moved from {how}, and the toast says it changed (Z2)",
+                not posts_to(mode, "cards/f8/move") and ("Moved" not in said) == (how == "its own button") and "Left 1 card where it is: it changed." in said, (mode["posts"][-2:], said))
+            ctx.close()
+    finally:
+        THREADS.pop("f8", None)
+
+    # Z3: the desk refuses a move while the card is going out (409 sending); the page counts it as left, with that
+    # reason, and moves the rest.
+    ctx, page, mode = picked(tried, pane="f8")
+    mode["sending"] = {"f8"}
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("an open held card whose first send is going out is left, the toast says so, and nothing is reported moved (Z3)",
+        len(posts_to(mode, "cards/f8/move")) == 1 and "Moved" not in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-2:], said))
+    ctx.close()
+    ctx, page, mode = picked(two_held)
+    mode["sending"] = {"f4"}
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("in a held place's move one card going out is left and the other still moves (Z3)",
+        [q[0] for q in mode["posts"] if q[0].endswith("/move")] == ["cards/f4/move", "cards/f7/move"] and "Moved 1 card to alpha." in said and "Left 1 card where it is: it is still going out." in said, (mode["posts"][-3:], said))
+    ctx.close()
+
+    # Z4: every skipped card is given its own reason: an agent took it, it was refiled to another place (still held,
+    # so no agent took it), or it is still going out. f4 is taken, f7 refiled, f9 going out, f10 moves.
+    four = copy.deepcopy(two_held)
+    four["cards"]["cards"].append(card("f9", "note", "The staging queue drains at six.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
+    four["cards"]["cards"].append(card("f10", "note", "The staging cache is warm.", "held", reason="no-live-session", project=B, routedTo=None, attempts=0))
+    after = copy.deepcopy(four)
+    after["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in took(after, "f4")]
+    refiled = copy.deepcopy(two_held)
+    refiled["cards"]["cards"] = [{**c, "project": GAMMA} if c["id"] == "f7" else c for c in refiled["cards"]["cards"]]
+    ctx, page, mode = picked(two_held)
+    poll(page, mode, refiled)
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("a held card refiled to another place while the picker was open is left, and the toast says it moved, not that an agent took it (Z4)",
+        posts_to(mode, "cards/f7/move") == [] and "Left 1 card where it is: it moved to another place." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
+    ctx.close()
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, data=four, scheme=scheme)
+        page.wait_for_timeout(300)
+        page.locator(f".fd-group[data-group='held'] [data-held='{B}'] [data-act='held-move']").click()
+        page.wait_for_timeout(200)
+        mode["sending"] = {"f9"}
+        poll(page, mode, after)
+        pick_a(page)
+        said = page.locator("#fd-sent").inner_text()
+        if scheme == "dark":
+            row("a held place's move with four fates says each skipped card's own reason and moves the fourth (Z4)",
+                "Moved 1 card to alpha." in said and "Left 3 cards where they are:" in said and "an agent took it" in said and "it moved to another place" in said and "it is still going out" in said and posts_to(mode, "cards/f10/move") == [("cards/f10/move", {"project": A, "version": version_of(after, "f10")})] and not posts_to(mode, "cards/f4/move") and not posts_to(mode, "cards/f7/move"), (mode["posts"][-3:], said))
+        shot(page, f"held-move-mixed-{scheme}-1440", full=False)
+        ctx.close()
 
     # The held-group move toast after one card was taken, in the light theme.
     ctx, page, mode, errors = open_page(browser, url, data=two_held, scheme="light")

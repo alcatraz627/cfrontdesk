@@ -448,6 +448,9 @@ function heldVersions(it) {
 }
 // The version of the card as the owner's screen drew it: the pane's thread read, else the row's.
 const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : it.version;
+// A close or a move names a version only when every read of the card the page holds says the same one; a thread read
+// newer than the list (or the other way round) means the screen is not showing one card, so nothing acts on it.
+const readsAgree = (it, version) => heldVersions(it).every((v) => v === version);
 // Every close the page sends goes through here and names the version of the card as drawn, once every read of the
 // card agrees on it. The desk refuses when the card has changed since (a reply, a follow-up, a move: anything) or a
 // message on it is still going out, so nothing closes over what the owner has not seen. Close all passes the version
@@ -462,7 +465,7 @@ async function closeCard(it, version = drawnVersion(it)) {
   // A close goes only when every read of the card agrees with the version it names; otherwise the card is read again.
   // A card a read shows closed already has nothing left to close over, and the desk closes it again.
   const closedNow = state.data && state.data.closed.some((c) => c.id === it.card.id);
-  if (!closedNow && heldVersions(it).some((v) => v !== version)) throw changed();
+  if (!closedNow && !readsAgree(it, version)) throw changed();
   const newest = newestReply(it);
   if (newest && shown !== newest) throw changed();
   try { return await api('/api/cards/' + it.card.id + '/close', { version }); } catch (e) { e.shown = shown; throw e; }
@@ -1245,24 +1248,33 @@ function closeAll(list) {
   });
 }
 // Held cards of one place go to another place together, through the same picker as Move. `drawn` is each card with
-// its version as the owner saw it when the picker opened. A card an agent has taken since is not held in that place
-// any more, so it stays where it is; the desk refuses one that changed in any other way. The toast counts both.
+// its version as the owner saw it when the picker opened. Like a close, a card moves only when every read the page
+// holds agrees on that version and still shows it held in that place; any other card stays where it is and is read
+// again. The desk refuses one that changed or is still going out. The toast gives each skipped card its own reason.
+const TOOK = 'an agent took it';
+const ELSEWHERE = 'it moved to another place';
+const GOING_OUT = 'it is still going out';
+const CHANGED = 'it changed';
 function moveAll(drawn, to) {
   return act(async () => {
     let moved = 0;
     const left = [];
     for (const { it, version } of drawn) {
       const now = findItem(it.key);
-      if (!now || groupOf(now) !== 'held' || (now.card.project || '') !== (it.card.project || '')) { left.push('an agent took it'); continue; }
+      if (!now || groupOf(now) !== 'held') { left.push(TOOK); continue; }
+      if ((now.card.project || '') !== (it.card.project || '')) { left.push(ELSEWHERE); continue; }
+      if (!readsAgree(now, version)) { left.push(CHANGED); await loadThread(it.card.id); continue; }
       try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
-        if (e.code !== 'changed') throw e;
-        left.push('it changed');
+        if (e.code !== 'changed' && e.code !== 'sending') throw e;
+        left.push(e.code === 'sending' ? GOING_OUT : CHANGED);
+        await loadThread(it.card.id);
       }
     }
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
+    const why = [...new Set(left)];
     const said = [];
     if (moved) said.push('Moved ' + cards(moved) + ' to ' + baseName(to.project) + '.');
-    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + [...new Set(left)].join(' or ') + '.');
+    if (left.length) said.push('Left ' + cards(left.length) + ' where ' + (left.length === 1 ? 'it is' : 'they are') + ': ' + (why.length > 1 ? why.slice(0, -1).join(', ') + ' or ' + why[why.length - 1] : why[0]) + '.');
     flash(said.join(' '), !!left.length);
   });
 }
