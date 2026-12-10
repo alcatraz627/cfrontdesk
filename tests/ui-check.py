@@ -3629,6 +3629,31 @@ def draft_tab_notes(url, browser):
     row("a write the tab's storage refuses keeps the words on screen and says Not saved for reload beside the box, until a write is taken",
         all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
 
+    # On a phone with large text, the not-saved note and a refused send's error together still leave Send inside the
+    # box and the box inside the screen.
+    got = {}
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, size="lg", scheme=scheme, phone=True, fail_post=True)
+        try:
+            page.evaluate("""() => { window.fdSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) {
+                if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); return window.fdSet.call(this, k, v); }; }""")
+            open_row(page, "card:f2")
+            page.locator(follow_box).fill("Words the browser refuses to store")
+            page.locator(send_btn).click()
+            page.wait_for_timeout(400)
+            said = page.locator("#fd-detail .fd-reply-foot .fd-err").inner_text()
+            fits = page.evaluate("""() => { const b = document.querySelector('#fd-detail .fd-reply-box').getBoundingClientRect();
+                const r = document.querySelector('#fd-detail .fd-reply-foot .fd-send').getBoundingClientRect();
+                return [Math.round(r.right), Math.round(b.right), innerWidth]; }""")
+            shot(page, f"drafts-not-saved-refused-{scheme}-390", full=False)
+            ok = said.startswith("Not sent") and fits[0] <= fits[1] + 1 and fits[1] <= fits[2] + 1
+            got[scheme] = (ok and not errors, said, fits, errors)
+        except Exception as e:
+            got[scheme] = (False, repr(e)[:200])
+        ctx.close()
+    row("on a phone with large text, the not-saved note and a refused send's error leave Send inside the box and the screen",
+        all(v[0] for v in got.values()), {k: v for k, v in got.items() if not v[0]} or sorted(got))
+
     # A read the desk refuses because it was upgraded is tried again on the next load, and says nothing: the count of a
     # batch cut short by the same upgrade stays on screen.
     ctx, page, mode, errors = open_page(browser, url)

@@ -347,8 +347,10 @@ textarea.is-drop { outline: 2px dashed var(--brand); outline-offset: 2px; }
 .fd-reply-box .fd-draft { margin: 0; padding: 10px 12px; font-size: var(--fd-text); min-height: calc(1.5em + 24px); }
 .fd-reply-box .fd-preview { margin: 0 10px 8px; }
 .fd-edit { min-height: calc(4.4em + 20px); }
-.fd-reply-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--gap-2); padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface); border-radius: 0 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px); }
-.fd-err { margin: 0; flex: 1; font-size: var(--fd-small); color: var(--err-line); }
+.fd-reply-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--gap-2); padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface); border-radius: 0 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px); }
+.fd-err { margin: 0; flex: 1; min-width: 0; font-size: var(--fd-small); color: var(--err-line); }
+/* A narrow box puts a refused send's reason on its own line above the controls, so Send never leaves the box. */
+@media (max-width: 600px) { .fd-reply-foot .fd-err:not(:empty) { flex-basis: 100%; order: -1; } }
 .fd-err:empty { display: none; }
 .fd-unsaved { flex: 0 1 auto; min-width: 0; margin: 0 4px; font-size: var(--fd-small); line-height: 1.2; color: var(--text-2); text-align: right; }
 .fd-label { margin: var(--gap-1) 0 0; font-size: var(--fd-micro); font-weight: 600; color: var(--text-2); }
