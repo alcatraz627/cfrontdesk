@@ -279,6 +279,32 @@ async function signing(f) {
   const extra = { created, expires: created + 7 * 86400, nonce: newId() };
   return { ...extra, sig: await signatureOf({ ...f, ...extra }) };
 }
+// A card's signature after a change to its words or place, over the fields as they will be, or none when unpaired.
+async function signCard(card, next = {}) {
+  if (!paired()) return {};
+  const f = { id: card.id, verb: next.verb || card.verb, project: 'project' in next ? next.project : card.project, session: 'session' in next ? next.session : card.session, text: (next.text ?? card.text).trim() };
+  const extra = { created: card.created, expires: Math.floor(Date.now() / 1000) + 7 * 86400, nonce: newId() };
+  return { ...extra, sig: await signatureOf({ ...f, ...extra }) };
+}
+// A new card from this browser, signed when paired. A draft is signed when it is sent.
+async function newCard(f, asDraft) {
+  const card = { id: newId(), ...f, text: f.text.trim() };
+  return api('/api/cards', { ...card, draft: asDraft, ...(asDraft ? {} : await signing(card)) });
+}
+// A follow-up names the card it is on and the session or project the card is for (src/loop.ts replyScope).
+async function sendFollowUp(card, text) {
+  const id = newId();
+  const scope = card.session ? { project: null, session: card.session } : { project: card.project, session: null };
+  const signed = await signing({ id, verb: 'followup', parent: card.id, ...scope, text });
+  return api('/api/cards/' + card.id + '/followup', { text, ...(signed.sig ? { id, ...signed } : {}) });
+}
+// An answer names the question it answers and the agent who asked it.
+async function sendAnswer(ask, text) {
+  const id = newId();
+  const signed = await signing({ id, verb: 'answer', parent: ask.msgId, project: null, session: ask.from, text });
+  return api('/api/inbound/' + ask.msgId + '/reply', { text, ...(signed.sig ? { id, ...signed } : {}) });
+}
+const unsentCard = (card) => card.state === 'captured' || card.state === 'held';
 function browserWord() {
   const ua = navigator.userAgent;
   return /Edg\//.test(ua) ? 'edge' : /Firefox\//.test(ua) ? 'firefox' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'browser';
@@ -611,8 +637,8 @@ function done(it) {
     if (next && onRow) { const row = document.querySelector('.fd-row[data-sel="' + next + '"]'); if (row) row.focus({ preventScroll: true }); }
   });
 }
-const sendDraft = (it) => act(() => api('/api/cards/' + it.card.id + '/send', {}));
-const assign = (it, project) => act(() => api('/api/cards/' + it.card.id + '/assign', { project }));
+const sendDraft = (it) => act(async () => api('/api/cards/' + it.card.id + '/send', await signCard(it.card)));
+const assign = (it, project) => act(async () => api('/api/cards/' + it.card.id + '/assign', { project, ...(await signCard(it.card, { project })) }));
 function withdraw(it) {
   if (state.armed !== it.key) { state.armed = it.key; drawAll(); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(); } }, 4000); return; }
   state.armed = null;
@@ -817,7 +843,7 @@ async function submit(asDraft) {
     let done = 0;
     try {
       for (const p of all) {
-        await api('/api/cards', { id: newId(), verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane, draft: asDraft });
+        await newCard({ verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane }, asDraft);
         done += 1;
       }
       box.value = '';
@@ -836,7 +862,7 @@ async function submit(asDraft) {
     return;
   }
   try {
-    const r = await api('/api/cards', { id: newId(), verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane, draft: asDraft });
+    const r = await newCard({ verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane }, asDraft);
     box.value = '';
     saveScratch('');
     const word = kindOf(state.verb).word;
@@ -1403,7 +1429,7 @@ function moveAll(drawn, to) {
       // A card changed since the page last read it may have expired in that time; the follow-up read says which.
       const changed = async () => { const fresh = await loadThread(it.card.id); skip(fresh && fresh.card && fresh.card.state === 'expired' ? EXPIRED : CHANGED); };
       if (!readsAgree(now, version)) { await changed(); continue; }
-      try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
+      try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version, ...(unsentCard(now.card) ? await signCard(now.card, { project: to.project, session: null }) : {}) }); moved += 1; } catch (e) {
         if (e.code === 'reload') { stale = drawn.length - at; continue; }
         if (e.code !== 'changed' && e.code !== 'sending') throw e;
         if (e.code === 'changed') await changed();
@@ -1803,6 +1829,7 @@ function ReplyBox({ box, id, placeholder, label, send }) {
       ${writer.tools}
       ${unsavedNote(saved)}
       <p class="fd-err" role="alert">${err || null}</p>
+      ${paired() ? html`<span class="fd-signed" role="img" aria-label="Signed" data-tip="Signed with this browser's key">${icon('lock')}</span>` : null}
       <button type="button" class="kit-btn fd-send" disabled=${blank || busy} onClick=${go}>${icon('send')}<span>${label}</span>${kbd('⌘↵')}</button>
     </div>
   </div>`;
@@ -1854,7 +1881,7 @@ function PlacesSheet() {
 // The menu opens in the page's floating layer, like every other menu, so the open card behind it is inert.
 function moreMenu(card) {
   const go = (how, to) => to && act(async () => {
-    const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project });
+    const r = await api('/api/cards/' + card.id + '/' + how, { project: to.project, ...(how === 'move' && unsentCard(card) ? await signCard(card, { project: to.project, session: null }) : {}) });
     flash((how === 'move' ? 'Moved ' + refWord(card) : 'Copied ' + refWord(card) + ' as ' + refWord(r.card)) + ' to ' + baseName(to.project) + '.');
   });
   const anchor = () => document.querySelector('#fd-detail .fd-morebtn');
@@ -1886,11 +1913,12 @@ function Editor({ it }) {
     else if (kept) draftDrop('edit', card.id);
   }, []);
   const typed = () => { setSaved(draftWrite('edit', card.id, area.current.value === card.text ? '' : area.current.value)); writer.onInput(); };
-  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', patch); if ('text' in patch) draftSent('edit', card.id, patch.text); });
+  // A card waiting to go out is signed again over its new words or place; a draft is signed when it is sent.
+  const save = (patch) => act(async () => { await api('/api/cards/' + card.id + '/edit', { ...patch, ...(it.stage === 'draft' ? {} : await signCard(card, patch)) }); if ('text' in patch) draftSent('edit', card.id, patch.text); });
   const sendNow = () => act(async () => {
     const text = area.current.value;
     await api('/api/cards/' + card.id + '/edit', { text });
-    await api('/api/cards/' + card.id + '/send', {});
+    await api('/api/cards/' + card.id + '/send', await signCard(card, { text }));
     draftSent('edit', card.id, text);
   });
   const keys = (e) => {
@@ -2074,7 +2102,7 @@ function detailBody(it) {
         <p class="fd-back-who">${face(it.ask.from)}<span class="fd-back-name">${it.ask.from}</span>asks you<span class="fd-time">${ago(it.ts)}</span></p>
         <p class="fd-back-body">${it.ask.body}</p>
       </div>`,
-      html`<${ReplyBox} box="answer" id=${it.ask.msgId} placeholder="Write your answer" label="Answer" send=${(text) => api('/api/inbound/' + it.ask.msgId + '/reply', { text })}/>`,
+      html`<${ReplyBox} box="answer" id=${it.ask.msgId} placeholder="Write your answer" label="Answer" send=${(text) => sendAnswer(it.ask, text)}/>`,
     ];
   }
   const card = it.card;
@@ -2163,7 +2191,7 @@ function detailBody(it) {
     html`<${ProposalPanel} card=${card}/>`,
     // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
     open ? html`<div class="fd-detail-foot">
-      ${card.routedTo && !held ? html`<${ReplyBox} box="followup" id=${card.id} placeholder="Write a follow-up" label="Send" send=${(text) => api('/api/cards/' + card.id + '/followup', { text })}/>` : null}
+      ${card.routedTo && !held ? html`<${ReplyBox} box="followup" id=${card.id} placeholder="Write a follow-up" label="Send" send=${(text) => sendFollowUp(card, text)}/>` : null}
       ${it.stage !== 'answered' ? html`<div class="fd-actions">${button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}</div>` : null}
     </div>` : null];
 }

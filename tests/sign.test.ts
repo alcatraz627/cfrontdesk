@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, requestBytes, sha256, verifySignature, type SignedFields } from "../src/sign.ts";
+import { loadConfig } from "../src/config.ts";
 import { makeRig, OWNER_SESSIONS, TEST_PASSWORD, type Rig } from "./rig.ts";
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -79,7 +80,7 @@ describe("signed cards", () => {
     expect((await rig.post("/api/cards", { verb: "note", text: "A\uD800Z" })).status).toBe(400);
   });
 
-  test("a signed card cannot be rewritten, and a follow-up goes out without its signature", async () => {
+  test("a signed card cannot be rewritten without a new signature, and an unsigned follow-up goes out unsigned under its own id", async () => {
     await rig.post("/api/cards", signedBody(fields({ id: "held1", nonce: "n-held" })));
     const edit = await rig.post("/api/cards/held1/edit", { text: "something else" });
     expect([edit.status, edit.json.error.code]).toEqual([409, "signed"]);
@@ -91,9 +92,24 @@ describe("signed cards", () => {
     expect(first.contextPtr.card.sig).toMatchObject({ key_id: "day" });
     expect(first.contextPtr.card.text).toBe("add a retry");
     await rig.post("/api/cards/go1/followup", { text: "and one more thing" });
-    const later = (await rig.peer.check("worker", false)).messages.filter((m: any) => m.contextPtr?.card?.id === "go1").at(-1);
+    const later = (await rig.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.parent === "go1");
     expect(later.body).toContain("and one more thing");
-    expect(later.contextPtr.card.sig).toBeNull();
+    expect(later.contextPtr.card).toMatchObject({ verb: "followup", parent: "go1" });
+    expect(later.contextPtr.card.id).not.toBe("go1");
+    expect(later.contextPtr.card.sig).toBeUndefined();
+  });
+
+  test("a signed card moved before it goes out keeps a signature only with a fresh one over the new place", async () => {
+    const parts = (b: Record<string, unknown>) => ({ created: b.created, expires: b.expires, nonce: b.nonce, sig: b.sig });
+    await rig.post("/api/cards", signedBody(fields({ id: "m1", nonce: "n-m1" })));
+    expect((await rig.post("/api/cards/m1/move", { project: "/work/beta" })).json.card.sig).toBeNull();
+    await rig.post("/api/cards", signedBody(fields({ id: "m2", nonce: "n-m2" })));
+    const fresh = parts(signedBody(fields({ id: "m2", project: "/work/beta", nonce: "n-m2b" })));
+    const elsewhere = await rig.post("/api/cards/m2/move", { project: "/work/gamma", ...fresh });
+    expect([elsewhere.status, elsewhere.json.error.code]).toEqual([422, "bad_signature"]);
+    expect((await rig.get("/api/cards/m2")).json.card.project).toBe("/work/alpha");
+    const kept = (await rig.post("/api/cards/m2/move", { project: "/work/beta", ...fresh })).json.card;
+    expect([kept.project, kept.nonce, kept.sig?.key_id]).toEqual(["/work/beta", "n-m2b", "day"]);
   });
 
   test("the broker view answers only a request signed by the owner, for that path, right now", async () => {
@@ -197,3 +213,75 @@ describe("pairing a browser", () => {
     }
   });
 });
+
+describe("signed follow-ups and answers, read by an agent through the broker", () => {
+  // What an agent's hook shows it, from the claude-ipc under test. Only a claude-ipc with trust tiers has these words.
+  const frame = async (m: any, self: string, cwd: string): Promise<string> => {
+    const { formatMessages } = await import(join(loadConfig().ipcSrc, "hooks/shared.ts"));
+    return formatMessages([m], self, cwd);
+  };
+  const keysDir = process.env.CLAUDE_IPC_OWNER_KEYS as string;
+  let desk: Rig;
+  let key: KeyObject;
+  const sign = (f: SignedFields): Record<string, unknown> => ({
+    id: f.id, created: f.created, expires: f.expires, nonce: f.nonce, text: f.text,
+    sig: { key_id: "desk-test", alg: "ES256", value: createSign("SHA256").update(canonical(f), "utf8").sign(key).toString("base64") },
+  });
+  beforeEach(() => {
+    desk = makeRig(() => ({ FRONTDESK_OWNER_KEYS: keysDir }));
+    const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    key = pair.privateKey;
+    mkdirSync(keysDir, { recursive: true });
+    writeFileSync(join(keysDir, "desk-test.pem"), pair.publicKey.export({ type: "spki", format: "pem" }));
+  });
+  afterEach(() => desk.stop());
+
+  test.if(OWNER_SESSIONS)("a follow-up typed on a paired desk reaches the agent as the owner's verified words; unsigned, it reads unverified", async () => {
+    const A = "/work/alpha";
+    await desk.session("worker", A);
+    await desk.post("/api/cards", signedBodyWith(key, "desk-test", fields({ id: "c1", nonce: "n-c1", verb: "ask", text: "Which port does the hub use?" })));
+    const [asked] = (await desk.peer.checkProject(A, false, "worker")).messages;
+    expect(await frame(asked, "worker", A)).toContain("owner, verified · signed card");
+    await desk.peer.reply({ from: "worker", corrId: asked.id, body: "3999", terminal: true });
+    await desk.app.loop.tick();
+
+    const fu = fields({ id: "fu1", verb: "followup", parent: "c1", project: A, session: null, text: "Is it claimed in the ledger?", nonce: "n-fu1" });
+    const posted = await desk.post("/api/cards/c1/followup", sign(fu));
+    expect(posted.status).toBe(200);
+    const signedFu = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "fu1");
+    const seen = await frame(signedFu, "worker", A);
+    expect(seen).toContain("⟨query from user · owner, verified · signed card");
+    expect(seen).toContain("Parent c1: Which port does the hub use?");
+
+    // The same words moved onto another card, or sent again, are refused at the desk.
+    const moved = await desk.post("/api/cards/c1/followup", sign({ ...fu, parent: "c2", nonce: "n-fu2", id: "fu2" }));
+    expect([moved.status, moved.json.error.code]).toEqual([422, "bad_signature"]);
+    const replay = await desk.post("/api/cards/c1/followup", sign(fu));
+    expect([replay.status, replay.json.error.code]).toEqual([409, "nonce_reused"]);
+
+    await desk.post("/api/cards/c1/followup", { text: "and the staging port?" });
+    const plain = (await desk.peer.check("worker", false)).messages.find((m: any) => m.body.includes("staging port"));
+    expect(await frame(plain, "worker", A)).toContain("⟨query from user · unverified · unsigned");
+  });
+
+  test.if(OWNER_SESSIONS)("an answer typed on a paired desk reaches the agent who asked as the owner's verified words", async () => {
+    await desk.session("worker", "/work/alpha");
+    await desk.app.loop.tick();
+    const q = await desk.peer.send({ from: "worker", to: "user", kind: "query", body: "May I delete the old cache folder?" });
+    await desk.app.loop.tick();
+    const ans = fields({ id: "an1", verb: "answer", parent: q.msgId, project: null, session: "worker", text: "Yes, delete it.", nonce: "n-an1" });
+    const wrongAsker = await desk.post(`/api/inbound/${q.msgId}/reply`, sign({ ...ans, session: "someone-else" }));
+    expect([wrongAsker.status, wrongAsker.json.error.code]).toEqual([422, "bad_signature"]);
+    expect((await desk.post(`/api/inbound/${q.msgId}/reply`, sign(ans))).status).toBe(200);
+    const got = (await desk.peer.check("worker", false)).messages.find((m: any) => m.contextPtr?.card?.id === "an1");
+    const seen = await frame(got, "worker", "/work/alpha");
+    expect(seen).toContain("⟨inform from user · owner, verified · signed card");
+    expect(seen).toContain(`Parent ${q.msgId}: May I delete the old cache folder?`);
+    expect(got.conversationId).toBe(q.conversationId);
+    expect((await desk.get("/api/waiting")).json.asks).toEqual([]);
+  });
+});
+
+function signedBodyWith(k: KeyObject, keyId: string, f: SignedFields): Record<string, unknown> {
+  return signedBody(f, k, keyId);
+}

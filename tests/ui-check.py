@@ -3810,7 +3810,53 @@ def trust_notes(url, browser):
     page.wait_for_selector(".fd-row")
     open_signing(page)
     row("pairing: a paired browser is still paired after a reload", page.locator(".fd-pair-state[data-paired='1']").count() == 1)
-    row("no script errors while pairing", not errors, errors)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+
+    # What the paired page sends is signed, and the real desk takes each signature as the owner's.
+    page.locator("#fd-text").fill("Check that the nightly backup ran")
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+    card_body = posts_to(mode, "cards")[-1][1]
+    taken = desk_call("api/cards", card_body)
+    row("signing: a card sent from a paired page carries a signature the real desk verifies",
+        (card_body.get("sig") or {}).get("key_id") == kept["keyId"] and taken["status"] == 200 and taken["json"]["card"]["sig"], (card_body.get("sig"), taken))
+    # The real desk holds r1 as the stand-in shows it: an ask for alpha, with the agent there.
+    desk_call("api/cards", dict(id="r1", verb="ask", text=REPLY["text"], project=A))
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_selector("#fd-detail [data-keeps='followup']")
+    page.locator("#fd-detail [data-keeps='followup']").fill("Is it claimed in the ledger too?")
+    lock = page.locator("#fd-detail .fd-signed").count()
+    shot(page, "trust-followup-signed-dark-1440", full=False)
+    page.locator("#fd-detail .fd-reply-box .fd-send").click()
+    page.wait_for_function("document.querySelector('#fd-detail [data-keeps=\"followup\"]').value === ''")
+    fu_body = posts_to(mode, "cards/r1/followup")[-1][1]
+    fu_taken = desk_call("api/cards/r1/followup", fu_body)
+    row("signing: a follow-up from a paired page is signed for its card, shows the lock, and the real desk verifies it",
+        lock == 1 and fu_body.get("id") and (fu_body.get("sig") or {}).get("key_id") == kept["keyId"] and fu_taken["status"] == 200
+        and fu_taken["json"]["thread"][-1]["body"] == "Is it claimed in the ledger too?", (lock, fu_body, fu_taken))
+    page.locator(".fd-row[data-sel='ask:m20']").click()
+    page.wait_for_selector("#fd-detail [data-keeps='answer']")
+    page.locator("#fd-detail [data-keeps='answer']").fill("Yes, delete it.")
+    page.locator("#fd-detail .fd-reply-box .fd-send").click()
+    page.wait_for_function("document.querySelector('#fd-detail [data-keeps=\"answer\"]') === null || document.querySelector('#fd-detail [data-keeps=\"answer\"]').value === ''")
+    an_body = posts_to(mode, "inbound/m20/reply")[-1][1]
+    an_taken = desk_call("api/inbound/m20/reply", an_body)
+    row("signing: an answer from a paired page is signed for the agent who asked, and the real desk verifies it",
+        an_body.get("id") and (an_body.get("sig") or {}).get("key_id") == kept["keyId"] and an_taken["status"] == 200, (an_body, an_taken))
+    tampered = desk_call("api/inbound/m21/reply", dict(an_body, nonce="another"))
+    row("signing: the same signed answer moved onto another question is refused", tampered["status"] == 422, tampered)
+    row("no script errors while pairing and signing", not errors, errors)
+    ctx.close()
+
+    # An unpaired page sends exactly what it sent before: no signature, no lock.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.locator(".fd-row[data-sel='card:r1']").click()
+    page.wait_for_selector("#fd-detail [data-keeps='followup']")
+    page.locator("#fd-detail [data-keeps='followup']").fill("plain words")
+    page.locator("#fd-detail .fd-reply-box .fd-send").click()
+    page.wait_for_timeout(300)
+    row("an unpaired page sends a follow-up unsigned and shows no lock", posts_to(mode, "cards/r1/followup")[-1][1] == {"text": "plain words"} and page.locator("#fd-detail .fd-signed").count() == 0, posts_to(mode, "cards/r1/followup")[-1:])
     ctx.close()
 
     # The Signing tab in both colour modes, at the desk's width and a phone's, before and after pairing.

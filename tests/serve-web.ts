@@ -14,11 +14,18 @@ import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import type { Bus } from "../src/ipc.ts";
 
+// One pretend agent in the check's alpha folder, and the question and approval the check's stand-in data shows,
+// so a card, follow-up or answer the page signed can be taken by this desk exactly as the live one would.
+const ALPHA = "/Users/someone/Code/alpha";
+let sent = 0;
 const nobody: Bus = {
   ready: async () => {},
-  send: async () => ({ msgId: "none", conversationId: null }),
-  ownerMail: async () => [],
-  peers: async () => [],
+  send: async () => ({ msgId: `msg-web${++sent}`, conversationId: "conv-web" }),
+  ownerMail: async () => [
+    { id: "m20", kind: "query", from: "ledger-2a", body: "May I delete the old cache folder? It is 4 GB and nothing reads it.", corrId: null, terminal: false, declined: false, ts: 1 },
+    { id: "m21", kind: "request", from: "ledger-2a", body: "Push the release branch to main? The checks are green.", corrId: null, terminal: false, declined: false, ts: 1 },
+  ],
+  peers: async () => [{ alias: "worker-7c", sessionId: "sid-w", cwd: ALPHA, live: true, status: "live" }],
   deliveries: async () => [],
   reply: async () => {},
   cancel: async () => {},

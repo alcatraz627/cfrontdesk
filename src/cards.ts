@@ -266,6 +266,9 @@ export class CardStore {
       CREATE TABLE IF NOT EXISTS reads (
         mark TEXT PRIMARY KEY, ts INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS reply_nonces (
+        nonce TEXT PRIMARY KEY, id TEXT NOT NULL, ts INTEGER NOT NULL
+      );
     `);
     // Each card gets a short number people can say, type and paste: FD-12. Older cards are numbered by age.
     const cols = this.db.query("PRAGMA table_info(cards)").all() as { name: string }[];
@@ -405,10 +408,7 @@ export class CardStore {
   add(c: NewCard): { card: Card; created: boolean } {
     const existing = this.find(c.id);
     if (existing) return { card: existing, created: false };
-    if (c.nonce) {
-      const clash = this.db.query("SELECT id FROM cards WHERE nonce = ?").get(c.nonce) as { id: string } | null;
-      if (clash) throw new CardError("nonce_reused", `nonce already used by card ${clash.id}`);
-    }
+    if (c.nonce) this.nonceFree(c.nonce);
     const t = this.now();
     const w = c.draft && c.writer ? c.writer : null;
     this.db
@@ -435,6 +435,32 @@ export class CardStore {
       );
     this.touchNamed(c.text, c.id);
     return { card: this.get(c.id), created: true };
+  }
+
+  /** Refuse a nonce any signed card, follow-up or answer has used, so a signed message cannot be replayed through the desk. */
+  private nonceFree(nonce: string): void {
+    const clash = (this.db.query("SELECT id FROM cards WHERE nonce = ?").get(nonce) ?? this.db.query("SELECT id FROM reply_nonces WHERE nonce = ?").get(nonce)) as { id: string } | null;
+    if (clash) throw new CardError("nonce_reused", `nonce already used by ${clash.id}`);
+  }
+
+  /** Spend the nonce of a signed follow-up or answer. Refused when anything signed has used it before. */
+  useNonce(nonce: string, id: string): void {
+    this.nonceFree(nonce);
+    this.db.query("INSERT INTO reply_nonces (nonce, id, ts) VALUES (?, ?, ?)").run(nonce, id, this.now());
+  }
+
+  /**
+   * Give a card a fresh signature over its words and place as they are now, or take its signature
+   * away. A card whose signed fields changed without a new signature keeps none: an old signature
+   * over other words would only read as a forgery to the agent.
+   */
+  resign(id: string, signed: { expires: number; nonce: string; sig: Signature } | null): Card {
+    const card = this.get(id);
+    if (signed && signed.nonce !== card.nonce) this.nonceFree(signed.nonce);
+    this.db
+      .query("UPDATE cards SET expires = ?, nonce = ?, sig = ?, updated = ? WHERE id = ?")
+      .run(signed ? signed.expires : card.expires, signed ? signed.nonce : card.nonce, signed ? JSON.stringify(signed.sig) : null, this.now(), id);
+    return this.get(id);
   }
 
   find(id: string): Card | null {

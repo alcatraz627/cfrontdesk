@@ -14,11 +14,11 @@ import { DEFAULT_LANES, type Lanes } from "./config.ts";
 import { INLINE, type Files } from "./files.ts";
 import type { Bus, Peer } from "./ipc.ts";
 import { buildJournal, type JournalSources } from "./journal.ts";
-import { within, type Loop } from "./loop.ts";
+import { replyScope, within, type Loop, type SignedReply } from "./loop.ts";
 import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
 import { Attempts, checkLoginPassword, installedKeys, installKey, PairError } from "./pair.ts";
 import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
-import { verifyRequest, verifySignature } from "./sign.ts";
+import { verifyRequest, verifySignature, type SignedFields } from "./sign.ts";
 
 export const VERSION = "0.1.0";
 
@@ -280,6 +280,50 @@ async function body(req: Request, emptyOk = false): Promise<unknown> {
   } catch {
     throw new HttpError(400, "bad_json", "the body is not valid JSON");
   }
+}
+
+/**
+ * The signed parts of a follow-up, an answer or a re-signed card, or null when it carries no signature.
+ * Each part is checked for shape here; whether the signature matches is checked by the caller,
+ * which knows the fields it covers.
+ */
+function signedParts(raw: unknown, needId: boolean): { id: string; created: number; expires: number; nonce: string; sig: { key_id: string; alg: "ES256"; value: string } } | null {
+  const b = (raw ?? {}) as Record<string, unknown>;
+  if (b.sig === undefined || b.sig === null) return null;
+  const s = b.sig as Record<string, unknown>;
+  if (typeof s !== "object" || typeof s.key_id !== "string" || typeof s.alg !== "string" || typeof s.value !== "string") throw new HttpError(422, "bad_signature", "sig must carry key_id, alg and value");
+  if (typeof b.created !== "number" || typeof b.expires !== "number" || !Number.isInteger(b.created) || !Number.isInteger(b.expires)) throw new HttpError(422, "bad_signature", "a signed message needs whole-second created and expires");
+  if (typeof b.nonce !== "string" || !b.nonce || b.nonce.length > 128 || !b.nonce.isWellFormed()) throw new HttpError(422, "bad_signature", "a signed message needs a nonce");
+  if (needId && (typeof b.id !== "string" || !ID.test(b.id))) throw new HttpError(422, "bad_signature", "a signed message needs an id of 1 to 64 letters, digits, dashes or underscores");
+  if (b.expires <= Math.floor(Date.now() / 1000)) throw new HttpError(409, "expired", "this signed message has passed its expiry time");
+  return { id: typeof b.id === "string" ? b.id : "", created: b.created, expires: b.expires, nonce: b.nonce, sig: s as { key_id: string; alg: "ES256"; value: string } };
+}
+
+/** Refuse a signature that does not cover these fields, with the code the phone acts on. */
+function mustVerify(fields: SignedFields, sig: { key_id: string; alg: string; value: string }, keysDir: string): void {
+  const checked = verifySignature(fields, sig, keysDir);
+  if (!checked.ok) throw new HttpError(422, checked.unknownKey ? "unknown_key" : "bad_signature", checked.why);
+}
+
+/** The words of a signed message, which must be sent exactly as signed. */
+function signedText(raw: unknown): string {
+  const t = (raw as { text?: unknown } | null)?.text;
+  if (typeof t === "string" && t !== t.trim()) throw new HttpError(422, "bad_signature", "signed text must not start or end with white space");
+  return textOf(raw);
+}
+
+/**
+ * Re-aim a card that has not gone out, keeping its signature honest. A fresh signature over the new
+ * place keeps it signed and is checked before anything changes; without one, a signed card whose
+ * place changed loses its signature rather than carry one that no longer matches.
+ */
+function reaim(d: Pick<Deps, "store" | "ownerKeys">, before: Card, raw: unknown, to: { project: string | null; session: string | null }, change: () => void): void {
+  const signed = signedParts(raw, false);
+  if (signed) mustVerify({ id: before.id, verb: before.verb, ...to, text: before.text, created: before.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+  change();
+  const after = d.store.get(before.id);
+  if (signed) d.store.resign(after.id, signed);
+  else if (before.sig && (after.project !== before.project || after.session !== before.session)) d.store.resign(after.id, null);
 }
 
 function textOf(raw: unknown): string {
@@ -547,22 +591,48 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "followup" && write) {
-      const card = await d.loop.followUp(seg[2], textOf(await body(req)));
-      return json({ card, thread: d.store.thread(card.id) });
+      const raw = await body(req);
+      const signed = signedParts(raw, true);
+      if (!signed) {
+        const card = await d.loop.followUp(seg[2], textOf(raw));
+        return json({ card, thread: d.store.thread(card.id) });
+      }
+      // A signed follow-up signs the card it is on and where that card went, so it reads as the owner's only there.
+      const text = signedText(raw);
+      const card = d.store.get(seg[2]);
+      mustVerify({ id: signed.id, verb: "followup", parent: card.id, ...replyScope(card), text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+      d.store.useNonce(signed.nonce, signed.id);
+      const moved = await d.loop.followUp(card.id, text, signed as SignedReply);
+      return json({ card: moved, thread: d.store.thread(moved.id) });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "edit" && write) {
-      // A signature covers the card as it was written, so a signed card is sent as it is or withdrawn.
-      if (d.store.get(seg[2]).sig) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
       const b = await body(req);
+      const before = d.store.get(seg[2]);
+      const signed = signedParts(b, false);
+      // A signature covers the card as it was written, so a signed card is rewritten only with a fresh signature
+      // over the new words (a paired page sends one), or it is sent as it is or withdrawn.
+      if (before.sig && !signed) throw new HttpError(409, "signed", "a signed card cannot be rewritten; withdraw it and write a new one");
+      if (signed && before.state === "draft") throw new HttpError(422, "bad_signature", "a draft is signed when it is sent");
       if (d.loop.sending.has(seg[2])) throw new HttpError(409, "bad_move", "this card is going out to an agent right now and cannot be changed");
-      const card = d.store.edit(seg[2], parseEdit(b, d.lanes ?? DEFAULT_LANES), writerOf(req, d.hosts, b));
+      const patch = parseEdit(b, d.lanes ?? DEFAULT_LANES);
+      if (signed) {
+        const next = { id: before.id, verb: patch.verb ?? before.verb, project: patch.project === undefined ? before.project : patch.project, session: patch.session === undefined ? before.session : patch.session, text: patch.text ?? before.text };
+        mustVerify({ ...next, created: before.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+      }
+      const card = d.store.edit(seg[2], patch, writerOf(req, d.hosts, b));
+      if (signed) d.store.resign(card.id, signed);
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });
     }
 
     if (seg[1] === "cards" && seg[2] && seg[3] === "send" && write) {
+      // A paired page signs a draft as it sends it, over the words and place the desk holds.
+      const signed = signedParts(await body(req, true), false);
+      const draft = d.store.get(seg[2]);
+      if (signed) mustVerify({ id: draft.id, verb: draft.verb, project: draft.project, session: draft.session, text: draft.text, created: draft.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
       d.store.move(seg[2], "captured");
+      if (signed) d.store.resign(seg[2], signed);
       await d.loop.tick();
       return json({ card: d.store.get(seg[2]) });
     }
@@ -606,9 +676,11 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         if (d.loop.sending.has(card.id) || d.loop.followingUp(card.id)) throw new HttpError(409, "sending", "this card is going out to an agent right now and cannot be moved");
       }
       if (seg[3] === "move") {
-        const moved = d.store.refile(card.id, where);
+        // A card not yet sent goes to the new place with no session; one already out is only filed there.
+        if (card.state === "captured" || card.state === "held") reaim(d, card, b, { project: where, session: null }, () => d.store.refile(card.id, where));
+        else d.store.refile(card.id, where);
         await d.loop.tick();
-        return json({ card: d.store.get(moved.id) });
+        return json({ card: d.store.get(card.id) });
       }
       const copy = await takeCard(d, { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where, lane: card.lane }, writerOf(req, d.hosts, b), { laneFallback: true });
       return json(copy);
@@ -622,7 +694,9 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         throw new HttpError(400, "bad_card", "project must be an absolute folder path");
       }
       if (session !== undefined && session !== null && typeof session !== "string") throw new HttpError(400, "bad_card", "session must be a session name");
-      d.store.retarget(seg[2], { project: project as string | null | undefined, session: session as string | null | undefined });
+      const before = d.store.get(seg[2]);
+      const to = { project: project === undefined ? before.project : (project as string | null), session: session === undefined ? before.session : (session as string | null) };
+      reaim(d, before, b, to, () => d.store.retarget(seg[2] as string, to));
       await d.loop.tick();
       return json({ card: d.store.get(seg[2]) });
     }
@@ -692,12 +766,19 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     }
 
     if (seg[1] === "inbound" && seg[2] && seg[3] === "reply" && write) {
-      const text = textOf(await body(req));
+      const raw = await body(req);
+      const signed = signedParts(raw, true);
+      const text = signed ? signedText(raw) : textOf(raw);
       // Only a question that was really put to the owner can be answered here.
       const asked = d.store.findInbound(seg[2]);
       if (!asked) throw new HttpError(404, "not_found", `no question ${seg[2]} is waiting for an answer`);
       if (asked.answered) throw new HttpError(409, "bad_move", "that question has already been answered");
-      await d.bus.reply(seg[2], text);
+      // A signed answer names the question it answers and the agent who asked it, so it reads as the owner's only to that agent.
+      if (signed) {
+        mustVerify({ id: signed.id, verb: "answer", parent: asked.msgId, project: null, session: asked.from, text, created: signed.created, expires: signed.expires, nonce: signed.nonce }, signed.sig, d.ownerKeys);
+        d.store.useNonce(signed.nonce, signed.id);
+      }
+      await d.loop.answer(asked, text, signed ?? undefined);
       d.store.markInboundAnswered(seg[2]);
       return json({ ok: true });
     }
