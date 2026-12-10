@@ -1983,6 +1983,17 @@ def redesign_notes(url, browser):
     row("a held card refiled to another place while the picker was open is left, and the toast says it moved, not that an agent took it (Z4)",
         posts_to(mode, "cards/f7/move") == [] and f"Left 1 card where it is: {ref(two_held, 'f7')} (it moved to another place)." in said and "an agent took it" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-2:], said))
     ctx.close()
+    # A card that expires after the page's last poll still draws as held; the desk refuses its move as changed, and the
+    # follow-up read of the card is what says it expired.
+    lapsed = copy.deepcopy(two_held)
+    lapsed["cards"]["cards"] = [{**c, "state": "expired", "reason": None} if c["id"] == "f7" else c for c in lapsed["cards"]["cards"]]
+    ctx, page, mode = picked(two_held)
+    mode["desk"] = lapsed
+    pick_a(page)
+    said = page.locator("#fd-sent").inner_text()
+    row("a held card that expired after the last poll is left, and the toast says it expired, not that it changed (Z4)",
+        f"Left 1 card where it is: {ref(two_held, 'f7')} (it expired)." in said and "it changed" not in said and "Moved 1 card to alpha." in said, (mode["posts"][-3:], said))
+    ctx.close()
     for scheme in ("dark", "light"):
         ctx, page, mode, errors = open_page(browser, url, data=four, scheme=scheme)
         page.wait_for_timeout(300)

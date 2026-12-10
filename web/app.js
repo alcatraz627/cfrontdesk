@@ -1280,11 +1280,13 @@ function moveAll(drawn, to) {
         continue;
       }
       if ((now.card.project || '') !== (it.card.project || '')) { skip(ELSEWHERE); continue; }
-      if (!readsAgree(now, version)) { skip(CHANGED); await loadThread(it.card.id); continue; }
+      // A card changed since the page last read it may have expired in that time; the follow-up read says which.
+      const changed = async () => { const fresh = await loadThread(it.card.id); skip(fresh && fresh.card && fresh.card.state === 'expired' ? EXPIRED : CHANGED); };
+      if (!readsAgree(now, version)) { await changed(); continue; }
       try { await api('/api/cards/' + it.card.id + '/move', { project: to.project, version }); moved += 1; } catch (e) {
         if (e.code !== 'changed' && e.code !== 'sending') throw e;
-        skip(e.code === 'sending' ? GOING_OUT : CHANGED);
-        await loadThread(it.card.id);
+        if (e.code === 'changed') await changed();
+        else { skip(GOING_OUT); await loadThread(it.card.id); }
       }
     }
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
