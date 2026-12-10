@@ -2359,7 +2359,7 @@ document.addEventListener('pointerdown', (e) => { if (e.target instanceof Elemen
 window.addEventListener('resize', fitBar);
 if (document.fonts) document.fonts.ready.then(fitBar);
 // Text size and colour mode change what fits, from whichever control set them, so either one re-fits the bar at once.
-new MutationObserver(() => { applyWidths(); fitBar(); markClipped(document); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-size', 'data-theme'] });
+new MutationObserver(() => { applyWidths(); fitBar(); markClipped(document); syncHandles(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-size', 'data-theme'] });
 $('fd-keys').addEventListener('click', () => { state.showKeys = !state.showKeys; state.showPlaces = false; drawAll(); });
 $('fd-settings-btn').addEventListener('click', openSettings);
 // Quiet movement when the owner moves across: a view slides in from the side it lies on, and the next card from the right.
@@ -2488,7 +2488,12 @@ function syncHandles() {
     hd.hidden = !show;
     if (!show) continue;
     hd.style.left = (p.side === 'left' ? r.right : r.left) - 4 + 'px';
-    hd.setAttribute('aria-valuenow', String(Math.round(r.width)));
+    // The range read out is the one a drag or the arrows can reach, in the width setWidth stores: the narrowest
+    // grows with the text, and the widest stops where the list column still fits.
+    const w = outer(el);
+    hd.setAttribute('aria-valuemin', String(least(p)));
+    hd.setAttribute('aria-valuemax', String(Math.round(Math.max(least(p), Math.min(p.max, w + middleSpare())))));
+    hd.setAttribute('aria-valuenow', String(Math.round(w)));
   }
 }
 let drag = null;
@@ -2502,7 +2507,7 @@ function Handles() {
       const grow = (e.key === 'ArrowRight') === (p.side === 'left');
       setWidth(id, outer(p.el()) + (grow ? 1 : -1) * (e.shiftKey ? 48 : 16));
     };
-    return html`<div ref=${(el) => { if (el) handles[id] = el; }} key=${id} class="fd-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label=${p.label} aria-valuemin=${String(p.min)} aria-valuemax=${String(p.max)} data-tip="Drag to resize, double-click to reset" data-resize=${id}
+    return html`<div ref=${(el) => { if (el) handles[id] = el; }} key=${id} class="fd-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label=${p.label} data-tip="Drag to resize, double-click to reset" data-resize=${id}
       onPointerDown=${down} onPointerMove=${(e) => { if (drag && drag.id === id) setWidth(id, drag.w + (p.side === 'left' ? 1 : -1) * (e.clientX - drag.x)); }} onPointerUp=${end} onPointerCancel=${end} onDblClick=${() => setWidth(id, null)} onKeyDown=${keys}></div>`;
   });
 }

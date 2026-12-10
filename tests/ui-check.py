@@ -2108,6 +2108,39 @@ def edge_notes(url, browser):
     row("panes widened at Small text give way when the text goes Large, so the capture box still fits", not stray, stray)
     ctx.close()
 
+    # Each pane separator reads out the range its arrows can reach: pushed all the way, its value is its minimum or maximum.
+    SEP = "(id) => { const h = document.querySelector(`[data-resize='${id}']`); return ['aria-valuenow', 'aria-valuemin', 'aria-valuemax'].map((a) => Number(h.getAttribute(a))); }"
+    narrow_key = dict(rail="Shift+ArrowLeft", detail="Shift+ArrowRight")
+    wide_key = dict(rail="Shift+ArrowRight", detail="Shift+ArrowLeft")
+    got = {}
+    for size in ("sm", "lg"):
+        ctx, page, mode, errors = open_page(browser, url, width=1440, height=900, size=size)
+        page.wait_for_timeout(300)
+        for pane in ("rail", "detail"):
+            page.locator(f"[data-resize='{pane}']").focus()
+            for _ in range(20):
+                page.keyboard.press(narrow_key[pane])
+            low = page.evaluate(SEP, pane)
+            for _ in range(20):
+                page.keyboard.press(wide_key[pane])
+            high = page.evaluate(SEP, pane)
+            got[(size, pane)] = (low, high, abs(low[0] - low[1]) <= 1 and abs(high[0] - high[2]) <= 1 and low[1] < high[2])
+        if size == "sm":
+            # Narrowed at Small, then Large: the minimum read out grows with the text, and the pane is held to it.
+            page.locator("[data-resize='detail']").focus()
+            for _ in range(20):
+                page.keyboard.press(narrow_key["detail"])
+            before = page.evaluate(SEP, "detail")
+            page.locator("[data-resize='detail']").blur()
+            page.keyboard.press(",")
+            page.locator(".fd-settings [data-setting='size'] [data-pick='lg']").click()
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+            after = page.evaluate(SEP, "detail")
+            got[("sm then lg", "detail")] = (before, after, after[1] > before[1] and abs(after[0] - after[1]) <= 1)
+        ctx.close()
+    row("each pane separator, pushed all the way at Small and Large text, reads its real minimum and maximum, and a text size change moves the minimum with it", all(v[2] for v in got.values()), got)
+
     # The pane's drawn-reply record outlives progress updates; only leaving the card clears it.
     saved = THREADS["r1"]
     for leave in ("another card", "Escape"):
