@@ -100,6 +100,8 @@ const state = {
   showPlaces: false,
   data: null,
   threads: {},
+  // The card's version as each thread read gave it, kept beside that thread so a close names the card the pane drew.
+  threadVersions: {},
   extras: {},
   found: null,
   journals: {},
@@ -273,14 +275,17 @@ function placeName(place) {
 function buildItems() {
   const d = state.data;
   if (!d) return [];
-  const last = new Map(d.waiting.replies.map((r) => [r.card.id, r.last]));
+  const answered = new Map(d.waiting.replies.map((r) => [r.card.id, r]));
   const cards = [...d.cards, ...d.closed].map((card) => {
     const stage = stageOf(card);
-    const reply = last.get(card.id) || null;
+    const waiting = answered.get(card.id);
+    const reply = waiting ? waiting.last : null;
     const key = 'card:' + card.id;
     const mark = key + ':' + (reply ? reply.msgId : '');
     // An answer whose reply the list does not have yet cannot have been read, whatever marks exist for the card.
-    return { key, type: 'card', card, stage, kind: kindOf(card.verb), text: card.text, project: card.project, withWho: who(card), ts: card.updated, reply, unread: stage === 'answered' && !(reply && seen.has(mark)), mark };
+    // The row draws its answer from the waiting list, so its version is the one that list read gave, which matches that answer.
+    const version = waiting ? waiting.card.version : card.version;
+    return { key, type: 'card', card, stage, kind: kindOf(card.verb), text: card.text, project: card.project, withWho: who(card), ts: card.updated, reply, version, unread: stage === 'answered' && !(reply && seen.has(mark)), mark };
   });
   const asks = d.waiting.asks.map((a) => ({ key: 'ask:' + a.msgId, type: 'ask', ask: a, stage: 'asked', kind: KINDS[1], text: a.body, project: null, withWho: a.from, ts: a.ts, reply: null, unread: !seen.has('ask:' + a.msgId), mark: 'ask:' + a.msgId }));
   return [...asks, ...cards];
@@ -422,30 +427,43 @@ function keepUnread(it) {
   state.keep.add(it.key);
   if (next) select(next); else { deselect(); drawAll(); }
 }
+// The open pane draws a card from its last thread read, even when a newer list has come in; until a read with messages
+// arrives it draws what the row knows, as does any card not open.
+const paneDraws = (it) => state.sel === it.key && state.threadVersions[it.card.id] !== undefined && (state.threads[it.card.id] || []).some((e) => e.kind !== 'notice');
 // The reply this page showed the owner for a card: the one the open pane drew, else the one its row shows, else none.
-const shownReply = (it) => drawn.get(it.key) || (it.reply && it.reply.msgId) || null;
-// Every close the page sends goes through here, and always names what the owner was shown: a reply id, or null for
-// no reply. The desk refuses when a newer reply has come in, the card went back to its agent, or a message on it is
-// still going out, so nothing closes over an answer the owner has not seen. Close all passes the reply it was armed on.
-// A withdraw says so: it takes back an ask in any state, so a card back with its agent is no reason to refuse it.
-async function closeCard(it, { seen, withdraw } = {}) {
-  const named = seen === undefined ? shownReply(it) : seen;
-  const body = withdraw ? { seen: named, intent: 'withdraw' } : { seen: named };
-  try { return await api('/api/cards/' + it.card.id + '/close', body); } catch (e) { e.seen = named; throw e; }
+const shownReply = (it) => paneDraws(it) ? drawn.get(it.key) || null : (it.reply && it.reply.msgId) || null;
+// The version of the card as the owner's screen drew it: the pane's thread read, else the row's.
+const drawnVersion = (it) => paneDraws(it) ? state.threadVersions[it.card.id] : it.version;
+// Every close the page sends goes through here and names the version of the card as drawn. The desk refuses when the
+// card has changed since (a reply, a follow-up, a move: anything) or a message on it is still going out, so nothing
+// closes over what the owner has not seen. Close all passes the version it was armed on.
+async function closeCard(it, version = drawnVersion(it)) {
+  const shown = shownReply(it);
+  // An answered card whose answer this page never drew has no version to name: the list that said it is answered is
+  // ahead of what was drawn. It is refused here as the desk would refuse a card that changed.
+  if (it.stage === 'answered' && !shown) throw Object.assign(new Error('the answer is not drawn yet'), { status: 409, code: 'changed', shown });
+  try { return await api('/api/cards/' + it.card.id + '/close', { version }); } catch (e) { e.shown = shown; throw e; }
 }
-// Why the desk kept a card open, in the toast's words.
-const notClosedWhy = (it, e) => e.code === 'newer_reply' ? (e.seen === null ? 'An answer came in.' : 'A newer reply came in.')
-  : e.code === 'not_answered' ? refWord(it.card) + ' is back with ' + (target(it.card) || 'its agent') + '.'
-  : e.code === 'sending' ? 'A message is still going out.'
-  : e.message.replace(/\.?$/, '.');
-// A refused close leaves the card open and reads its thread again. When the open pane is on it, the newest reply
-// leads there, ahead of any progress note, so the owner sees what came in and the next close names it.
+// Why the desk kept a card open, in the toast's words. A card that changed has just been read again, so the toast
+// says what changed: the card back with its agent, an answer or a newer reply, or only that it changed.
+function notClosedWhy(it, e, fresh) {
+  if (e.code === 'sending') return 'A message is still going out.';
+  if (e.code !== 'changed') return e.message.replace(/\.?$/, '.');
+  if (fresh && fresh.card && it.stage === 'answered' && fresh.card.state !== 'answered') return refWord(it.card) + ' is back with ' + (target(fresh.card) || 'its agent') + '.';
+  const newest = fresh ? [...fresh.thread].reverse().find((x) => x.kind === 'reply') : null;
+  if (newest && newest.msgId !== e.shown) return e.shown ? 'A newer reply came in.' : 'An answer came in.';
+  return refWord(it.card) + ' changed.';
+}
+// A refused close leaves the card open and reads it again. When the open pane is on it, the newest reply leads
+// there, ahead of any progress note, so the owner sees what came in before closing again. Returns the fresh read.
+async function reread(it) {
+  const fresh = await loadThread(it.card.id);
+  if (state.sel === it.key && !state.replyLeads) { state.replyLeads = true; paint(); }
+  return fresh;
+}
 async function refused(it, e, word) {
-  flash(word + ' ' + notClosedWhy(it, e), true);
-  await loadThread(it.card.id);
-  if (state.sel !== it.key || state.replyLeads) return;
-  state.replyLeads = true;
-  paint();
+  const fresh = e.code === 'changed' || e.code === 'sending' ? await reread(it) : null;
+  flash(word + ' ' + notClosedWhy(it, e, fresh), true);
 }
 function done(it) {
   const next = nextNeeding(it);
@@ -471,7 +489,7 @@ function withdraw(it) {
   state.armed = null;
   // Arming takes seconds, and an answer can land in them: the desk then refuses, and the card shows the answer.
   act(async () => {
-    try { await closeCard(it, { withdraw: true }); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
+    try { await closeCard(it); } catch (e) { if (e.status !== 409) throw e; await refused(it, e, 'Not withdrawn.'); }
   });
 }
 async function loadThread(id) {
@@ -481,9 +499,11 @@ async function loadThread(id) {
     // Each poll reads the open card's thread again; the pane is redrawn only when it changed.
     const same = JSON.stringify([state.threads[id], state.extras[id]]) === JSON.stringify([r.thread, extras]);
     state.threads[id] = r.thread;
+    state.threadVersions[id] = r.card ? r.card.version : undefined;
     state.extras[id] = extras;
     if (state.sel === 'card:' + id && !same) paint();
-  } catch (e) { /* shown on the next refresh */ }
+    return r;
+  } catch (e) { return null; /* shown on the next refresh */ }
 }
 
 // writing with structure: markdown, card numbers, files
@@ -1151,8 +1171,9 @@ function markAllRead(list) {
 // Arming is the exact list of (card, reply) pairs the second press would close, in this place. Every draw rebuilds
 // that list from what is on screen, and any difference (a card in or out, a newer reply on one, another place,
 // another view) ends the arming for good, as do five seconds. The second press closes only the armed pairs.
-const closePairs = (list) => list.map((it) => [it.card.id, it.reply ? it.reply.msgId : '']);
-const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + closePairs(list).map((p) => p.join('=')).sort().join(',');
+// What Close all is armed on: each read card, the reply its row shows, and the version the row drew.
+const closePairs = (list) => list.map((it) => [it.card.id, it.reply ? it.reply.msgId : '', it.version]);
+const closeScope = (list) => 'close-all:' + (state.filter || '') + ':' + closePairs(list).map(([id, msgId]) => id + '=' + msgId).sort().join(',');
 const readShown = () => visible(buildItems()).filter((it) => groupOf(it) === 'read');
 const closeArmed = () => typeof state.armed === 'string' && state.armed.startsWith('close-all:');
 let armedFor = 0;
@@ -1179,17 +1200,17 @@ function closeAll(list) {
     let n = 0;
     let skipped = 0;
     const failed = [];
-    for (const [id, msgId] of pairs) {
+    for (const [id, msgId, version] of pairs) {
       // A newer reply that lands while the closes are going out leaves its card open and new, and is counted.
       const it = findItem('card:' + id);
       if (!it || !it.reply || it.reply.msgId !== msgId || groupOf(it) !== 'read') { skipped += 1; continue; }
-      try { await closeCard(it, { seen: msgId }); n += 1; } catch (e) { failed.push([it, e]); }
+      try { await closeCard(it, version); n += 1; } catch (e) { e.shown = msgId || null; failed.push([it, e]); }
     }
     // The toast accounts for every armed card: closed, refused by the desk, or skipped because it changed.
     const cards = (k) => k + (k === 1 ? ' card' : ' cards');
     const said = [];
     if (n) said.push('Closed ' + cards(n) + '.');
-    if (failed.length) { const [it, e] = failed[failed.length - 1]; said.push('Not closed: ' + cards(failed.length) + '. ' + notClosedWhy(it, e)); }
+    if (failed.length) { const [it, e] = failed[failed.length - 1]; said.push('Not closed: ' + cards(failed.length) + '. ' + notClosedWhy(it, e, await loadThread(it.card.id))); }
     if (skipped) said.push('Left open: ' + cards(skipped) + ' that changed.');
     if (said.length) flash(said.join(' '), !!(failed.length || skipped));
   });
