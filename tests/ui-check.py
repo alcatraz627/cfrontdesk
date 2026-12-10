@@ -2604,39 +2604,97 @@ def edge_notes(url, browser):
         (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
     ctx.close()
 
-    # Reload throws away what the page held, so the words not yet sent wait in storage and come back into the same card's
-    # box: a follow-up under its card, and the text in an open editor.
-    kept = {}
-    for scheme in ("dark", "light"):
-        ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
-        page.wait_for_timeout(300)
-        page.locator(".fd-row[data-sel='card:f2']").click()
-        page.wait_for_timeout(300)
-        page.locator("#fd-detail textarea[data-draft='detail']").fill("A follow-up written before the upgrade")
-        page.locator(".fd-row[data-sel='card:f4']").click()
-        page.wait_for_timeout(300)
-        page.locator("#fd-detail textarea[data-draft='edit:f4']").fill("An edit made before the upgrade")
-        mode["build"] = "c9d8e7f6a5b4"
-        page.locator("#fd-text").fill("Written on an old page")
-        page.locator("#fd-send").click()
-        page.wait_for_timeout(500)
-        shot(page, f"reload-keeps-words-prompt-{scheme}-1440", full=False)
-        page.locator("#fd-sent [data-act='reload']").click()
+    # Every box the owner writes in keeps its words in storage as they are typed and gives them back when it opens for
+    # the same card or place: after a reload, and after a second reload with the box never opened in between. Only
+    # sending, saving or discarding ends them. One row walks every box; a second row holds the list to the page's source,
+    # so a box added without a place in this walk fails there.
+    def reload_page(page):
+        page.reload()
         page.wait_for_selector(".fd-row")
         page.wait_for_timeout(300)
-        page.locator(".fd-row[data-sel='card:f2']").click()
+
+    def open_row(sel):
+        def go(page):
+            page.locator(f".fd-row[data-sel='{sel}']").click()
+            page.wait_for_timeout(250)
+        return go
+
+    def open_proposal(page):
+        open_row("card:r1")(page)
+        page.locator("#fd-detail .fd-morebtn").click()
+        page.locator(".fd-more-menu [data-act='proposal']").click()
+        page.wait_for_selector("#fd-detail [data-proposal]")
         page.wait_for_timeout(300)
-        back_reply = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
-        shot(page, f"reload-keeps-words-followup-{scheme}-1440", full=False)
-        page.locator(".fd-row[data-sel='card:f4']").click()
-        page.wait_for_timeout(300)
-        back_edit = page.locator("#fd-detail textarea[data-draft='edit:f4']").input_value()
-        shot(page, f"reload-keeps-words-editor-{scheme}-1440", full=False)
-        left = page.evaluate("localStorage.getItem('fd-words-before-reload')")
-        kept[scheme] = (back_reply == "A follow-up written before the upgrade" and back_edit == "An edit made before the upgrade" and left is None, back_reply, back_edit, left)
-        ctx.close()
-    row("after Reload the follow-up and the open editor's words come back in their own card's box, and are not kept again",
-        all(v[0] for v in kept.values()), kept)
+        if page.locator("#fd-detail [data-proposal='pick']").count():
+            page.wait_for_selector("#fd-detail [data-proposal='pick'] [role=radio]")
+            page.locator("#fd-detail [data-proposal] [role=radio]", has_text="sonnet").click()
+            page.locator("#fd-detail [data-act='proposal-draft']").click()
+            page.wait_for_selector("#fd-detail [data-proposal='edit']")
+
+    def open_manager_name(page):
+        page.locator(".fd-manage").click()
+        page.wait_for_selector("#fd-detail [data-place-row]")
+        page.locator(f"#fd-detail [data-place-row='{B}'] .fd-placerow-name").click()
+
+    def open_picker_name(page):
+        page.locator("#fd-place").click()
+        page.locator(f".fd-picker [data-pick='{B}']").hover()
+        page.locator(f".fd-picker [data-pick='{B}'] .fd-pick-edit").click()
+
+    def open_capture(page):
+        pass
+
+    boxes = [
+        dict(name="scratch", key="fd-scratch", open=open_capture, fields=[("#fd-text", "A card written before the page was reloaded")], clear=lambda p: p.locator("#fd-send").click()),
+        dict(name="answer", key="fd-draft:answer:m20", open=open_row("ask:m20"), fields=[("#fd-detail textarea[data-keeps='answer']", "Yes, delete it, nothing reads that folder")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="followup", key="fd-draft:followup:f2", open=open_row("card:f2"), fields=[("#fd-detail textarea[data-keeps='followup']", "A follow-up written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="edit", key="fd-draft:edit:f4", open=open_row("card:f4"), fields=[("#fd-detail textarea[data-keeps='edit']", "An edit made before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-actions button", has_text="Save").click(), frame="editor"),
+        dict(name="proposal", key="fd-draft:proposal:r1", open=open_proposal, fields=[("[data-draft='prop-title:r1']", "A title changed before the page was reloaded"), ("[data-draft='prop-body:r1']", "A body changed before the page was reloaded")], clear=lambda p: p.locator("#fd-detail [data-act='proposal-file']").click(), frame="proposal"),
+        dict(name="place-name (manager)", key=f"fd-draft:place-name:{B}", open=open_manager_name, fields=[("#fd-detail .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
+        dict(name="place-name (picker)", key=f"fd-draft:place-name:{B}", open=open_picker_name, fields=[(".fd-picker .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
+    ]
+    kept = {}
+    for scheme in ("dark", "light"):
+        for box in boxes:
+            ctx, page, mode, errors = open_page(browser, url, scheme=scheme)
+            page.wait_for_timeout(300)
+            stored_raw = lambda: page.evaluate("k => localStorage.getItem(k)", box["key"]) or ""
+            words = box["fields"][0][1]
+            want = [t for _, t in box["fields"]]
+            try:
+                box["open"](page)
+                for sel, text in box["fields"]:
+                    page.locator(sel).fill(text)
+                wrote = words in stored_raw()
+                reload_page(page)
+                box["open"](page)
+                once = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                reload_page(page)
+                reload_page(page)
+                box["open"](page)
+                twice = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                if box.get("frame"):
+                    shot(page, f"drafts-{box['frame']}-after-two-reloads-{scheme}-1440", full=False)
+                # A box that comes back empty has nothing to send, so its own button is not pressed.
+                if twice == want:
+                    box["clear"](page)
+                    page.wait_for_timeout(400)
+                gone = words not in stored_raw()
+                kept[f"{box['name']} ({scheme})"] = (wrote and once == want and twice == want and gone, wrote, once, twice, gone)
+            except Exception as e:
+                kept[f"{box['name']} ({scheme})"] = (False, repr(e)[:160])
+            ctx.close()
+    row("every box keeps typed words through a reload and a second reload, gives them back when it opens, and loses them only when they are sent, saved or discarded",
+        all(v[0] for v in kept.values()), {k: v for k, v in kept.items() if not v[0]} or sorted(kept))
+
+    # The list of boxes above is the page's list: every box in the source is on the drafts store (data-keeps) or is a
+    # find field (data-find), and the names it keeps are exactly the ones walked above.
+    source = (ROOT / "web" / "app.js").read_text() + (ROOT / "web" / "index.html").read_text()
+    tags = [t for t in re.findall(r"<(?:textarea|input)\b[^>]*", source) if not re.search(r'type="(?:file|hidden)"', t)]
+    unnamed = [t[:60] for t in tags if "data-keeps" not in t and "data-find" not in t]
+    named = set(re.findall(r'data-keeps="([^"]+)"', source)) | set(re.findall(r'<\$\{ReplyBox\} box="([^"]+)"', source))
+    row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
+        len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
 
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
