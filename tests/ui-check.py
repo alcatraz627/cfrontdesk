@@ -2826,6 +2826,35 @@ def edge_notes(url, browser):
     row("a save, a send or a filing that comes back late clears only the words it carried, and newer words survive a reload",
         all(v[0] for v in late.values()), late)
 
+    # A page from before the drafts store left unsent words under one key, by card, when its Reload was pressed. The
+    # next load moves them into the drafts store, hands them back in their own boxes, and deletes the old key.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    page.evaluate("""localStorage.setItem('fd-words-before-reload', JSON.stringify({replies: {'card:f2': 'A follow-up from the old page', 'ask:m20': 'An answer from the old page'}, edits: {f4: 'An edit from the old page'}}))""")
+    reload_page(page)
+    open_row("card:f2")(page)
+    seen_follow = page.locator(follow_box).input_value()
+    open_row("card:f4")(page)
+    seen_edit = page.locator("#fd-detail textarea[data-keeps='edit']").input_value()
+    open_row("ask:m20")(page)
+    seen_answer = page.locator("#fd-detail textarea[data-keeps='answer']").input_value()
+    left_key = page.evaluate("localStorage.getItem('fd-words-before-reload')")
+    row("words kept under the old reload key come back in their own boxes and the key is deleted",
+        (seen_follow, seen_edit, seen_answer, left_key) == ("A follow-up from the old page", "An edit from the old page", "An answer from the old page", None), (seen_follow, seen_edit, seen_answer, left_key))
+    ctx.close()
+
+    # Cards saved as drafts in a batch cut short by the upgrade are counted as saved, not sent.
+    ctx, page, mode, errors = open_page(browser, url)
+    page.wait_for_timeout(300)
+    mode["upgrade_after"] = 1
+    page.locator("#fd-text").fill("One\n---\nTwo\n---\nThree")
+    page.locator("#fd-draft").click()
+    page.wait_for_timeout(500)
+    said = toast(page)
+    row("a batch saved as drafts and cut short says how many were saved, not sent",
+        said.split("\n")[0] == "1 of 3 saved. 2 still in the box. Reload to save the rest.", said)
+    ctx.close()
+
     # A close while a message on the card is still going out is refused, and the card stays open.
     ctx, page, mode, errors = open_page(browser, url, sending={"r1"})
     page.wait_for_timeout(300)

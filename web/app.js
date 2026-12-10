@@ -130,6 +130,22 @@ window.addEventListener('storage', (e) => {
   else if (mine) { try { localStorage.setItem(e.key, mine); } catch (err) { /* private mode */ } }
   for (const onGone of draftWatchers.get(e.key) || []) onGone(e.oldValue);
 });
+// Words kept by a page from before the drafts store, waiting in storage under one key by card, move into the store.
+(() => {
+  let old;
+  try { old = JSON.parse(localStorage.getItem('fd-words-before-reload') || 'null'); } catch (e) { return; }
+  if (!old || typeof old !== 'object') return;
+  const move = (box, id, text) => typeof text !== 'string' || !text.trim() || draftRead(box, id) || draftWrite(box, id, text);
+  const moved = [];
+  for (const [key, text] of Object.entries(old.replies || {})) {
+    const m = /^(ask|card):(.+)$/.exec(key);
+    if (m) moved.push(move(m[1] === 'ask' ? 'answer' : 'followup', m[2], text));
+  }
+  for (const [id, text] of Object.entries(old.edits || {})) moved.push(move('edit', id, text));
+  // The old key goes only once every word in it is in the store; storage that is full keeps it for the next load.
+  if (moved.every((ok) => ok !== false)) { try { localStorage.removeItem('fd-words-before-reload'); } catch (e) { /* private mode */ } }
+})();
+
 const state = {
   view: stored('fd-view', 'list'),
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
@@ -771,8 +787,9 @@ async function submit(asDraft) {
     } catch (e) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
       // A desk newer than this page refuses with `reload`; with some gone, the toast counts what went and what is still in the box.
-      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' sent. ' + (all.length - done) + ' still in the box.', 'send the rest'); }
-      else flash((done ? done + ' of ' + all.length + ' sent. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
+      const went = asDraft ? 'saved' : 'sent';
+      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' ' + went + '. ' + (all.length - done) + ' still in the box.', (asDraft ? 'save' : 'send') + ' the rest'); }
+      else flash((done ? done + ' of ' + all.length + ' ' + went + '. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
     saveScratch(box.value);
     refresh();
