@@ -584,6 +584,29 @@ describe("drafts", () => {
     expect(m.body).toContain("first try, fixed");
   });
 
+  test("a backlog card waits until it is sent, and a waiting card can be parked and released", async () => {
+    await rig.session("worker", A);
+    const b = await rig.post("/api/cards", { id: "b1", verb: "task", text: "later", session: "worker", backlog: true });
+    expect([b.json.card.state, b.json.card.backlog]).toEqual(["draft", true]);
+    await rig.app.loop.tick();
+    expect(await inbox("worker")).toHaveLength(0);
+    const out = await rig.post("/api/cards/b1/send", {});
+    expect(["routed", "delivered"]).toContain(out.json.card.state);
+    expect(out.json.card.backlog).toBe(false);
+    // Once an agent has it, it cannot be parked.
+    expect((await rig.post("/api/cards/b1/backlog", {})).status).toBe(409);
+
+    // Waiting for an agent that is not there, with an expiry: parked, it neither goes out nor expires.
+    await rig.post("/api/cards", { id: "b2", verb: "note", text: "no one home", session: "nobody", expires: Math.floor(Date.now() / 1000) + 1 });
+    expect(rig.app.store.get("b2").state).toBe("held");
+    const parked = await rig.post("/api/cards/b2/backlog", {});
+    expect([parked.json.card.state, parked.json.card.backlog, parked.json.card.expires, parked.json.card.reason]).toEqual(["draft", true, null, null]);
+    // A plain draft can be parked too, and parking twice changes nothing.
+    await rig.post("/api/cards", { id: "b3", verb: "note", text: "half written", draft: true });
+    await rig.post("/api/cards/b3/backlog", {});
+    expect((await rig.post("/api/cards/b3/backlog", {})).json.card.backlog).toBe(true);
+  });
+
   test("a draft records who wrote it: the page, the phone, or a program by the name it gave", async () => {
     const page = await rig.post("/api/cards", { id: "w1", verb: "note", text: "mine", draft: true }, { "x-frontdesk": "1", origin: new URL(rig.app.url).origin });
     expect(page.json.card.writtenBy).toMatchObject({ via: "dashboard", by: null });
@@ -973,6 +996,17 @@ describe("guards the review asked for", () => {
     const cross = await fetch(`${url}/api/cards`, { method: "POST", headers: { "x-frontdesk": "1", "content-type": "application/json", origin: "http://evil.example.com" }, body: JSON.stringify({ verb: "note", text: "x" }) });
     expect(cross.status).toBe(403);
     expect((await cross.json()).error.code).toBe("bad_origin");
+  });
+
+  test("the desk's own page at a listed address can send a card, and only through the proxy that serves it", async () => {
+    const send = (origin: string, more: Record<string, string> = {}) =>
+      fetch(`${rig.app.url}/api/cards`, { method: "POST", headers: { "x-frontdesk": "1", "content-type": "application/json", origin, ...more }, body: JSON.stringify({ verb: "note", text: "from the phone" }) });
+    const carried = { "x-forwarded-for": "100.64.0.9" };
+    const ok = await send("http://desk.test:5127", carried);
+    expect(ok.status).toBeLessThan(300);
+    expect((await ok.json()).card.text).toBe("from the phone");
+    expect((await send("http://desk.test:5127")).status).toBe(403);
+    for (const other of ["http://desk.test:5128", "http://desk.test", "https://desk.test:5127", "http://evil.desk.test:5127", "null"]) expect((await send(other, carried)).status).toBe(403);
   });
 
   test("the page's script and the library it imports are served as JavaScript", async () => {

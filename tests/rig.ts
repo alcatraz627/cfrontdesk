@@ -74,6 +74,7 @@ export function makeRig(
   const cfg = loadConfig({
     FRONTDESK_HOME: join(home, "frontdesk"),
     FRONTDESK_IPC_SRC: IPC,
+    FRONTDESK_PAGES: "http://desk.test:5127, not-an-address",
     // Never the owner's real goal records: a path with nothing at it reads as no rows.
     FRONTDESK_GS: join(home, "no-goal-tool"),
     FRONTDESK_IPC_SOCKET: sock,

@@ -19,6 +19,7 @@ import { loadRules, OpenError, openPath, type Opened } from "./open.ts";
 import { Attempts, browserKey, checkLoginPassword, installedKeys, installKey, PairError } from "./pair.ts";
 import { checkDraft, draftProposal, fileProposal, ProposalError, type ProposalConfig } from "./proposals.ts";
 import { verifyRequest, verifySignature, type SignedFields } from "./sign.ts";
+import { cookieFor, tokenOf, UnlockError, type Unlock } from "./unlock.ts";
 
 export const VERSION = "0.1.0";
 
@@ -36,6 +37,11 @@ export interface Deps {
    * DNS name that points at this machine. Empty means any host (tests that predate it).
    */
   hosts: Set<string>;
+  /**
+   * Other addresses the owner opens this desk's page at, such as the one csync serves to their phone. A change
+   * from a page there is accepted only when a proxy on this machine carried it. Unset means none.
+   */
+  pages?: Set<string>;
   /** The files that travel with cards. */
   files: Files;
   /** Whether the puller for the Pi's held cards is on, and why its last round failed if it did. */
@@ -54,6 +60,8 @@ export interface Deps {
   lanes?: Lanes;
   /** How pairing checks the macOS login password. The real check unless a test swaps it. */
   checkPassword?: (password: string) => Promise<boolean>;
+  /** The fingerprint check for the owner's other devices at the tailnet address. Unset means it is switched off. */
+  unlock?: Unlock;
 }
 
 export class HttpError extends Error {
@@ -116,6 +124,7 @@ function parseCard(raw: unknown): NewCard {
       throw new HttpError(422, "bad_signature", "a signed card needs created, expires and nonce");
     }
     if (b.draft === true) throw new HttpError(422, "bad_signature", "a signed card cannot be a draft");
+    if (b.backlog === true) throw new HttpError(422, "bad_signature", "a backlog card is signed when it is sent");
   }
   if (b.lane !== undefined && b.lane !== null && typeof b.lane !== "string") throw new HttpError(400, "bad_lane", "lane must be a lane name");
   return {
@@ -129,6 +138,7 @@ function parseCard(raw: unknown): NewCard {
     nonce: typeof b.nonce === "string" ? b.nonce : null,
     sig: (b.sig as NewCard["sig"]) ?? null,
     draft: b.draft === true,
+    backlog: b.backlog === true,
     // Checked against today's lanes by takeCard, which first looks for a card already taken.
     lane: typeof b.lane === "string" ? b.lane : undefined,
   };
@@ -345,14 +355,15 @@ const MIME: Record<string, string> = {
   ico: "image/x-icon",
 };
 
-function serveFile(webDir: string, pathname: string): Response | null {
+/** `where` tells the page which side it is on, when the desk answers the tailnet at all. */
+function serveFile(webDir: string, pathname: string, where: "mac" | "tailnet" | null): Response | null {
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   const full = normalize(join(webDir, rel));
   if (!full.startsWith(webDir) || !existsSync(full)) return null;
   const ext = full.slice(full.lastIndexOf(".") + 1);
   // The page carries the build it was served from, so it never stamps its writes with a newer one.
   if (rel === "index.html") {
-    const page = readFileSync(full, "utf8").replace("</head>", `<meta name="fd-build" content="${pageBuild(webDir)}">\n</head>`);
+    const page = readFileSync(full, "utf8").replace("</head>", `<meta name="fd-build" content="${pageBuild(webDir)}">\n${where ? `<meta name="fd-where" content="${where}">\n` : ""}</head>`);
     return new Response(page, { headers: { "content-type": MIME.html ?? "text/html; charset=utf-8", "cache-control": "no-cache" } });
   }
   return new Response(Bun.file(full), { headers: { "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": "no-cache" } });
@@ -362,11 +373,38 @@ function serveFile(webDir: string, pathname: string): Response | null {
 function pageBuild(webDir: string | null): string {
   if (!webDir) return "none";
   const hash = new Bun.CryptoHasher("sha256");
-  for (const name of ["index.html", "app.js", "app.css"]) {
+  for (const name of ["index.html", "app.js", "rich.js", "app.css"]) {
     const full = join(webDir, name);
     if (existsSync(full)) hash.update(readFileSync(full));
   }
   return hash.digest("hex").slice(0, 12);
+}
+
+/** The parts of the API the page needs. Anything else, now or later, stays on the Mac. */
+const OVER_TAILNET = new Set(["cards", "files", "health", "inbound", "places", "projects", "proposals", "reads", "recent", "search", "unlock", "waiting"]);
+
+/** The steps of unlocking, which come before there is a session. */
+const TO_UNLOCK = new Set(["/api/unlock/start", "/api/unlock/finish", "/api/unlock/add/start", "/api/unlock/add/finish"]);
+
+/** Refuse a request from the tailnet unless it is the owner's, and a change unless it is also unlocked and from the desk's own page. */
+function guardTailnet(req: Request, path: string, unlock: Unlock): void {
+  if (req.headers.get("tailscale-user-login") !== unlock.at.login) throw new HttpError(403, "not_owner", "Not the owner's login.");
+  const [top, part] = path.split("/").filter(Boolean);
+  if (top === "api" && !OVER_TAILNET.has(part ?? "")) throw new HttpError(403, "not_here", "Only on the Mac.");
+  if (req.method === "GET" || req.method === "HEAD") return;
+  if (req.headers.get("origin") !== unlock.origin) throw new HttpError(403, "bad_origin", "state changes are not accepted from another site");
+  if (req.headers.get("x-frontdesk") !== "1") throw new HttpError(403, "missing_header", "state changes need the x-frontdesk header");
+  if (!TO_UNLOCK.has(path) && !unlock.until(tokenOf(req))) throw new HttpError(401, "locked", "Locked.");
+}
+
+/**
+ * True when `tailscale serve` carried a request that claims to be local. It passes on whatever
+ * Host the device sent and repeats it in X-Forwarded-Host, so a device could otherwise name
+ * 127.0.0.1 and be taken for the Mac itself. The csync agent does not repeat the Host.
+ */
+function servedAsLocal(req: Request): boolean {
+  const h = req.headers;
+  return h.has("tailscale-user-login") || h.has("tailscale-funnel-request") || (h.has("x-forwarded-host") && h.get("x-forwarded-host") === h.get("host"));
 }
 
 export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
@@ -384,10 +422,19 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       sending.delete(nonce);
     }
   };
+  const fromTailnet = (req: Request): boolean => {
+    const host = req.headers.get("host") ?? "";
+    return !!d.unlock && host === d.unlock.at.host && !d.hosts.has(host);
+  };
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
     const seg = path.split("/").filter(Boolean);
+    const far = fromTailnet(req);
+    if (d.unlock && far) guardTailnet(req, path, d.unlock);
+    else if (d.unlock && servedAsLocal(req)) throw new HttpError(403, "bad_host", "this service does not answer to that host name");
+    // An unlocked page on the tailnet is the dashboard; its X-Forwarded-For comes from Tailscale, not from the phone app.
+    const writer = (raw: unknown): Writer => (far ? { via: "dashboard", by: null } : writerOf(req, d.hosts, raw));
     // Every card route answers to the short number (FD-12) as well as the long id,
     // so a person or a CLI can act on the number they see.
     const short = seg[1] === "cards" && seg[2] ? /^FD-(\d{1,9})$/i.exec(seg[2]) : null;
@@ -397,11 +444,12 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       seg[2] = found.id;
     }
     const write = req.method === "POST";
-    if (d.hosts.size) {
+    if (d.hosts.size && !far) {
       const host = req.headers.get("host") ?? "";
       if (!d.hosts.has(host)) throw new HttpError(403, "bad_host", "this service does not answer to that host name");
       const origin = req.headers.get("origin");
-      if (write && origin && !d.hosts.has(origin.replace(/^https?:\/\//, ""))) throw new HttpError(403, "bad_origin", "state changes are not accepted from another site");
+      const ownPage = !!origin && !!d.pages?.has(origin) && req.headers.has("x-forwarded-for");
+      if (write && origin && !ownPage && !d.hosts.has(origin.replace(/^https?:\/\//, ""))) throw new HttpError(403, "bad_origin", "state changes are not accepted from another site");
     }
     if (write && req.headers.get("x-frontdesk") !== "1") throw new HttpError(403, "missing_header", "state changes need the x-frontdesk header");
     // A page names the build it loaded. One from before the desk's last upgrade is asked to reload before it writes,
@@ -417,7 +465,8 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         const ext = kitFile.slice(kitFile.lastIndexOf(".") + 1);
         return new Response(Bun.file(kitFile), { headers: { "content-type": MIME[ext] ?? "text/plain", "cache-control": "no-cache" } });
       }
-      const file = d.webDir ? serveFile(d.webDir, path) : null;
+      const where = !d.unlock ? null : far ? "tailnet" : req.headers.get("x-forwarded-for") ? null : "mac";
+      const file = d.webDir ? serveFile(d.webDir, path, where) : null;
       if (file) return file;
       throw new HttpError(404, "not_found", `nothing at ${path}`);
     }
@@ -464,9 +513,42 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       return json({ keyId, owner });
     }
 
+    // Unlocking from another device, and on the Mac the list of devices that can.
+    if (d.unlock && seg[1] === "unlock") {
+      const unlock = d.unlock;
+      const opened = (token: string | null): Response => {
+        const r = json({ until: unlock.until(token) });
+        r.headers.set("set-cookie", cookieFor(token));
+        return r;
+      };
+      if (far) {
+        if (path === "/api/unlock" && req.method === "GET") return json({ until: unlock.until(tokenOf(req)), devices: unlock.devices().length });
+        if (path === "/api/unlock/lock" && write) {
+          unlock.lock(tokenOf(req));
+          return opened(null);
+        }
+        if (TO_UNLOCK.has(path) && write) {
+          const b = ((await body(req, true)) ?? {}) as Record<string, unknown>;
+          if (path === "/api/unlock/start") return json(unlock.startUnlock());
+          if (path === "/api/unlock/add/start") return json(unlock.startAdd(b.code));
+          return opened(path === "/api/unlock/finish" ? unlock.finishUnlock(b) : unlock.finishAdd(b));
+        }
+        throw new HttpError(403, "not_here", "Only on the Mac.");
+      }
+      // The csync agent carries other devices here under a local name, and they may not hand out codes.
+      if (req.headers.get("x-forwarded-for")) throw new HttpError(403, "not_here", "Only on the Mac.");
+      if (path === "/api/unlock" && req.method === "GET") return json({ host: unlock.at.host, devices: unlock.devices() });
+      if ((path === "/api/unlock/code" || path === "/api/unlock/remove") && write) {
+        if (writer(null).via !== "dashboard") throw new HttpError(403, "not_here", "Only from the page on the Mac.");
+        if (path === "/api/unlock/code") return json(unlock.newCode());
+        unlock.remove(((await body(req)) as { id?: unknown } | null)?.id);
+        return json({ devices: unlock.devices() });
+      }
+    }
+
     if (path === "/api/cards" && write) {
       const b = await body(req);
-      return json(await takeCard(d, b, writerOf(req, d.hosts, b)));
+      return json(await takeCard(d, b, writer(b)));
     }
 
     if (path === "/api/files" && write) {
@@ -643,7 +725,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
         // Checked before the words change, so a refused signature leaves the card as it was.
         if (signed.nonce !== before.nonce) d.store.nonceFree(signed.nonce);
       }
-      const card = d.store.edit(seg[2], patch, writerOf(req, d.hosts, b));
+      const card = d.store.edit(seg[2], patch, writer(b));
       if (signed) d.store.resign(card.id, signed);
       if (card.state !== "draft") await d.loop.tick();
       return json({ card: d.store.get(card.id) });
@@ -662,6 +744,12 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       if (signed) d.store.resign(seg[2], signed);
       await d.loop.tick();
       return json({ card: d.store.get(seg[2]) });
+    }
+
+    // Parked for later: the card waits, unsent, until the owner sends it.
+    if (seg[1] === "cards" && seg[2] && seg[3] === "backlog" && write) {
+      if (d.loop.sending.has(seg[2])) throw new HttpError(409, "sending", "this card is going out to an agent right now");
+      return json({ card: d.store.park(seg[2]) });
     }
 
     if (path === "/api/recent" && req.method === "GET") {
@@ -714,7 +802,7 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       // A paired page names the copy and signs it: the copied words, the new place and no session.
       const signedCopy = signedParts(b, true);
       const copyOf = { verb: card.verb, text: `${card.text}\n\nCopied from FD-${card.ref}.`, project: where, lane: card.lane, ...(signedCopy ? { id: signedCopy.id, session: null, created: signedCopy.created, expires: signedCopy.expires, nonce: signedCopy.nonce, sig: signedCopy.sig } : {}) };
-      const copy = await takeCard(d, copyOf, writerOf(req, d.hosts, b), { laneFallback: true });
+      const copy = await takeCard(d, copyOf, writer(b),{ laneFallback: true });
       return json(copy);
     }
 
@@ -850,12 +938,12 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
     throw new HttpError(404, "not_found", `no route for ${req.method} ${path}`);
   };
 
-  return async (req) => {
+  const answer = async (req: Request): Promise<Response> => {
     try {
       return await route(req);
     } catch (e) {
       if (e instanceof PairError) return json({ error: { code: e.code, message: e.message } }, 400);
-      if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status);
+      if (e instanceof HttpError || e instanceof UnlockError) return json({ error: { code: e.code, message: e.message } }, e.status);
       if (e instanceof ProposalError) {
         const status = e.code === "bad_model" || e.code === "bad_draft" ? 422 : e.code === "gated" ? 429 : 502;
         return json({ error: { code: e.code, message: e.message } }, status);
@@ -870,5 +958,13 @@ export function makeHandler(d: Deps): (req: Request) => Promise<Response> {
       }
       return json({ error: { code: "internal", message: e instanceof Error ? e.message : String(e) } }, 500);
     }
+  };
+  return async (req) => {
+    const res = await answer(req);
+    if (!fromTailnet(req)) return res;
+    // Other pages on the tailnet count as the same site, so the desk refuses to be framed or embedded by them.
+    res.headers.set("content-security-policy", "frame-ancestors 'none'");
+    res.headers.set("cross-origin-resource-policy", "same-origin");
+    return res;
   };
 }

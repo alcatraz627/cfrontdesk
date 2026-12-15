@@ -18,6 +18,7 @@ import { Puller } from "./pull.ts";
 import type { Bus } from "./ipc.ts";
 import { liveSources, type JournalSources } from "./journal.ts";
 import { Loop } from "./loop.ts";
+import { Unlock } from "./unlock.ts";
 
 export interface App {
   store: CardStore;
@@ -36,6 +37,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
   const loop = new Loop(store, bus, undefined, { clerk, goals: cfg.goalLink ? goalLink(cfg.gs) : undefined, files });
   const web = join(import.meta.dir, "..", "web");
   const hosts = new Set<string>();
+  const unlock = cfg.tailnet ? new Unlock(cfg.dbPath, cfg.tailnet) : undefined;
   let puller: Puller | undefined;
   const server = Bun.serve({
     hostname: cfg.host,
@@ -44,6 +46,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
     maxRequestBodySize: MAX_FILE_BYTES + 1024,
     fetch: makeHandler({
       hosts,
+      pages: new Set(cfg.pages),
       ownerKeys: cfg.ownerKeys,
       files,
       pi: () => ({ on: !!cfg.pi.url, error: puller?.lastError ?? null }),
@@ -58,6 +61,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       openRules: join(cfg.home, "open-rules.json"),
       lanes: cfg.lanes,
       checkPassword: opts.checkPassword,
+      unlock,
     }),
   });
   for (const name of [cfg.host, "localhost", "127.0.0.1"]) hosts.add(`${name}:${server.port}`);
@@ -83,6 +87,7 @@ export function createApp(cfg: Config, bus: Bus, opts: { autoTick?: boolean; jou
       puller.stop();
       bridge?.stop();
       void server.stop(true);
+      unlock?.close();
       store.close();
     },
   };

@@ -6,11 +6,17 @@
 // written and the focus are never lost to a refresh.
 
 import { html, render, useLayoutEffect, useRef, useState } from './vendor/preact-htm.js';
+import { rich } from './rich.js';
 
 const POLL_MS = 4000;
 const $ = (id) => document.getElementById(id);
 
 // The four kinds of card. `mark` is what the owner can type first to pick the kind.
+// Now or Backlog: whether a card goes to an agent when it is sent, or waits until the owner sends it.
+const WHENS = [
+  { id: 'now', word: 'Now', icon: 'send', help: 'To an agent now' },
+  { id: 'backlog', word: 'Backlog', icon: 'hangar', help: 'Kept, not sent' },
+];
 const KINDS = [
   { verb: 'note', word: 'Note', icon: 'note', mark: '-', help: 'Read at the agent’s next pause. No answer expected.' },
   { verb: 'ask', word: 'Question', icon: 'ask', mark: '?', help: 'Wakes an agent and waits for an answer.' },
@@ -32,6 +38,7 @@ const STAGES = {
   sent: { word: 'Sent', icon: 'send', col: 'sent' },
   seen: { word: 'Seen', icon: 'eye', col: 'agent' },
   working: { word: 'Working', icon: 'work', col: 'agent' },
+  backlog: { word: 'Backlog', icon: 'hangar', col: 'drafts' },
   gated: { word: 'Needs you', icon: 'alert', col: 'you', tone: 'warn' },
   answered: { word: 'Answered', icon: 'reply', col: 'you', tone: 'you' },
   asked: { word: 'Asks you', icon: 'ask', col: 'you', tone: 'you' },
@@ -63,7 +70,7 @@ const JOURNAL_SOURCE = { commit: ['commit', 'From commit'], goal: ['goal', 'From
 const KEYS = [
   ['c', 'Write a card'], ['/', 'Find a card'], ['1 2 3 4 5', 'List, table, board, recent, journal'],
   ['j k', 'Next and previous card'], ['Enter', 'Open the card and answer'], ['r', 'Reply or follow up'],
-  ['e', 'Mark done'], ['u', 'Keep unread and go to the next'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
+  ['e', 'Mark done'], ['u', 'Keep unread and go to the next'], ['b', 'Move the open card between Now and Backlog'], ['x x', 'Withdraw, pressed twice'], ['[ ]', 'Previous and next place'],
   ['s', 'Settings, or send the open draft'], [',', 'Settings'],
   ['Esc', 'Close or step back'], ['?', 'Show these keys'],
   ['⌘ Enter', 'Send what you are writing'], ['⌘ S', 'Save it as a draft'],
@@ -127,6 +134,8 @@ const state = {
   // A new card starts as a task, the kind most cards are, so a kind left over from last week cannot turn it into a steer.
   // Words left unsent in the box come back with the kind they were written as, so a restored note is not sent as a task.
   verb: scratch().kind,
+  // Whether the next card is sent now or kept in the backlog; it stays where the owner left it, so several ideas can be parked in a row.
+  when: stored('fd-when', 'now') === 'backlog' ? 'backlog' : 'now',
   place: stored('fd-place', undefined), // { project, session } for the next card, null for unsorted, undefined until chosen
   filter: null, // a project path, or 'unsorted'
   query: '',
@@ -218,12 +227,14 @@ function dayWord(ts) {
 const pageBuild = (() => { const m = document.querySelector('meta[name="fd-build"]'); return m && m.content ? m.content : null; })();
 async function api(path, body, signal) {
   const write = body !== undefined;
+  if (write && locked() && !path.startsWith('/api/unlock')) throw Object.assign(new Error('Locked.'), { status: 401, code: 'locked' });
   const init = !write ? { signal } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-frontdesk': '1', ...(pageBuild ? { 'x-fd-build': pageBuild } : {}) }, body: JSON.stringify(body), signal };
   // A request that never reached the service is reported in the page's words, not the browser's.
   const r = await fetch(path, init).catch(() => { throw new Error('Frontdesk is not answering.'); });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const code = j.error && j.error.code;
+    if (code === 'locked') { lock.until = null; drawAll(); }
     // A read the owner never pressed for is kept and sent again on the next load, so it asks nothing of them.
     if (write && r.status === 409 && code === 'reload' && path !== '/api/reads') askReload('Not saved.', 'try again');
     throw Object.assign(new Error((j.error && j.error.message) || 'The request failed'), { status: r.status, code });
@@ -295,10 +306,12 @@ async function signCard(card, next = {}) {
   const extra = { created: card.created, expires: Math.floor(Date.now() / 1000) + 7 * 86400, nonce: newId() };
   return { ...extra, sig: await signatureOf({ ...f, ...extra }) };
 }
-// A new card from this browser, signed when paired. A draft is signed when it is sent.
-async function newCard(f, asDraft) {
+// A new card from this browser, signed when paired. A draft or a backlog card is signed when it is sent, so it goes
+// unsigned. `how` is send, draft or backlog.
+async function newCard(f, how) {
   const card = { id: newId(), ...f, text: f.text.trim() };
-  return api('/api/cards', { ...card, draft: asDraft, ...(asDraft ? {} : await signing(card)) });
+  if (how === 'backlog') return api('/api/cards', { ...card, draft: false, backlog: true });
+  return api('/api/cards', { ...card, draft: how === 'draft', ...(how === 'draft' ? {} : await signing(card)) });
 }
 // Keep the signed envelope if the desk may have delivered it. A retry of the same draft uses its original nonce.
 const pendingFollowUps = new Map();
@@ -378,21 +391,107 @@ async function pairBrowser(password) {
   return r;
 }
 
+// Over the tailnet the page only reads until a passkey check opens a session on the desk. The desk says in the page
+// itself which side this is: 'tailnet', 'mac' on the Mac of a desk that answers the tailnet, or nothing on any other.
+const where = (() => { const m = document.querySelector('meta[name="fd-where"]'); return m ? m.content : null; })();
+const far = where === 'tailnet';
+// `devices` is a count on the tailnet and the list itself on the Mac, where `code` is the one being shown.
+const lock = { until: null, devices: far ? 0 : [], host: '', code: null, adding: false, busy: false };
+const locked = () => far && !(lock.until && lock.until * 1000 > Date.now());
+async function loadLock() {
+  if (!where) return;
+  const had = lock.devices.length;
+  Object.assign(lock, await api('/api/unlock'));
+  if (lock.devices.length > had) lock.code = null;
+}
+// Everything on the page that changes the desk. The desk refuses these while locked whatever the page does.
+const CHANGES = '.fd-capture, .fd-quicks, .fd-tile-acts, .fd-hintline .fd-pill, .fd-heldmove, .fd-strip-act, .fd-detail-tools .fd-when, [data-act="mark-all-read"], [data-act="close-all"], .fd-empty .kit-btn, .fd-pane-acts, .fd-morewrap, .fd-gate-act, .fd-back-tools, .fd-detail-foot, .fd-actions, .fd-reply-box, .fd-approval, #fd-detail .fd-kinds, #fd-detail .fd-chips, .fd-proposal, .fd-sheet-tools .kit-btn:not(.fd-quick), .fd-placerow-name, .fd-placerow-merge';
+function syncLock() {
+  const on = locked();
+  for (const el of document.querySelectorAll(CHANGES)) { el.inert = on; el.toggleAttribute('data-locked', on); }
+}
+const url64 = (buf) => base64(new Uint8Array(buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const bytesOf = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const deviceWord = () => (/iPhone|iPad|Android|Macintosh|Windows|Linux/.exec(navigator.userAgent) || ['Device'])[0].replace('Macintosh', 'Mac') + ' ' + browserWord();
+// One passkey check: with a code it adds this device, without one it uses the passkey the device already has.
+async function passkeyCheck(code) {
+  const step = code ? '/api/unlock/add/' : '/api/unlock/';
+  const q = await api(step + 'start', code ? { code } : {});
+  const known = q.known.map((id) => ({ type: 'public-key', id: bytesOf(id) }));
+  const ask = { challenge: bytesOf(q.challenge), timeout: 120000 };
+  const got = code
+    ? await navigator.credentials.create({ publicKey: { ...ask, rp: { id: q.rpId, name: 'Frontdesk' }, user: { id: bytesOf(q.user), name: q.login, displayName: q.login }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' }, excludeCredentials: known } })
+    : await navigator.credentials.get({ publicKey: { ...ask, rpId: q.rpId, userVerification: 'required', allowCredentials: known } });
+  const r = got.response;
+  const proof = code ? { name: deviceWord(), key: url64(r.getPublicKey()), authData: url64(r.getAuthenticatorData()) } : { authData: url64(r.authenticatorData), signature: url64(r.signature) };
+  lock.until = (await api(step + 'finish', { id: url64(got.rawId), clientData: url64(r.clientDataJSON), ...proof })).until;
+}
+async function openDesk(code) {
+  if (lock.busy) return;
+  lock.busy = true;
+  drawAll();
+  try {
+    await passkeyCheck(code);
+    lock.adding = false;
+    flash('Open until ' + clock(new Date(lock.until * 1000)) + '.');
+  } catch (e) {
+    flash(e.name === 'NotAllowedError' ? 'Fingerprint check cancelled.' : e.name === 'InvalidStateError' ? 'This device is already added.' : e.message, true);
+  }
+  lock.busy = false;
+  drawAll();
+  refresh();
+}
+// The pressed button goes away with the state it was for, so focus moves on and the keyboard still works.
+const lockDesk = () => act(async () => { lock.until = (await api('/api/unlock/lock', {})).until; closeSettings(); drawAll(); });
+const showCode = () => act(async () => { lock.code = await api('/api/unlock/code', {}); drawAll(); });
+const removeDevice = (id) => act(async () => { lock.devices = (await api('/api/unlock/remove', { id })).devices; drawAll(); document.querySelector('[data-act="device-code"]').focus(); });
+// Takes the place of the capture box while the page is locked. A device the desk does not know yet needs a code first.
+function LockBar() {
+  if (!locked()) return null;
+  const add = (e) => { e.preventDefault(); const code = $('fd-lock-code').value.replace(/\D/g, ''); if (code) openDesk(code); };
+  const ask = (on) => { lock.adding = on; drawAll(); if (on) $('fd-lock-code').focus(); };
+  return html`<span class="fd-lock-state">${icon('lock')}<b>Locked</b></span>${lock.adding
+    ? html`<form class="fd-pair-form" onSubmit=${add}>
+      <label class="fd-pair-field">${icon('keys')}<input id="fd-lock-code" type="password" data-secret="" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="Code from the Mac" aria-label="Code from the Mac" disabled=${lock.busy}/></label>
+      <button type="submit" class="kit-btn fd-send" data-act="add-device" disabled=${lock.busy}>${icon('check')}<span>Add this device</span></button>
+      ${quick('Cancel', 'close', () => ask(false))}
+    </form>`
+    : html`<span class="fd-lock-acts">${lock.devices ? quick('New device', 'keys', () => ask(true)) : null}${button('Open with fingerprint', 'lock', () => (lock.devices ? openDesk() : ask(true)), { cls: 'fd-send', act: 'open-desk', disabled: lock.busy })}</span>`}`;
+}
+// In Settings: on the Mac, the devices that may open the desk; on one of those devices, its own state.
+function DevicesControl() {
+  const at = (ts) => 'Until ' + clock(new Date(ts * 1000));
+  if (locked()) return html`<p class="fd-pair-state is-warn">${icon('lock')}<b>Locked</b></p>`;
+  if (far) return html`<div class="fd-pair"><p class="fd-pair-state is-ok">${icon('check')}<b>Open</b><span>${at(lock.until)}</span></p><div>${button('Lock', 'lock', lockDesk, { act: 'lock' })}</div></div>`;
+  const code = lock.code && lock.code.expires * 1000 > Date.now() ? lock.code : null;
+  return html`<div class="fd-pair">
+    ${lock.devices.map((d) => html`<div class="fd-pair-state" key=${d.id} data-device=${d.id}>${icon('keys')}<b>${d.name}</b><span>${'Last used ' + ago(d.used || d.created)}</span>${button('Remove', 'close', () => removeDevice(d.id), { act: 'remove-device', cls: 'fd-device-remove' })}</div>`)}
+    ${lock.devices.length ? null : html`<p class="fd-pair-state">${icon('keys')}<b>No devices</b></p>`}
+    ${code ? html`<p class="fd-pair-state is-ok"><b class="fd-device-code">${code.code.slice(0, 4) + ' ' + code.code.slice(4)}</b><span>${at(code.expires)}</span><span class="fd-pair-key">${'https://' + lock.host}</span></p>` : null}
+    <div>${button(code ? 'New code' : 'Add a device', 'keys', showCode, { act: 'device-code' })}</div>
+  </div>`;
+}
+
 // Each place keeps one colour and two letters, so it can be recognised at a glance anywhere.
 // Blues through magentas only: green, amber and red are kept for "fine", "careful" and "broken".
 const HUES = [220, 245, 270, 295, 320];
-function hueOf(path) { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return HUES[n % HUES.length]; }
+const hashOf = (path) => { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return n; };
+function hueOf(path) { return HUES[hashOf(path) % HUES.length]; }
 // A folder under the owner's home reads with ~ in place of the home path.
 const homePath = (path) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
 
 // Small pieces every region draws with: an icon from the page's sprite, a key cap, a place tile, an agent's face.
 const icon = (name, extra) => html`<svg class=${'kit-i' + (extra ? ' ' + extra : '')} aria-hidden="true"><use href=${'#kit-i-' + name}/></svg>`;
 const kbd = (k) => html`<kbd>${k}</kbd>`;
-function tile(path, cls) {
-  if (!path) return html`<span class=${'fd-tile fd-tile-none ' + (cls || '')} aria-hidden="true">${icon('inbox')}</span>`;
+// A place's two letters: the first two of its name, or the first letters of its first two words.
+function stampLetters(path) {
   const name = baseName(path).replace(/^[^A-Za-z0-9]+/, '') || baseName(path);
   const parts = name.split(/[-_. ]+/).filter(Boolean);
-  const letters = (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toLowerCase();
+}
+function tile(path, cls) {
+  if (!path) return html`<span class=${'fd-tile fd-tile-none ' + (cls || '')} aria-hidden="true">${icon('inbox')}</span>`;
+  const letters = stampLetters(path);
   return html`<span class=${'fd-tile ' + (cls || '')} style=${'--h:' + hueOf(path)} aria-hidden="true">${letters}</span>`;
 }
 const face = (alias) => html`<span class="fd-face" aria-hidden="true">${alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase()}</span>`;
@@ -436,6 +535,8 @@ function stageOf(card) {
       return 'waiting';
   }
 }
+// A card in the backlog is a draft the owner parked on purpose; it says Backlog, not Draft.
+const stageInfo = (it) => it.type === 'card' && it.stage === 'draft' && it.card.backlog ? STAGES.backlog : STAGES[it.stage];
 // A draft whose words came from a program rather than the owner's page or phone, named as it named itself.
 function foreignWriter(card) {
   const w = card.writtenBy;
@@ -487,7 +588,7 @@ function visible(items) {
     if (state.filter === 'unsorted' && it.project) return false;
     if (state.filter && state.filter !== 'unsorted' && it.project !== state.filter) return false;
     // A card matches by what its row shows, by its number, or because the desk found the words in its thread.
-    const shown = (it.text + ' ' + baseName(it.project) + ' ' + it.withWho + ' ' + STAGES[it.stage].word + ' ' + it.kind.word + (it.type === 'card' ? ' ' + refWord(it.card) : '')).toLowerCase();
+    const shown = (it.text + ' ' + baseName(it.project) + ' ' + it.withWho + ' ' + stageInfo(it).word + ' ' + it.kind.word + (it.type === 'card' ? ' ' + refWord(it.card) : '')).toLowerCase();
     if (q && !shown.includes(q) && !(it.type === 'card' && state.found && state.found.has(it.card.id))) return false;
     return true;
   });
@@ -502,11 +603,12 @@ const GROUPS = {
   sort: { title: 'To sort', icon: 'inbox' },
   read: { title: 'Read, still open', icon: 'done' },
   agents: { title: 'With agents', icon: 'work', empty: 'Nothing is out with an agent.' },
+  backlog: { title: 'Backlog', icon: 'hangar' },
   drafts: { title: 'Drafts', icon: 'pencil' },
   held: { title: 'Waiting for an agent to start', icon: 'pause' },
   done: { title: 'Done', icon: 'check' },
 };
-const GROUP_ORDER = ['you', 'new', 'sort', 'read', 'agents', 'drafts', 'held', 'done'];
+const GROUP_ORDER = ['you', 'new', 'sort', 'read', 'agents', 'backlog', 'drafts', 'held', 'done'];
 function groupOf(it) {
   switch (it.stage) {
     case 'gated': case 'asked': return 'you';
@@ -514,7 +616,7 @@ function groupOf(it) {
     case 'answered': return it.unread ? 'new' : 'read';
     case 'unsorted': return 'sort';
     case 'sent': case 'seen': case 'working': return 'agents';
-    case 'draft': return 'drafts';
+    case 'draft': return it.card && it.card.backlog ? 'backlog' : 'drafts';
     case 'waiting': case 'pulled': case 'blocked': return 'held';
     default: return 'done';
   }
@@ -689,6 +791,7 @@ function done(it) {
       await refused(it, e, 'Not closed.');
       return;
     }
+    fly('land');
     if (state.sel !== it.key) return;
     // Keyboard focus follows the selection, so only one row is ever ringed.
     const onRow = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('fd-row');
@@ -697,6 +800,14 @@ function done(it) {
   });
 }
 const sendDraft = (it) => act(async () => api('/api/cards/' + it.card.id + '/send', await signCard(it.card)));
+// Now or Backlog for a card already on the desk. A card no agent holds (a draft, one held or one not yet routed) can be
+// parked; a parked card is sent to leave the backlog, signed as it goes. A card an agent has cannot move.
+const canPark = (it) => it.type === 'card' && !it.card.backlog && ['draft', 'captured', 'held'].includes(it.card.state);
+const canRelease = (it) => it.type === 'card' && !!it.card.backlog && it.card.state === 'draft';
+const canMoveWhen = (it) => canPark(it) || canRelease(it);
+const parkCard = (it) => act(async () => { await api('/api/cards/' + it.card.id + '/backlog', {}); flash(refWord(it.card) + ' is in Backlog.'); });
+const releaseCard = (it) => act(async () => { await api('/api/cards/' + it.card.id + '/send', await signCard(it.card)); flash('Sent ' + refWord(it.card) + '.'); });
+const toggleWhen = (it) => { if (canPark(it)) parkCard(it); else if (canRelease(it)) releaseCard(it); };
 const assign = (it, project) => act(async () => api('/api/cards/' + it.card.id + '/assign', { project, ...(await signCard(it.card, { project })) }));
 function withdraw(it) {
   if (state.armed !== it.key) { state.armed = it.key; drawAll(); setTimeout(() => { if (state.armed === it.key) { state.armed = null; drawAll(); } }, 4000); return; }
@@ -888,7 +999,9 @@ function pieces(text) {
   }).filter((p) => p.text);
 }
 let sending = false;
-async function submit(asDraft) {
+// `how` is send (to an agent now), backlog (kept until the owner sends it) or draft (saved for later editing).
+const sendHow = () => state.when === 'backlog' ? 'backlog' : 'send';
+async function submit(how) {
   const box = $('fd-text');
   const text = box.value.trim();
   if (!text || sending) return;
@@ -897,21 +1010,22 @@ async function submit(asDraft) {
   // The lane is read once, so a change made while the first card is on its way does not split the batch.
   const lane = laneNow();
   const all = pieces(text);
+  const went = how === 'draft' ? 'saved' : how === 'backlog' ? 'added' : 'sent';
   if (all.length > 1) {
     // Several cards go one at a time; whatever did not go stays in the box to try again.
     let done = 0;
     try {
       for (const p of all) {
-        await newCard({ verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane }, asDraft);
+        await newCard({ verb: p.verb, text: p.text, project: p.place ? p.place.project : null, session: p.place ? p.place.session : null, lane }, how);
         done += 1;
       }
       box.value = '';
-      flash(all.length + (asDraft ? ' cards saved as drafts.' : ' cards sent.'));
+      flash(all.length + (how === 'draft' ? ' cards saved as drafts.' : how === 'backlog' ? ' cards added to Backlog.' : ' cards sent.'));
+      if (how === 'send') fly('go');
     } catch (e) {
       box.value = all.slice(done).map((p) => p.text).join('\n\n---\n\n');
       // A desk newer than this page refuses with `reload`; with some gone, the toast counts what went and what is still in the box.
-      const went = asDraft ? 'saved' : 'sent';
-      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' ' + went + '. ' + (all.length - done) + ' still in the box.', (asDraft ? 'save' : 'send') + ' the rest'); }
+      if (e.code === 'reload') { if (done) askReload(done + ' of ' + all.length + ' ' + went + '. ' + (all.length - done) + ' still in the box.', (how === 'draft' ? 'save' : how === 'backlog' ? 'add' : 'send') + ' the rest'); }
       else flash((done ? done + ' of ' + all.length + ' ' + went + '. The rest are still in the box. ' : 'Not sent. ') + e.message, true);
     }
     saveScratch(box.value);
@@ -921,11 +1035,12 @@ async function submit(asDraft) {
     return;
   }
   try {
-    const r = await newCard({ verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane }, asDraft);
+    const r = await newCard({ verb: state.verb, text, project: state.place ? state.place.project : null, session: state.place ? state.place.session : null, lane }, how);
     box.value = '';
     saveScratch('');
     const word = kindOf(state.verb).word;
-    flash(asDraft ? word + ' saved as a draft.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
+    flash(how === 'draft' ? word + ' saved as a draft.' : how === 'backlog' ? word + ' added to Backlog.' : r.card.state === 'routed' ? word + ' sent to ' + target(r.card) + '.' : word + ' saved' + (whereabouts(r.card) ? ': ' + whereabouts(r.card).toLowerCase() : '') + '.');
+    if (how === 'send') fly('go');
     refresh();
   } catch (e) {
     flash('Not sent. ' + e.message, true);
@@ -964,8 +1079,22 @@ const lanesNow = () => (state.data && (state.data.health.lanes || state.data.lan
 function defaultLane() { const l = lanesNow(); const want = stored('fd-lane', null); return l.list.includes(want) ? want : l.fallback; }
 function laneNow() { return lanesNow().list.includes(state.lane) ? state.lane : defaultLane(); }
 
-// The box for a new card, on one line: the words, then its kind, lane, agent and place, then Send.
-// Writing grows the box to as many lines as the words need, with the chips under it.
+// The two-way Now or Backlog choice, in the writing box and on an open card.
+function whenControl(value, onPick, o) {
+  return html`<div class="fd-when" id=${o.id || null} role="radiogroup" aria-label=${o.label}>${WHENS.map((w) => html`<button type="button" role="radio" class="fd-when-opt" aria-checked=${String(w.id === value)} data-when=${w.id} data-tip=${w.help} disabled=${o.disabled} onClick=${() => onPick(w.id)}>${icon(w.icon)}<span>${w.word}</span></button>`)}</div>`;
+}
+function setWhen(id) {
+  state.when = id;
+  store('fd-when', id);
+  drawCapture();
+  const text = $('fd-text');
+  if (text) text.focus();
+}
+
+// The writing bar. In Jet age it is one card: the words across its full width, and under them one row of controls
+// (kind, place, Now or Backlog, the quiet model and agent on the left; attach, preview, save and Send on the right).
+// Writing grows the words upward and moves nothing else. The words are the one element in the grid area "text",
+// so a richer editor can take its place without touching the row.
 function Capture() {
   const area = useRef(null);
   const writer = useWriter(area);
@@ -986,8 +1115,8 @@ function Capture() {
       }
     }
     if (e.repeat) return;
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(false); }
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit(true); }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(sendHow()); }
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); submit('draft'); }
   };
   // The caret can leave a number without typing (a click, Home, the arrows); the list follows it.
   const moved = (e) => { if (['Home', 'End', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) findSuggestions(); };
@@ -1005,22 +1134,33 @@ function Capture() {
   const looking = state.filter && state.filter !== 'unsorted' && (!state.place || state.place.project !== state.filter) ? state.filter : null;
   const lookingName = looking ? (projects.find((p) => p.path === looking) || { slug: baseName(looking) }).slug : '';
   const session = state.place && state.place.session;
+  const backlog = state.when === 'backlog';
+  // Jet age folds the five kinds into one button that opens them; the other themes keep the row of five.
+  const kind = kindOf(state.verb);
+  const chooseKind = (e) => openMenu(e.currentTarget, { label: 'Kind of card', items: KINDS.map((k) => ({ id: k.verb, label: k.word, glyph: k.icon, hint: k.mark, checked: k.verb === state.verb, pick: () => setVerb(k.verb, true) })) });
   return [
     html`<div class="fd-capture-top">
-      <div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} aria-label=${k.word} data-tip=${k.word + (k.mark ? ' (' + k.mark + ')' : '') + ': ' + k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span class="fd-kind-word">${k.word}</span></button>`)}</div>
+      ${jetLook()
+        ? html`<button type="button" class="kit-btn fd-chip-btn fd-kindbtn" id="fd-kind" aria-haspopup="menu" aria-expanded="false" aria-label=${'Kind: ' + kind.word} data-tip=${'Kind of card: ' + kind.help} data-tip-start="" onClick=${chooseKind}>${icon(kind.icon)}<span class="fd-chip-name">${kind.word}</span>${icon('chevron', 'fd-chev')}</button>`
+        : html`<div class="fd-kinds" role="radiogroup" aria-label="Kind of card" id="fd-kinds">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === state.verb)} aria-label=${k.word} data-tip=${k.word + (k.mark ? ' (' + k.mark + ')' : '') + ': ' + k.help} data-tip-start="" onClick=${() => setVerb(k.verb, true)}>${icon(k.icon)}<span class="fd-kind-word">${k.word}</span></button>`)}</div>`}
+      <div class="fd-chiprow">
       <button type="button" class="kit-btn fd-chip-btn" id="fd-lane" aria-haspopup="menu" aria-expanded="false" aria-label=${'Lane: ' + laneNow()} data-tip="Lane: the model this card asks for" onClick=${chooseLane}>${icon('cpu')}<span>${laneNow()}</span>${icon('chevron', 'fd-chev')}</button>
       <button type="button" class="kit-btn fd-chip-btn" id="fd-agent" aria-haspopup="menu" aria-expanded="false" aria-label=${'Agent: ' + (session || 'any agent')} data-tip="Agent: who takes this card" onClick=${chooseAgent}>${session ? face(session) : icon('user')}<span class="fd-chip-name fd-fade-x">${session || 'Any agent'}</span>${icon('chevron', 'fd-chev')}</button>
       <button type="button" class="kit-btn fd-place fd-chip-btn" id="fd-place" aria-haspopup="dialog" aria-expanded="false" onClick=${choosePlace}><span id="fd-place-tile">${tile(state.place ? state.place.project : null, 'is-small')}</span><span id="fd-place-name" class="fd-chip-name fd-fade-x">${state.place ? baseName(state.place.project) : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}</button>
       ${looking ? html`<button type="button" class="kit-btn fd-usechip" id="fd-use" data-tip=${'Send the next card to ' + lookingName} onClick=${() => { setPlace({ project: looking, session: null }); $('fd-text').focus(); }}>${tile(looking, 'is-small')}<span class="fd-chip-name fd-fade-x">${'Use ' + lookingName}</span></button>` : null}
+      ${whenControl(state.when, setWhen, { id: 'fd-when', label: 'When this card is worked on' })}
+      </div>
     </div>`,
     // The empty box says what kind of card it will be and where it will go.
-    html`<textarea ref=${area} id="fd-text" data-keeps="scratch" rows="1" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}></textarea>`,
+    html`<${Words} box=${area} id="fd-text" data-keeps="scratch" aria-label="Card text" placeholder=${'Write a ' + kindOf(state.verb).word.toLowerCase() + (state.place ? ' for ' + placeName(state.place) : ', to sort later')} aria-expanded=${suggest.asked ? String(!!suggest.picks.length) : null} onInput=${typed} onKeyDown=${keys} onKeyUp=${moved} onClick=${findSuggestions} onBlur=${hideSuggest} ...${writer.boxProps}/>`,
     html`<div id="fd-suggest" class="fd-suggest" role="listbox" aria-label="Cards with that number" hidden=${!suggest.picks.length}>${suggest.picks.map((it, i) => html`<div role="option" class="fd-suggest-opt" aria-selected=${String(i === suggest.at)} onPointerDown=${(e) => { e.preventDefault(); pickSuggest(i); }}><span class="fd-ref">${refWord(it.card)}</span><span class="fd-suggest-text">${plain(it.text)}</span></div>`)}</div>`,
     writer.preview,
     html`<div class="fd-capture-foot">
-      ${writer.tools}
-      <button type="button" class="kit-btn kit-icon-only fd-tool" id="fd-draft" aria-label="Save draft" data-tip="Save as a draft (⌘S)" disabled=${blank || sending} onClick=${() => submit(true)}>${icon('save')}</button>
-      <button type="button" class="kit-btn fd-send" id="fd-send" disabled=${blank || sending} onClick=${() => submit(false)}>${icon('send')}<span id="fd-send-word">${n > 1 ? 'Send ' + n + ' cards' : 'Send'}</span>${kbd('⌘↵')}</button>
+      <div class="fd-aux">
+        ${writer.tools}
+        <button type="button" class="kit-btn kit-icon-only fd-tool" id="fd-draft" aria-label="Save draft" data-tip="Save as a draft (⌘S)" disabled=${blank || sending} onClick=${() => submit('draft')}>${icon('save')}</button>
+      </div>
+      <button type="button" class=${'kit-btn fd-send' + (backlog ? ' is-backlog' : '') + (n > 1 ? ' is-many' : '')} id="fd-send" data-tip=${backlog ? 'Add to Backlog' : null} aria-label=${backlog ? (n > 1 ? 'Add ' + n + ' to Backlog' : 'Add to Backlog') : n > 1 ? 'Send ' + n + ' cards' : 'Send'} disabled=${blank || sending} onClick=${() => submit(sendHow())}>${icon(backlog ? 'hangar' : 'send')}<span id="fd-send-word">${backlog ? (n > 1 ? 'Add ' + n + ' to Backlog' : 'Add to Backlog') : n > 1 ? 'Send ' + n + ' cards' : 'Send'}</span>${n > 1 ? html`<span class="fd-send-n" aria-hidden="true">${String(n)}</span>` : null}${kbd('⌘↵')}</button>
     </div>`,
   ];
 }
@@ -1030,7 +1170,17 @@ function syncCapture() {
   const box = document.querySelector('.fd-capture');
   const text = $('fd-text');
   box.classList.toggle('is-writing', !!(text && text.value.trim()));
+  // On a phone the controls show while writing; a menu or picker opened from them keeps them there.
+  const anchor = (menu.opts && menu.anchor) || (picker.opts && picker.anchor);
+  box.classList.toggle('is-held', !!(anchor && box.contains(anchor)));
   box.style.setProperty('--h', state.place ? hueOf(state.place.project) : 250);
+  // The toast stands above the bar, wherever the bar's height has got to.
+  if (!syncCapture.watching && window.ResizeObserver) { syncCapture.watching = true; new ResizeObserver(barHeight).observe(box); }
+  barHeight();
+}
+function barHeight() {
+  const box = document.querySelector('.fd-capture');
+  document.documentElement.style.setProperty('--bar-h', (box && box.getClientRects().length ? Math.round(box.getBoundingClientRect().height) : 0) + 'px');
 }
 
 // One small menu for every short choice that is not a place: the lane, the agent, an open card's More.
@@ -1252,7 +1402,7 @@ const askReload = (word, then = 'close') => flash(word + ' Reload to ' + then + 
 // The chip stays small to read; on a touch screen its button grows around it to a thumb's size.
 const refChip = (card, big) => html`<button type="button" class="fd-refbtn" data-tip=${'Copy ' + refWord(card)} aria-label=${'Copy the number ' + refWord(card)} onClick=${(e) => { e.stopPropagation(); copyRef(card); }}><span class="fd-ref">${refWord(card)}${big ? icon('copy') : null}</span></button>`;
 function stagePip(it) {
-  const s = STAGES[it.stage];
+  const s = stageInfo(it);
   const other = it.type === 'card' ? foreignWriter(it.card) : null;
   if (other) return html`<span class="fd-pip is-warn" data-foreign="1">${icon('alert')}${'Draft by ' + other}</span>`;
   return html`<span class=${'fd-pip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>`;
@@ -1261,7 +1411,7 @@ function rowActions(it, inTile) {
   if (isApproval(it)) return [quick('Approve', 'check', () => decide(it.ask, true)), quick('Reject', 'close', () => decide(it.ask, false))];
   if (it.type === 'ask') return [quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r')];
   const out = [];
-  if (it.stage === 'draft') out.push(quick('Send', 'send', () => sendDraft(it), 's'));
+  if (it.stage === 'draft') out.push(quick(it.card.backlog ? 'Send now' : 'Send', 'send', () => sendDraft(it), 's'));
   if (it.stage === 'gated') out.push(quick('Answer', 'reply', () => select(it.key, { focus: true }), 'r'));
   if (it.stage === 'answered') out.push(quick('Follow up', 'reply', () => select(it.key, { focus: true }), 'r'));
   if (it.stage === 'answered') out.push(quick('Mark done', 'check', () => done(it), 'e'));
@@ -1407,6 +1557,55 @@ function LineRow({ it, inHeld }) {
   </article>`;
 }
 
+// Jet age draws every quiet card as a strip on a timetable: a coloured end that says what the card is, the place's stamp,
+// and the words with the width. An age is printed once beside the run of strips it covers.
+const jetLook = () => lookNow() === 'jet';
+function ageParts(ts) {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
+  if (m < 1) return { n: 'Now', unit: '', short: 'now' };
+  if (m < 60) return { n: String(m), unit: 'min', short: m + 'm' };
+  const h = Math.floor(m / 60);
+  if (h < 24) return { n: String(h), unit: h === 1 ? 'hour' : 'hours', short: h + 'h' };
+  const d = Math.floor(h / 24);
+  return { n: String(d), unit: d === 1 ? 'day' : 'days', short: d + 'd' };
+}
+// An unread answer opens with its first statement in bold, so fifteen of them can be skimmed by their first words.
+function verdict(text) {
+  const ends = [...text.matchAll(/[.;:](?= )/g)].map((m) => m.index + 1).filter((i) => i <= 74);
+  const cut = ends.find((i) => i >= 12) ?? ends[0];
+  return cut ? html`<b>${text.slice(0, cut)}</b>${text.slice(cut)}` : text;
+}
+// The moment a strip is about: the answer's, for a card with an answer on it, else the card's own.
+const stripTs = (it) => it.reply && (groupOf(it) === 'new' || groupOf(it) === 'read') ? it.reply.ts : it.ts;
+function Strip({ it, solo }) {
+  const ref = useSettle(it.key);
+  const g = groupOf(it);
+  const card = it.card;
+  const days = stalledDays(it);
+  const tone = STAGES[it.stage].tone;
+  const warn = !!days || tone === 'warn' || tone === 'bad';
+  const answer = !!it.reply && (g === 'new' || g === 'read');
+  const main = plain(answer ? it.reply.body : it.text);
+  const mine = answer ? plain(it.text) : '';
+  const lead = g === 'new' || g === 'read' || g === 'done' || g === 'backlog' ? null
+    : g === 'drafts' ? stagePip(it)
+    : g === 'held' ? (it.stage === 'waiting' ? null : stagePip(it))
+    : it.withWho ? html`<span class="fd-with">${it.withWho}</span>` : stagePip(it);
+  const where = it.project ? baseName(it.project) : 'Unsorted';
+  // The place's stamp, two lines and an age: what came back (or what was asked), and under it the question it answers.
+  return html`<article ref=${ref} ...${rowProps(it, 'fd-row fd-strip in-' + g + (warn ? ' is-warn' : '') + (solo ? ' is-solo' : ''))}>
+    ${solo ? null : html`<span class="fd-strip-stamp" style=${hueStyle(it.project)} role="img" aria-label=${where} title=${where}>${tile(it.project, 'is-small')}</span>`}
+    <div class="fd-strip-main">
+      <p class="fd-l1">${unseenDot(it)}${g === 'new' && it.unread ? verdict(main) : main}</p>
+      ${days || lead || mine ? html`<p class="fd-l2">${days ? html`<span class="fd-stall" data-stall="1">${'No answer for ' + days + ' days'}</span>` : lead ? html`<span class="fd-strip-state">${lead}</span>` : null}${mine ? html`<span class="fd-strip-mine">${mine}</span>` : null}</p>` : null}
+    </div>
+    <span class="fd-time">${ageParts(stripTs(it)).short}</span>
+    ${g === 'backlog' ? html`<div class="fd-strip-act"><button type="button" class="kit-btn fd-pill" data-act="send-now" onClick=${(e) => { e.stopPropagation(); sendDraft(it); }}>${icon('send')}<span>Send now</span></button></div>` : null}
+    <div class="fd-quicks">${rowActions(it)}</div>
+  </article>`;
+}
+const strips = (list, solo) => html`<div class="fd-strips">${list.map((it) => html`<${Strip} key=${it.key} it=${it} solo=${solo}/>`)}</div>`;
+
 // The list's folded parts show this many rows until "N more" is pressed.
 const FOLD = 6;
 // Mark all read: every new answer whose reply is on screen counts as read at once, on every screen.
@@ -1528,7 +1727,7 @@ function listView(items) {
   by.you.sort((a, b) => rank(b) - rank(a) || byTime(a, b));
   by.new.sort((a, b) => answerTs(b) - answerTs(a));
   by.read.sort((a, b) => answerTs(b) - answerTs(a));
-  for (const g of ['sort', 'agents', 'drafts', 'done']) by[g].sort(byTime);
+  for (const g of ['sort', 'agents', 'backlog', 'drafts', 'done']) by[g].sort(byTime);
   const slug = (path) => (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug;
   by.held.sort((a, b) => slug(a.project).localeCompare(slug(b.project)) || byTime(a, b));
   // A folded list opens by itself when the picked card is in its hidden part.
@@ -1558,12 +1757,13 @@ function listView(items) {
     drawAll();
   };
   const more = (g) => by[g].length > FOLD ? html`<button type="button" class="kit-btn fd-morerows" aria-expanded=${String(!!state.more[g])} onClick=${() => toggleMore(g)}>${icon('chevron', 'fd-chev')}${state.more[g] ? 'Show fewer' : (by[g].length - FOLD) + ' more'}</button>` : null;
+  const jetNow = jetLook();
   const tiles = (list) => list.map((it) => html`<${TileRow} key=${it.key} it=${it}/>`);
-  const lines = (list, inHeld) => list.map((it) => html`<${LineRow} key=${it.key} it=${it} inHeld=${inHeld}/>`);
+  const lines = (list, inHeld) => jetNow ? strips(list, inHeld) : list.map((it) => html`<${LineRow} key=${it.key} it=${it} inHeld=${inHeld}/>`);
   const gact = (label, glyph, fn, o = {}) => html`<button type="button" class=${'kit-btn fd-gact' + (o.armed ? ' is-armed' : '')} data-act=${o.act} onClick=${fn}>${icon(glyph)}<span>${label}</span></button>`;
   const out = [];
   if (by.you.length) out.push(sec('you', html`<div class="fd-gbody">${tiles(lists.you)}</div>`));
-  out.push(sec('new', by.new.length ? html`<div class="fd-gbody fd-answers">${tiles(lists.new)}</div>` : empty(GROUPS.new.empty),
+  out.push(sec('new', by.new.length ? html`<div class=${'fd-gbody' + (jetNow ? '' : ' fd-answers')}>${jetNow ? strips(lists.new) : tiles(lists.new)}</div>` : empty(GROUPS.new.empty),
     by.new.some(markable) ? gact('Mark all read', 'eye', () => markAllRead(by.new), { act: 'mark-all-read' }) : null));
   if (by.sort.length) out.push(sec('sort', html`<div class="fd-gbody">${tiles(lists.sort)}</div>`));
   if (by.read.length) {
@@ -1572,6 +1772,7 @@ function listView(items) {
       gact(armed ? 'Confirm closing ' + by.read.length : 'Close all ' + by.read.length, 'check', () => closeAll(by.read), { act: 'close-all', armed })));
   }
   out.push(sec('agents', by.agents.length ? html`<div class="fd-gbody fd-deck is-one">${lines(lists.agents)}${more('agents')}</div>` : empty(GROUPS.agents.empty)));
+  if (by.backlog.length) out.push(sec('backlog', html`<div class="fd-gbody fd-deck is-one">${lines(lists.backlog)}</div>`));
   if (by.drafts.length) out.push(sec('drafts', html`<div class="fd-gbody fd-deck is-one">${lines(lists.drafts)}</div>`));
   if (by.held.length) {
     const places = [...new Set(lists.held.map((it) => it.project || ''))];
@@ -1606,7 +1807,7 @@ function bentoAreas(present) {
   else if (top.length) out.push(six(top[0]));
   out.push(six('new'));
   const main = present.has('read') ? 'read' : 'agents';
-  const stack = ['agents', 'drafts', 'done'].filter((g) => present.has(g) && g !== main);
+  const stack = ['agents', 'backlog', 'drafts', 'done'].filter((g) => present.has(g) && g !== main);
   if (!stack.length) out.push(six(main));
   for (const g of stack) out.push(r(main, main, main, main, g, g));
   if (present.has('held')) out.push(six('held'));
@@ -1782,9 +1983,12 @@ function Rail() {
   };
   const entry = (id, glyph, name, dot, list, hue) => html`<button type="button" key=${id === null ? 'all' : id} class="kit-btn fd-placecard" aria-pressed=${String(state.filter === id)} data-place=${id === null ? 'all' : id} style=${hue} onClick=${() => pickPlace(id)}>
     ${glyph}<span class="fd-placecard-text"><span class="fd-placecard-name"><span class="fd-fade-x">${name}</span>${dot}</span></span>
-    <span class="fd-badges">${list.filter((c) => c.n).map((c) => html`<span class=${'fd-badge' + (c.tone ? ' is-' + c.tone : '')} data-tip=${c.n + ' ' + c.label} aria-label=${c.n + ' ' + c.label}>
+    <span class="fd-badges">${list.map((c) => c.n
+      ? html`<span class=${'fd-badge' + (c.tone ? ' is-' + c.tone : '')} data-tip=${c.n + ' ' + c.label} aria-label=${c.n + ' ' + c.label}>
       ${c.tone === 'you' ? html`<span class="fd-badge-dot" aria-hidden="true"></span>` : null}${icon(c.icon)}${String(c.n)}
-    </span>`)}</span>
+    </span>`
+      // Jet age lists the two counts in columns under their heads, so a place with none keeps its column.
+      : jetLook() ? html`<span class="fd-badge is-none" aria-hidden="true"></span>` : null)}</span>
   </button>`;
   // One dot for a place where someone is live; its tooltip names who.
   const live = (p) => {
@@ -1797,6 +2001,7 @@ function Rail() {
   const place = (p) => entry(p.path, tile(p.path), p.slug, live(p), counts((it) => it.project === p.path), hueStyle(p.path));
   return [
     html`<div class="fd-rail-head" key="head"><h2>Places</h2><button type="button" class="kit-btn kit-icon-only fd-manage" aria-label="Add, rename or merge places" data-tip="Add, rename or merge places" aria-pressed=${String(state.showPlaces)} onClick=${manage}>${icon('pencil')}</button></div>`,
+    ...(jetLook() && d ? [html`<p class="fd-railcols" key="cols" aria-hidden="true"><span>New</span><span>Open</span></p>`] : []),
     entry(null, html`<span class="fd-tile fd-tile-none" aria-hidden="true">${icon('all')}</span>`, 'Everything', null, counts(() => true), hueStyle(null)),
     ...(!d ? [html`<p class="fd-empty fd-loading" key="loading"><span class="kit-spin" role="img" aria-label="Loading"></span>Loading</p>`] : [
       ...busy.map(place),
@@ -1839,6 +2044,12 @@ const placeButton = (path, label, opts) => html`<button type="button" class="kit
   ${tile(path, 'is-small')}<span>${path ? (((state.data && state.data.projects) || []).find((p) => p.path === path) || { slug: baseName(path) }).slug : 'Unsorted'}</span>${icon('chevron', 'fd-chev')}
 </button>`;
 const addPlace = () => button('Add a place', 'folder', (e) => placePicker(e.currentTarget, { title: 'Add a place', current: undefined, onPick: () => {} }));
+
+// A box to write in that shows its markdown as you write. `box` is a ref that then holds it, and it answers like a textarea.
+function Words({ box, start, ...props }) {
+  const hold = useRef((el) => { if (el) { rich(el); if (start) el.value = start; } box.current = el || box.current; }).current;
+  return html`<div ref=${hold} ...${props}></div>`;
+}
 
 // The tools any writing box carries: Attach (or paste, or drop) a file, and a Preview of how it will read.
 // `area` is a ref to the box; call `onInput` from the box's input handler so an open preview follows the words.
@@ -1894,7 +2105,7 @@ function ReplyBox({ box, id, placeholder, label, send }) {
   };
   const keys = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !blank && !busy) { e.preventDefault(); go(); } };
   return html`<div class="fd-reply-box">
-    <textarea ref=${area} class="fd-draft" data-keeps=${box} rows="1" aria-label=${placeholder} placeholder=${placeholder} data-draft="detail" onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}></textarea>
+    <${Words} box=${area} class="fd-draft" data-keeps=${box} aria-label=${placeholder} placeholder=${placeholder} data-draft="detail" onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}/>
     ${writer.preview}
     <div class="fd-reply-foot">
       ${writer.tools}
@@ -2000,9 +2211,8 @@ function closeCardMenu() { if (menu.opts && menu.opts.card) closeMenu(false); }
 function Editor({ it }) {
   const card = it.card;
   const area = useRef(null);
-  // The box is kept after this pane closes, so a save that finishes later (a place added through the
+  // Words keeps the box after this pane closes, so a save that finishes later (a place added through the
   // picker, say) still sends this draft's own words.
-  const hold = useRef((el) => { if (el) area.current = el; }).current;
   const writer = useWriter(area);
   const [saved, setSaved] = useState(() => draftSaved('edit', card.id));
   // Words not yet saved come back into the box; the box keeps them as they are typed, and only a save, a send or a
@@ -2029,7 +2239,7 @@ function Editor({ it }) {
   return [
     html`<div class="fd-kinds" role="radiogroup" aria-label="Kind of card">${KINDS.map((k) => html`<button type="button" role="radio" class="kit-btn fd-kind" aria-checked=${String(k.verb === card.verb)} onClick=${() => save({ verb: k.verb, text: area.current.value })}>${icon(k.icon)}<span>${k.word}</span></button>`)}</div>`,
     html`<div class="fd-reply-box">
-      <textarea ref=${hold} class="fd-draft fd-edit" rows="3" aria-label="Card text" data-keeps="edit" data-draft=${'edit:' + card.id} onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}>${card.text}</textarea>
+      <${Words} box=${area} start=${card.text} class="fd-draft fd-edit" aria-label="Card text" data-keeps="edit" data-draft=${'edit:' + card.id} onInput=${typed} onKeyDown=${keys} ...${writer.boxProps}/>
       ${writer.preview}
       ${writer.tools}
       ${unsavedNote(saved)}
@@ -2039,7 +2249,7 @@ function Editor({ it }) {
     html`<p class="fd-err" role="alert"></p>`,
     html`<div class="fd-actions">
       ${button('Save', 'save', () => save({ text: area.current.value }), { key: '⌘S' })}
-      ${it.stage === 'draft' ? button('Send', 'send', sendNow, { cls: 'fd-send', key: '⌘↵' }) : null}
+      ${it.stage === 'draft' ? button(card.backlog ? 'Send now' : 'Send', 'send', sendNow, { cls: 'fd-send', key: '⌘↵' }) : null}
       ${button(armed ? 'Confirm discard' : 'Discard', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}
     </div>`,
   ];
@@ -2164,9 +2374,11 @@ function detailHead(it) {
   if (it.type !== 'card') return html`<div class="fd-detail-head"><div class="fd-detail-id">${stagePip(it)}</div>${close}</div>`;
   const first = plain(it.card.text).split('\n')[0];
   const answered = it.stage === 'answered';
+  // A card no agent holds can be moved between Now and Backlog from here, or with b.
+  const when = canMoveWhen(it) ? whenControl(it.card.backlog ? 'backlog' : 'now', (id) => { if ((id === 'backlog') !== !!it.card.backlog) toggleWhen(it); }, { id: 'fd-card-when', label: 'When this card is worked on' }) : null;
   return html`<div class="fd-detail-head">
     <div class="fd-detail-id">${refChip(it.card, true)}<h2 class="fd-detail-title" title=${first}><span class="fd-fade-x">${first}</span></h2></div>
-    <div class="fd-detail-tools">${close}</div>
+    <div class="fd-detail-tools">${when}${close}</div>
     ${answered ? html`<div class="fd-pane-acts">
       ${button('Done', 'check', () => done(it), { cls: 'fd-act-done', key: 'e', act: 'done' })}
       ${button('Reply', 'reply', () => focusDraft('detail'), { key: 'r', act: 'reply' })}
@@ -2215,13 +2427,13 @@ function detailBody(it) {
     ];
   }
   const card = it.card;
-  const s = STAGES[it.stage];
+  const s = stageInfo(it);
   const days = stalledDays(it);
   const meta = html`<div class="fd-detail-meta">
     <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
     ${card.project ? html`<span class="fd-where-chip">${tile(card.project, 'is-small')}${baseName(card.project)}</span>` : null}
     ${laneChip(card)}
-    <span class=${'fd-statechip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>
+    ${card.backlog || (it.stage === 'answered' && jetLook()) ? null : html`<span class=${'fd-statechip' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}${s.word}</span>`}
     ${it.stage === 'answered' ? null : moreMenu(card)}
   </div>`;
   const where = it.stage === 'gated'
@@ -2230,8 +2442,8 @@ function detailBody(it) {
       <div class="fd-gate-act">${button('Not needed', 'check', () => act(() => api('/api/cards/' + card.id + '/ungate', {})))}</div>
     </div>`
     : foreignWriter(card) ? html`<p class="fd-where is-warn" data-foreign="1">${icon('alert')}<b>${s.word}</b><span>${whereabouts(card)}</span></p>`
-    // An answer needs no line saying so: the answer itself comes next.
-    : it.stage === 'answered' ? null
+    // An answer needs no line saying so: the answer itself comes next. A card in the backlog says it in its own control above.
+    : it.stage === 'answered' || card.backlog ? null
     : days ? html`<p class="fd-where is-warn" data-stall="1">${icon('clock')}<b>${'No answer for ' + days + ' days'}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`
     : html`<p class=${'fd-where' + (s.tone ? ' is-' + s.tone : '')}>${icon(s.icon)}<b>${s.word}</b>${whereabouts(card) ? html`<span class="fd-where-more">${whereabouts(card)}</span>` : null}</p>`;
   // An answer goes straight under the actions; its kind, place and state wait below it.
@@ -2345,6 +2557,15 @@ const now = { items: [], shown: [], present: new Set(), areas: "" };
 // The parts of the page drawn from `state`, each into its own fixed element. Drawing is synchronous,
 // so code that changes the state can focus or measure what it just drew on the next line.
 const REGIONS = [['#fd-views', ViewTabs], ['#fd-rail', Rail], ['#fd-view', View], ['#fd-detail', Detail], ['.fd-capture', Capture], ['#fd-float', Float], ['#fd-modal', Settings]];
+if (far) {
+  const bar = document.createElement('section');
+  bar.className = 'fd-lock';
+  bar.setAttribute('aria-label', 'Lock');
+  document.querySelector('.fd-capture').before(bar);
+  REGIONS.push(['.fd-lock', LockBar]);
+  // A part can redraw itself without the whole page drawing, so new controls are caught as they appear.
+  new MutationObserver(syncLock).observe(document.body, { childList: true, subtree: true });
+}
 function paint() {
   now.items = buildItems();
   now.shown = visible(now.items);
@@ -2357,6 +2578,7 @@ function paint() {
   const sel = was && was.closest && was.closest('#fd-view') && was.dataset.sel;
   for (const [where, Region] of REGIONS) render(html`<${Region}/>`, document.querySelector(where));
   syncInert();
+  if (far) syncLock();
   // The bento grid places each group by name; the areas follow which groups are on the desk.
   $('fd-view').style.setProperty('--fd-areas', state.view === 'list' && now.areas ? now.areas : 'none');
   syncCapture();
@@ -2369,6 +2591,22 @@ function paint() {
   fitBar();
   markClipped(document);
 }
+
+// One jet crosses the header when a card leaves (climbing) or one is finished (landing). Nothing moves when motion is off.
+function fly(how) {
+  const jet = $('fd-jet');
+  if (!jet || !jetLook() || !motionOn() || !jet.animate) return;
+  jet.getAnimations().forEach((a) => a.cancel());
+  const w = innerWidth;
+  jet.animate(how === 'go'
+    ? [{ transform: 'translate(' + w * 0.12 + 'px, 30px) rotate(0deg)', opacity: 0 }, { transform: 'translate(' + w * 0.3 + 'px, 24px) rotate(-4deg)', opacity: 1, offset: 0.25 }, { transform: 'translate(' + w * 0.9 + 'px, -34px) rotate(-9deg)', opacity: 1 }]
+    : [{ transform: 'translate(' + w * 0.02 + 'px, -30px) rotate(8deg)', opacity: 1 }, { transform: 'translate(' + w * 0.5 + 'px, 8px) rotate(3deg)', opacity: 1, offset: 0.65 }, { transform: 'translate(' + w * 0.68 + 'px, 14px) rotate(0deg)', opacity: 0 }],
+  { duration: 1150, easing: how === 'go' ? 'cubic-bezier(.5,0,.8,.7)' : 'cubic-bezier(.2,.5,.4,1)' });
+}
+(() => {
+  const bar = document.querySelector('.kit-bar');
+  if (bar && !$('fd-jet')) bar.insertAdjacentHTML('afterbegin', '<svg id="fd-jet" class="fd-jet" viewBox="0 0 92 30" aria-hidden="true"><path d="M2 13C18 9 60 8 76 10c8 1 14 4 14 6s-6 4-14 4H30C18 20 8 18 2 13Z" fill="#fff3e6"/><path d="M3 13 0 1h7l10 10zM52 17 34 29h-8l10-12zM44 10 34 4h-6l6 6z" fill="#fff3e6"/></svg>');
+})();
 
 // The view tabs in the bar, each with its number key.
 function ViewTabs() {
@@ -2420,9 +2658,9 @@ async function refresh() {
   let unchanged = false;
   try {
     const [waiting, cards, projects, health, closed, recent] = await Promise.all([
-      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'), loadTrust().catch(() => {}),
+      api('/api/waiting'), api('/api/cards?open=1'), api('/api/projects'), api('/api/health'), api('/api/cards?state=closed'), api('/api/recent'), loadTrust().catch(() => {}), loadLock().catch(() => {}),
     ]);
-    const read = JSON.stringify([waiting, cards, projects, health, closed, recent, trust.installed, trust.signs]);
+    const read = JSON.stringify([waiting, cards, projects, health, closed, recent, trust.installed, trust.signs, locked(), lock.devices]);
     unchanged = read === lastRead;
     lastRead = read;
     syncReads(waiting.reads || []);
@@ -2527,7 +2765,7 @@ document.addEventListener('keydown', (e) => {
   // A sheet in the card's place answers only ? to close it: moving or switching behind it would act on what it covers.
   if ((state.showKeys || state.showPlaces) && k !== '?') return;
   // A held key must not work through several cards: the owner reads each one first.
-  if (e.repeat && 'esx'.includes(k)) return;
+  if (e.repeat && 'esxb'.includes(k)) return;
   if (k === 'c' || k === 'n') { e.preventDefault(); $('fd-text').focus(); }
   else if (k === '/') { e.preventDefault(); $('fd-search-wrap').classList.add('is-open'); $('fd-find').setAttribute('aria-expanded', 'true'); $('fd-search').focus(); }
   else if (k === '?') { state.showKeys = !state.showKeys; drawAll(); }
@@ -2537,13 +2775,14 @@ document.addEventListener('keydown', (e) => {
   else if (k === '[') stepPlace(-1);
   else if (k === ']') stepPlace(1);
   else if (k === ',' || (k === 's' && !(it && it.stage === 'draft'))) { e.preventDefault(); openSettings(); }
-  else if (!it || layerOpen()) return;
+  else if (!it || layerOpen() || (locked() && 'esxb'.includes(k))) return;
   // Enter on a focused button or link presses it; only Enter on a row or the page itself jumps to the follow-up box.
   else if (k === 'Enter' && t instanceof Element && t.closest('button, a[href], select, summary, [role=button], [role=menuitem], [role=tab]')) return;
   else if (k === 'Enter' || k === 'r' || k === 'o') { e.preventDefault(); focusDraft(document.querySelector('[data-draft^="edit:"]') ? 'edit:' + it.card.id : 'detail'); }
   else if (k === 'e' && it.type === 'card' && it.stage === 'answered') done(it);
   else if (k === 's' && it.stage === 'draft') sendDraft(it);
   else if (k === 'u' && it.unread) keepUnread(it);
+  else if (k === 'b' && it.type === 'card') toggleWhen(it);
   else if (k === 'x' && it.type === 'card' && it.stage !== 'done' && it.stage !== 'answered') withdraw(it);
 });
 
@@ -2551,11 +2790,28 @@ document.addEventListener('keydown', (e) => {
 // the settings window: every setting the page has, in tabs, with one search across them all
 
 const LOOKS = [
+  { id: 'jet', word: 'Jet age', help: 'Flat colour and a timetable of strips. Orange waits on you, green is new.' },
   { id: 'bento', word: 'Bento', help: 'Each group is its own tile, sized by how much it needs you.' },
   { id: 'deck', word: 'Dense deck', help: 'One column of tight tiles, so more answers fit the first screen.' },
   { id: 'strips', word: 'Place strips', help: 'Each card head is painted in its place colour.' },
 ];
-const lookNow = () => document.documentElement.dataset.look || 'bento';
+const lookNow = () => document.documentElement.dataset.look || 'jet';
+// The colours of the Jet age theme. Each is a few numbers in app.css (the palettes list); the other themes keep their own colours.
+const PALETTES = [
+  { id: 'plum', word: 'Plum', help: 'Aubergine and pink.' },
+  { id: 'slate', word: 'Slate', help: 'Quiet grey-blue.' },
+  { id: 'harbour', word: 'Harbour', help: 'Navy and sky blue.' },
+  { id: 'dusk', word: 'Dusk', help: 'Twilight violet.' },
+  { id: 'sand', word: 'Sand', help: 'Paper and ink blue.' },
+  { id: 'mono', word: 'Mono', help: 'Black and white.' },
+];
+const paletteNow = () => document.documentElement.dataset.palette || 'plum';
+function setPalette(id) {
+  if (!PALETTES.some((p) => p.id === id)) return;
+  document.documentElement.dataset.palette = id;
+  try { localStorage.setItem('fd-palette', id); } catch (e) { /* private mode */ }
+  drawAll();
+}
 function setLook(id) {
   if (!LOOKS.some((l) => l.id === id)) return;
   document.documentElement.dataset.look = id;
@@ -2579,7 +2835,11 @@ const foldQuiet = () => stored('fd-fold-quiet', true) !== false;
 function lookDrawing(id) {
   const cell = (x, y, w, h, cls) => html`<rect x=${x} y=${y} width=${w} height=${h} rx="3" class=${cls}/>`;
   const strip = (x, y, w, hue) => html`<rect x=${x} y=${y} width=${w} height="4" rx="2" style=${'fill: oklch(0.6 0.13 ' + hue + ')'}/>`;
-  const parts = id === 'bento' ? [
+  const parts = id === 'jet' ? [
+    cell(6, 6, 108, 9, 'd-bar'),
+    cell(6, 19, 108, 14, 'd-wait'),
+    ...[37, 47, 57].map((y) => [cell(6, y, 108, 8, 'd-cell'), cell(6, y, 7, 8, 'd-new'), cell(17, y + 3, 80, 2.5, 'd-hero')]).flat(),
+  ] : id === 'bento' ? [
     cell(6, 6, 108, 8, 'd-cap'),
     cell(6, 18, 70, 18, 'd-tint'), cell(80, 18, 34, 18, 'd-cell'),
     cell(6, 40, 108, 14, 'd-tint'), cell(10, 44, 100, 6, 'd-hero'),
@@ -2607,11 +2867,15 @@ const SETTING_TABS = [
   { id: 'cards', word: 'New cards', icon: 'task' },
   { id: 'places', word: 'Places', icon: 'folder' },
   { id: 'signing', word: 'Signing', icon: 'lock' },
+  { id: 'devices', word: 'Devices', icon: 'desk' },
   { id: 'keys', word: 'Keys', icon: 'keys' },
-];
+  // Signing is set up with the Mac's password, on the Mac; devices only matter on a desk that answers the tailnet.
+].filter((t) => t.id === 'devices' ? where : t.id !== 'signing' || !far);
 const SETTINGS = [
   { tab: 'appearance', id: 'look', title: 'Theme', help: 'How the list is laid out and drawn.', words: 'look layout bento dense deck place strips tiles', wide: true,
     control: () => html`<div class="fd-looks" role="radiogroup" aria-label="Theme">${LOOKS.map((l) => html`<button type="button" role="radio" class="fd-look" aria-checked=${String(lookNow() === l.id)} data-look-pick=${l.id} onClick=${() => setLook(l.id)}>${lookDrawing(l.id)}<span class="fd-look-word">${l.word}</span><span class="fd-look-help">${l.help}</span></button>`)}</div>` },
+  { tab: 'appearance', id: 'palette', title: 'Colours', help: 'The colours of the Jet age theme. The other themes keep their own.', words: 'palette colour color plum slate harbour dusk sand mono black white jet age theme', wide: true,
+    control: () => html`<div><div class="fd-palettes" role="radiogroup" aria-label="Colours">${PALETTES.map((p) => html`<button type="button" role="radio" class="fd-palette" data-palette=${p.id} aria-checked=${String(paletteNow() === p.id)} data-palette-pick=${p.id} onClick=${() => setPalette(p.id)}><span class="fd-swatch" aria-hidden="true"><i></i><i></i><i></i></span><span class="fd-palette-text"><span class="fd-palette-word">${p.word}</span><span class="fd-palette-help">${p.help}</span></span></button>`)}</div>${lookNow() === 'jet' ? null : html`<p class="fd-palettes-note" data-palette-note="1">Not used by this theme.</p>`}</div>` },
   { tab: 'appearance', id: 'mode', title: 'Colour mode', help: 'Dark, light, or what the system uses.', words: 'dark light system night day',
     control: () => html`<${Segments} label="Colour mode" options=${MODES} value=${modeNow()} onPick=${setMode}/>` },
   { tab: 'appearance', id: 'size', title: 'Text size', help: 'The same three sizes as the bar.', words: 'font small medium large zoom',
@@ -2630,9 +2894,11 @@ const SETTINGS = [
     control: () => button('Reset widths', 'close', () => { setWidth('rail', null); setWidth('detail', null); flash('Widths reset.'); }) },
   { tab: 'signing', id: 'pair', title: 'Sign as you', help: 'What you send from this browser carries your signature, so agents act on it as your own words.', words: 'pair key password login trust verified owner signature', wide: true,
     control: () => html`<${PairControl}/>` },
+  { tab: 'devices', id: 'devices', title: far ? 'This device' : 'Other devices', help: far ? 'Stays open for 12 hours after a fingerprint.' : 'Each one reads the desk over Tailscale, and changes it after a fingerprint.', words: 'phone tailnet tailscale fingerprint passkey lock open code', wide: true,
+    control: () => html`<${DevicesControl}/>` },
   { tab: 'keys', id: 'keys', title: 'Keyboard', help: 'Every key the page answers to.', words: KEYS.map(([k, w]) => k + ' ' + w).join(' '), wide: true,
     control: () => html`<dl class="fd-keys">${KEYS.map(([k, what]) => [html`<dt>${k.split(' ').map((x) => kbd(x))}</dt>`, html`<dd>${what}</dd>`])}</dl>` },
-];
+].filter((it) => SETTING_TABS.some((t) => t.id === it.tab));
 // Pairing in Settings: the browser's key and its state, and the password box that pairs it.
 function PairControl() {
   const [asking, setAsking] = useState(!trust.key);
@@ -2884,7 +3150,7 @@ function moveIn(el, dx) {
 const hover = { timer: 0, key: null };
 let hoverEl = null;
 function hoverCard(it) {
-  const s = STAGES[it.stage];
+  const s = stageInfo(it);
   const chips = html`<p class="fd-hover-chips">
     ${stagePip(it)}
     <span class="fd-kindmark">${icon(it.kind.icon)}${it.kind.word}</span>
@@ -3027,7 +3293,7 @@ function Handles() {
 function Float() {
   return [html`<${Toast} key="toast"/>`, html`<${Handles} key="handles"/>`, html`<${Picker} key="picker"/>`, html`<${Menu} key="menu"/>`, html`<${Hover} key="hover"/>`];
 }
-const drawFloat = () => { render(html`<${Float}/>`, $('fd-float')); syncInert(); };
+const drawFloat = () => { render(html`<${Float}/>`, $('fd-float')); syncInert(); syncCapture(); };
 
 // A wheel over any strip of tabs moves along it: the views, the places, and the board's lanes.
 (() => {
@@ -3069,7 +3335,7 @@ $('fd-scrim').addEventListener('click', closePane);
   const pane = $('fd-detail');
   let from = null;
   pane.addEventListener('pointerdown', (e) => {
-    if (!matchMedia('(max-width: 820px)').matches || !(e.target instanceof Element) || !e.target.closest('.fd-detail-head') || e.target.closest('button, input, textarea')) return;
+    if (!matchMedia('(max-width: 820px)').matches || !(e.target instanceof Element) || !e.target.closest('.fd-detail-head') || e.target.closest('button, input, textarea, .fd-rich')) return;
     from = e.clientY;
     pane.setPointerCapture(e.pointerId);
   });
@@ -3108,7 +3374,7 @@ document.addEventListener('click', (e) => {
   const link = e.target instanceof Element ? e.target.closest('a[data-ref]') : null;
   if (link) { e.preventDefault(); openRef(Number(link.dataset.ref)); }
 });
-window.addEventListener('resize', () => markClipped(document));
+window.addEventListener('resize', () => { markClipped(document); });
 
 syncSize();
 drawAll();

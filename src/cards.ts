@@ -31,8 +31,8 @@ export type HoldReason = "no-target" | "no-live-session" | "session-gone" | "bro
 
 const MOVES: Record<State, readonly State[]> = {
   draft: ["captured", "closed"],
-  captured: ["held", "routed", "closed", "expired"],
-  held: ["routed", "held", "closed", "expired"],
+  captured: ["held", "routed", "closed", "expired", "draft"],
+  held: ["routed", "held", "closed", "expired", "draft"],
   routed: ["delivered", "claimed", "answered", "held", "closed", "expired"],
   delivered: ["claimed", "answered", "held", "routed", "closed"],
   claimed: ["answered", "held", "routed", "closed"],
@@ -73,6 +73,11 @@ export interface Card {
   writtenBy: (Writer & { ts: number }) | null;
   /** Which kind of model the owner wants on it, such as opus or fable. Null on cards from before lanes existed. */
   lane: string | null;
+  /**
+   * The owner parked it for later. It is a draft in every other way: it goes nowhere, never expires and is
+   * signed when it is sent. Sending it is how it leaves the backlog.
+   */
+  backlog: boolean;
   /** The message that last sent the card itself, as against a follow-up. */
   routedMsg: string | null;
   /**
@@ -148,6 +153,8 @@ export interface NewCard {
   sig?: Signature | null;
   /** Keep it as a draft instead of sending it. */
   draft?: boolean;
+  /** Keep it in the backlog instead of sending it. */
+  backlog?: boolean;
   /** Who wrote it; kept only for a draft. */
   writer?: Writer;
   lane?: string | null;
@@ -198,6 +205,7 @@ interface CardRow {
   written_by: string | null;
   written_ts: number | null;
   lane: string | null;
+  backlog: number | null;
   routed_msg: string | null;
   version: number | null;
   scope_project: string | null;
@@ -226,6 +234,7 @@ function toCard(r: CardRow): Card {
     needsOwner: r.needs_since ? { why: r.needs_why ?? "", by: r.needs_by ?? "", since: r.needs_since } : null,
     writtenBy: r.written_ts ? { via: r.written_via as Writer["via"], by: r.written_by, ts: r.written_ts } : null,
     lane: r.lane ?? null,
+    backlog: r.state === "draft" && !!r.backlog,
     routedMsg: r.routed_msg ?? null,
     scope: r.scope_project || r.scope_session ? { project: r.scope_project ?? null, session: r.scope_session ?? null } : null,
   };
@@ -289,6 +298,7 @@ export class CardStore {
     if (!cols.some((c) => c.name === "needs_why")) this.db.exec("ALTER TABLE cards ADD COLUMN needs_why TEXT; ALTER TABLE cards ADD COLUMN needs_by TEXT; ALTER TABLE cards ADD COLUMN needs_since INTEGER");
     if (!cols.some((c) => c.name === "written_via")) this.db.exec("ALTER TABLE cards ADD COLUMN written_via TEXT; ALTER TABLE cards ADD COLUMN written_by TEXT; ALTER TABLE cards ADD COLUMN written_ts INTEGER");
     if (!cols.some((c) => c.name === "lane")) this.db.exec("ALTER TABLE cards ADD COLUMN lane TEXT");
+    if (!cols.some((c) => c.name === "backlog")) this.db.exec("ALTER TABLE cards ADD COLUMN backlog INTEGER NOT NULL DEFAULT 0");
     if (!cols.some((c) => c.name === "routed_msg")) this.db.exec("ALTER TABLE cards ADD COLUMN routed_msg TEXT");
     if (!cols.some((c) => c.name === "version")) this.db.exec("ALTER TABLE cards ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
     if (!cols.some((c) => c.name === "scope_project")) this.db.exec("ALTER TABLE cards ADD COLUMN scope_project TEXT; ALTER TABLE cards ADD COLUMN scope_session TEXT");
@@ -445,11 +455,12 @@ export class CardStore {
     if (existing) return { card: existing, created: false };
     if (c.nonce) this.nonceFree(c.nonce);
     const t = this.now();
-    const w = c.draft && c.writer ? c.writer : null;
+    const unsent = c.draft || c.backlog;
+    const w = unsent && c.writer ? c.writer : null;
     this.db
       .query(
-        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, written_via, written_by, written_ts, lane, ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
+        `INSERT INTO cards (id, verb, text, project, session, state, created, updated, expires, nonce, sig, written_via, written_by, written_ts, lane, backlog, ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ref), 0) + 1 FROM cards))`,
       )
       .run(
         c.id,
@@ -457,7 +468,7 @@ export class CardStore {
         c.text,
         c.project ?? null,
         c.session ?? null,
-        c.draft ? "draft" : "captured",
+        unsent ? "draft" : "captured",
         c.created ?? t,
         t,
         c.expires ?? null,
@@ -467,6 +478,7 @@ export class CardStore {
         w?.by ?? null,
         w ? t : null,
         c.lane ?? null,
+        c.backlog ? 1 : 0,
       );
     this.touchNamed(c.text, c.id);
     return { card: this.get(c.id), created: true };
@@ -547,6 +559,20 @@ export class CardStore {
     if (filter.open) where.push("state NOT IN ('closed', 'expired')");
     const sql = `SELECT * FROM cards ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY updated DESC, id`;
     return (this.db.query(sql).all(...args) as CardRow[]).map(toCard);
+  }
+
+  /**
+   * Put a card in the backlog, where it waits until the owner sends it. Only a card no agent holds can go there.
+   * A signature covers one send by a set time, so a parked card drops its own and is signed again when it goes.
+   */
+  park(id: string): Card {
+    const card = this.get(id);
+    if (card.state !== "draft") {
+      if (card.sig) this.resign(id, null);
+      this.move(id, "draft");
+    }
+    this.db.query("UPDATE cards SET backlog = 1, expires = NULL, updated = ? WHERE id = ?").run(this.now(), id);
+    return this.get(id);
   }
 
   /** Move a card to a new state, refusing any move the state machine does not list. */

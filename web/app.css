@@ -124,6 +124,27 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 [aria-expanded="true"] > .fd-chev, .fd-chev.is-up { transform: rotate(180deg); }
 #fd-text, .fd-draft { display: block; width: 100%; margin: 6px 0; padding: 6px 0; font: 400 calc(15px * var(--t))/1.5 var(--kit-sans); color: var(--text); background: none; border: 0; border-radius: var(--radius-sm); resize: none; field-sizing: content; min-height: calc(1.5em + 12px); max-height: 40vh; }
 #fd-text::placeholder, .fd-draft::placeholder { color: var(--dim); }
+
+/* The writing box: markdown that looks like what it means while it is written. */
+.fd-rich { position: relative; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.fd-rich.is-empty::before { content: attr(placeholder); display: block; height: 0; overflow: visible; white-space: nowrap; color: var(--dim); pointer-events: none; }
+.fd-r-mark { color: var(--dim); font-weight: 400; font-style: normal; }
+.fd-r-bullet { color: var(--brand); font-weight: 600; }
+.fd-r-bold { font-weight: 650; }
+.fd-r-em { font-style: italic; }
+.fd-r-code, .fd-r-line:is(.is-block, .is-fence) { font-family: var(--kit-mono); font-size: .92em; }
+.fd-r-code { padding: 1px 3px; margin: 0 -1px; border-radius: 4px; background: var(--surface-2); }
+.fd-r-line.is-block { background: var(--surface-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.fd-r-line:is(.is-fence, .is-rule) { color: var(--dim); }
+.fd-r-line.is-head { font-size: 1.15em; font-weight: 700; }
+.fd-r-line.is-quote { color: var(--muted, var(--dim)); font-style: italic; }
+.fd-r-link, .fd-r-ref { color: var(--brand); text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 40%, transparent); text-underline-offset: 2px; }
+.fd-r-ref { font: 600 .9em var(--kit-mono); text-decoration: none; }
+.fd-r-file { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 260px); margin: 2px 1px; padding: 2px 8px; vertical-align: middle; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); user-select: all; }
+.fd-r-file img { display: none; }
+.fd-r-file.is-image { padding: 3px 8px 3px 3px; }
+.fd-r-file.is-image img { display: block; height: 52px; max-width: 120px; object-fit: cover; border-radius: 6px; }
+.fd-r-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .85em; }
 #fd-text:focus-visible, .fd-draft:focus-visible { outline: none; }
 .fd-capture-foot { display: flex; align-items: center; gap: var(--gap-2); flex-wrap: wrap; padding-top: var(--gap-2); margin-top: 2px; border-top: 1px solid var(--border); }
 .fd-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; flex: 1 1 18ch; min-width: 0; margin: 0; font-size: var(--fd-micro); color: var(--text-2); }
@@ -279,7 +300,7 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 4px; font: 500 calc(11
 .fd-capture .fd-tools { margin-right: 0; }
 .fd-tool[aria-pressed="true"] { color: var(--text); background: var(--surface-2); }
 .fd-preview { margin: var(--gap-1) 0; padding: 10px 12px; background: var(--bg); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
-textarea.is-drop { outline: 2px dashed var(--brand); outline-offset: 2px; }
+:is(textarea, .fd-rich).is-drop { outline: 2px dashed var(--brand); outline-offset: 2px; }
 .fd-quote { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 2px 7px; font: 500 var(--fd-micro)/1.4 var(--kit-sans); color: var(--text-2); background: none; border: 0; border-radius: 4px; cursor: pointer; }
 .fd-quote:hover { color: var(--text); background: var(--surface-2); }
 .fd-back-who .fd-time { margin-left: 0; }
@@ -930,12 +951,6 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-look-draw { display: block; width: 100%; height: auto; }
 .fd-look-word { font-weight: 650; }
 .fd-look-help { font-size: var(--fd-micro); line-height: 1.4; color: var(--text-2); }
-.d-desk { fill: var(--bg); }
-.d-cap { fill: var(--surface); stroke: var(--brand); stroke-width: 1; }
-.d-cell { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
-.d-sub { fill: var(--surface-2); }
-.d-tint { fill: color-mix(in srgb, var(--brand) 18%, var(--surface)); stroke: color-mix(in srgb, var(--brand) 45%, var(--border)); stroke-width: 1; }
-.d-hero { fill: color-mix(in srgb, var(--brand) 50%, var(--surface)); }
 @media (max-width: 820px) {
   .fd-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - 32px); }
   .fd-settings-side { border-right: 0; border-bottom: 1px solid var(--border); }
@@ -1074,3 +1089,557 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-earlier-head > .fd-chev { flex: none; }
 /* On a painted strip the place tile keeps a ring, so it does not melt into its own colour. */
 :root[data-look="strips"] :is(.fd-cardhead, .fd-linetop, .fd-heldhead) .fd-tile:not(.fd-tile-none) { box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.3), 0 0 0 1.5px color-mix(in srgb, var(--sink) 40%, transparent); }
+
+/* Over the tailnet, while locked: one bar stands where the capture box goes, and whatever changes the desk is out of reach. */
+.fd-lock:empty { display: none; }
+.fd-lock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow-md); }
+.fd-lock-state { display: inline-flex; align-items: center; gap: 6px; color: var(--warn-line); }
+.fd-lock-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.fd-lock .fd-pair-form { flex: 1 1 260px; }
+.fd-lock .kit-btn { border-radius: 999px; }
+[data-locked] { opacity: 0.45; }
+.fd-capture[data-locked] { display: none; }
+.fd-device-remove { margin-left: auto; }
+.fd-device-code { font: 700 calc(22px * var(--t))/1.2 var(--kit-mono); letter-spacing: 0.06em; }
+@media (max-width: 820px) { .fd-lock { order: 9; position: sticky; bottom: 0; z-index: 4; margin: auto -12px 0; border-width: 1px 0 0; border-radius: 18px 18px 0 0; padding-bottom: calc(10px + env(safe-area-inset-bottom)); box-shadow: var(--shadow-lg); } .fd-lock .fd-pair-form { flex-basis: 100%; } }
+
+/* ================================================================================
+   Jet age: a 1960s airline's control tower, calmed down. Flat colour, a clear colour for each
+   state, real depth (layered surfaces, soft shadows, clear edges). Decoration lives in three
+   places only: the header, the place stamps and the route dial.
+
+   Colours meaning state never change with the palette: orange is a card waiting on you, green
+   is a new answer. A palette only changes the cabin around them, and is a few numbers.
+   ================================================================================ */
+
+/* ---- The palettes. Each is hue, richness and lightness for the ground (gh gc lg) and the accent (ah ac).
+   Another palette is one more line here, one more entry in PALETTES (app.js) and nothing else. Keep every accent
+   well away from orange (about 52) and green (about 165). Mono has no accent hue (ac 0), so its brand is
+   white at night and near black by day (bd, bs lift or drop that one lightness). ---- */
+[data-palette="plum"]    { --gh: 340; --gc: 1;    --lg: 0;     --ah: 352; --ac: 1; }
+[data-palette="slate"]   { --gh: 255; --gc: 0.3;  --lg: 0.012; --ah: 245; --ac: 0.45; }
+[data-palette="harbour"] { --gh: 248; --gc: 1.2;  --lg: -0.02; --ah: 236; --ac: 1.3; }
+[data-palette="dusk"]    { --gh: 298; --gc: 1;    --lg: 0;     --ah: 304; --ac: 1.15; }
+[data-palette="sand"]    { --gh: 80;  --gc: 0.45; --lg: 0.02;  --ah: 268; --ac: 0.9; }
+[data-palette="mono"]    { --gh: 0;   --gc: 0;    --lg: 0;     --ah: 0;   --ac: 0;    --bd: 0.15; --bs: -0.2; }
+/* The numbers become colours, for night (d) and morning (l). The swatches in Settings read these as well. */
+[data-palette] {
+  --k-ground-d: oklch(calc(0.19 + var(--lg, 0)) calc(0.016 * var(--gc, 1)) var(--gh, 340));
+  --k-panel-d: oklch(calc(0.255 + var(--lg, 0)) calc(0.02 * var(--gc, 1)) var(--gh, 340));
+  --k-ink-d: oklch(0.96 calc(0.022 * var(--gc, 1)) var(--gh, 340));
+  --k-brand-d: oklch(calc(0.8 + var(--bd, 0)) calc(0.105 * var(--ac, 1)) var(--ah, 350));
+  --k-brandink-d: oklch(0.2 calc(0.04 * var(--ac, 1)) var(--ah, 350));
+  --k-bar-d: oklch(0.4 calc(0.125 * var(--ac, 1)) var(--ah, 350));
+  --k-barink-d: oklch(0.97 calc(0.02 * var(--ac, 1)) var(--ah, 350));
+  --k-ground-l: oklch(calc(0.945 + var(--lg, 0) / 2) calc(0.012 * var(--gc, 1)) var(--gh, 340));
+  --k-panel-l: oklch(0.982 calc(0.006 * var(--gc, 1)) var(--gh, 340));
+  --k-ink-l: oklch(0.22 calc(0.03 * var(--gc, 1)) var(--gh, 340));
+  --k-brand-l: oklch(calc(0.43 + var(--bs, 0)) calc(0.15 * var(--ac, 1)) var(--ah, 350));
+  --k-brandink-l: oklch(0.98 calc(0.012 * var(--ac, 1)) var(--ah, 350));
+  --k-bar-l: oklch(calc(0.45 + var(--bs, 0)) calc(0.15 * var(--ac, 1)) var(--ah, 350));
+  --k-barink-l: oklch(0.98 calc(0.012 * var(--ac, 1)) var(--ah, 350));
+}
+
+/* ---- Jet age tokens: every colour of the page, made from the palette and the two state colours. ---- */
+:root[data-look="jet"] {
+  --plate: "Avenir Next", "Futura", "Century Gothic", "Trebuchet MS", var(--kit-sans);
+  --bg: var(--k-ground-d);
+  --surface: var(--k-panel-d);
+  --surface-2: color-mix(in oklch, var(--k-panel-d) 91%, var(--k-ink-d));
+  --text: var(--k-ink-d);
+  --text-2: color-mix(in oklch, var(--k-ink-d) 88%, var(--k-ground-d));
+  --dim: color-mix(in oklch, var(--k-ink-d) 79%, var(--k-ground-d));
+  --text-3: var(--dim);
+  --border: color-mix(in oklch, var(--k-ink-d) 17%, var(--k-ground-d));
+  --brand: var(--k-brand-d);
+  --brand-content: var(--k-brandink-d);
+  --brand-hover: color-mix(in oklch, var(--k-brand-d) 82%, white);
+  --accent: color-mix(in oklch, var(--k-brand-d) 70%, var(--k-ink-d));
+  --accent-content: var(--k-brandink-d);
+  --bar: var(--k-bar-d);
+  --bar-ink: var(--k-barink-d);
+  /* What a card is: orange waits on you, green is new. They never change with the palette. */
+  --wait: oklch(0.76 0.165 54);
+  --wait-ink: oklch(0.2 0.05 28);
+  --wait-deep: oklch(0.66 0.17 50);
+  --wait-text: oklch(0.84 0.14 62);
+  --new: oklch(0.5 0.105 165);
+  --new-text: oklch(0.84 0.13 165);
+  --ok-line: var(--new-text);
+  --h-you: var(--wait);
+  --h-new: var(--new);
+  --h-sort: oklch(0.5 0.025 60);
+  --h-read: oklch(0.47 0.05 160);
+  --h-agents: oklch(0.54 0.1 240);
+  --h-backlog: oklch(0.5 0.08 300);
+  --h-held: oklch(0.5 0.125 27);
+  --h-drafts: oklch(0.5 0.02 330);
+  --h-done: oklch(0.42 0.015 330);
+  --paper: color-mix(in oklch, var(--k-panel-d) 95%, var(--k-ink-d));
+  --paper-edge: color-mix(in oklch, var(--k-ink-d) 12%, var(--k-panel-d));
+  --line: color-mix(in oklch, var(--k-ink-d) 9%, transparent);
+  --stamp-l: 0.84;
+  --stamp-ink-l: 0.26;
+  --desk-dot: transparent;
+  --cell-edge: var(--border);
+  --sub: color-mix(in oklch, var(--k-panel-d) 94%, var(--k-ink-d));
+  --sub-strip: var(--surface-2);
+  --rim: inset 0 1px 0 color-mix(in oklch, var(--k-ink-d) 9%, transparent);
+  --shadow-sm: 0 1px 1px oklch(0 0 0 / 0.4), 0 3px 6px oklch(0 0 0 / 0.28);
+  --shadow-md: 0 2px 2px oklch(0 0 0 / 0.35), 0 8px 16px oklch(0 0 0 / 0.32);
+  --shadow-lg: 0 2px 3px oklch(0 0 0 / 0.35), 0 14px 26px oklch(0 0 0 / 0.38), 0 28px 44px oklch(0 0 0 / 0.26);
+  --ring: var(--text);
+}
+:root[data-look="jet"][data-theme="light"], :root[data-look="jet"] body.light {
+  --bg: var(--k-ground-l);
+  --surface: var(--k-panel-l);
+  --surface-2: color-mix(in oklch, var(--k-panel-l) 92%, var(--k-ground-l));
+  --text: var(--k-ink-l);
+  --text-2: color-mix(in oklch, var(--k-ink-l) 84%, var(--k-panel-l));
+  --dim: color-mix(in oklch, var(--k-ink-l) 72%, var(--k-panel-l));
+  --border: color-mix(in oklch, var(--k-ink-l) 22%, var(--k-ground-l));
+  --brand: var(--k-brand-l);
+  --brand-content: var(--k-brandink-l);
+  --brand-hover: color-mix(in oklch, var(--k-brand-l) 82%, black);
+  --accent: color-mix(in oklch, var(--k-brand-l) 80%, var(--k-ink-l));
+  --accent-content: var(--k-brandink-l);
+  --bar: var(--k-bar-l);
+  --bar-ink: var(--k-barink-l);
+  --text-3: var(--dim);
+  --ok-line: var(--new-text);
+  --wait: oklch(0.8 0.16 58);
+  --wait-deep: oklch(0.7 0.17 52);
+  --wait-text: oklch(0.45 0.13 45);
+  --new: oklch(0.48 0.105 165);
+  --new-text: oklch(0.4 0.1 165);
+  --h-sort: oklch(0.58 0.03 60);
+  --h-read: oklch(0.52 0.06 160);
+  --h-agents: oklch(0.52 0.11 240);
+  --h-backlog: oklch(0.52 0.09 300);
+  --h-held: oklch(0.52 0.14 27);
+  --h-drafts: oklch(0.58 0.025 330);
+  --h-done: oklch(0.62 0.02 330);
+  --paper: oklch(1 0 0);
+  --paper-edge: color-mix(in oklch, var(--k-ink-l) 8%, var(--k-ground-l));
+  --line: color-mix(in oklch, var(--k-ink-l) 9%, transparent);
+  --stamp-l: 0.9;
+  --stamp-ink-l: 0.3;
+  --sub: color-mix(in oklch, var(--k-panel-l) 60%, var(--k-ground-l));
+  --rim: inset 0 1px 0 oklch(1 0 0);
+  --shadow-sm: 0 1px 1px oklch(0.3 0.05 var(--gh, 340) / 0.22), 0 3px 6px oklch(0.3 0.05 var(--gh, 340) / 0.14);
+  --shadow-md: 0 2px 2px oklch(0.3 0.05 var(--gh, 340) / 0.2), 0 8px 16px oklch(0.3 0.05 var(--gh, 340) / 0.18);
+  --shadow-lg: 0 2px 3px oklch(0.3 0.05 var(--gh, 340) / 0.2), 0 14px 26px oklch(0.3 0.05 var(--gh, 340) / 0.2), 0 28px 44px oklch(0.3 0.05 var(--gh, 340) / 0.14);
+}
+:root[data-look="jet"] body { background: var(--bg); }
+:root[data-look="jet"] h2 { font-family: var(--plate); }
+
+/* ---- The header: the one place the colour is printed in a band. ---- */
+:root[data-look="jet"] .kit-bar { color: var(--bar-ink); background-color: var(--bar); background-image: repeating-conic-gradient(from 1.5deg at 33px 160%, rgb(255 255 255 / 0.035) 0 4deg, transparent 4deg 8deg); border-bottom: 0; box-shadow: 0 3px 0 color-mix(in srgb, var(--bar) 55%, black), 0 6px 14px oklch(0 0 0 / 0.28); }
+:root[data-look="jet"] .kit-title { font: 700 calc(22px * var(--t))/1 var(--plate); letter-spacing: -0.012em; color: var(--bar-ink); }
+:root[data-look="jet"] .kit-bar .kit-i { color: inherit; }
+:root[data-look="jet"] .fd-views { background: oklch(0 0 0 / 0.22); box-shadow: none; }
+:root[data-look="jet"] .fd-viewtab { color: var(--bar-ink); font: 600 calc(14.5px * var(--t))/1 var(--plate); }
+:root[data-look="jet"] .fd-viewtab:hover { background: oklch(0 0 0 / 0.2); }
+:root[data-look="jet"] .fd-viewtab[aria-selected="true"] { color: var(--bar); background: var(--bar-ink); box-shadow: 0 2px 0 oklch(0 0 0 / 0.35); }
+:root[data-look="jet"] .fd-search { background: oklch(0 0 0 / 0.3); box-shadow: none; color: var(--bar-ink); }
+:root[data-look="jet"] .fd-search input { color: var(--bar-ink); }
+:root[data-look="jet"] .fd-search input::placeholder { color: color-mix(in oklch, var(--bar-ink) 78%, transparent); }
+:root[data-look="jet"] .fd-search kbd { color: var(--bar-ink); background: none; border-color: color-mix(in oklch, var(--bar-ink) 60%, transparent); }
+:root[data-look="jet"] .kit-bar .kit-btn, :root[data-look="jet"] .kit-bar .kit-theme { color: var(--bar-ink); background: none; }
+:root[data-look="jet"] .kit-bar .kit-btn:hover, :root[data-look="jet"] .kit-bar .kit-theme:hover { background: oklch(0 0 0 / 0.22); }
+:root[data-look="jet"] .fd-health { color: var(--bar-ink); }
+:root[data-look="jet"] .fd-health.is-ok .fd-dot { background: var(--new-text); }
+:root[data-look="jet"] .fd-health.is-bad { color: var(--wait-ink); background: var(--bar-ink); }
+:root[data-look="jet"] .fd-bar.is-low .fd-bar-low { background: var(--surface); }
+:root[data-look="jet"] .fd-bar.is-low .fd-bar-low .kit-btn, :root[data-look="jet"] .fd-bar.is-low .fd-bar-low .kit-theme { color: var(--text); }
+:root[data-look="jet"] .fd-bar.is-low .fd-bar-low .kit-btn:hover, :root[data-look="jet"] .fd-bar.is-low .fd-bar-low .kit-theme:hover { background: var(--surface-2); }
+/* One jet crosses the header when a card leaves or one is finished; it is a still picture when motion is off. */
+.fd-jet { display: none; }
+:root[data-look="jet"] .fd-jet { display: block; position: absolute; left: 0; top: 10px; width: 66px; height: 22px; opacity: 0; pointer-events: none; }
+
+/* ---- Place stamps: the place's two letters on its colour. ---- */
+:root[data-look="jet"] .fd-tile { width: calc(30px * var(--c)); height: calc(30px * var(--c)); border-radius: 30%; font: 700 calc(11.5px * var(--c))/1 var(--plate); letter-spacing: 0.02em; color: oklch(var(--stamp-ink-l) 0.09 var(--h)); background: oklch(var(--stamp-l) 0.06 var(--h)); background-image: none; box-shadow: none; }
+:root[data-look="jet"] .fd-tile.is-small { width: calc(22px * var(--c)); height: calc(22px * var(--c)); font-size: calc(9px * var(--c)); }
+:root[data-look="jet"] .fd-tile-none { color: var(--text-2); background: var(--surface-2); }
+:root[data-look="jet"] .fd-tile .kit-i { color: inherit; }
+
+/* ---- Places and the route dial. ---- */
+:root[data-look="jet"] .fd-rail { background: var(--surface); border-right: 1px solid var(--border); padding: 8px 8px 16px; }
+:root[data-look="jet"] .fd-rail-head h2 { font: 700 calc(13px * var(--t))/1 var(--plate); color: var(--text-2); }
+:root[data-look="jet"] .fd-placecard { margin: 0; min-height: max(calc(38px * var(--c)), var(--control)); padding: 3px 8px 3px 6px; gap: 0 9px; background: none; border: 0; border-radius: 8px; box-shadow: none; }
+:root[data-look="jet"] .fd-placecard:hover { background: color-mix(in oklch, var(--text) 7%, transparent); border: 0; }
+:root[data-look="jet"] .fd-placecard[aria-pressed="true"] { background: color-mix(in oklch, var(--brand) 16%, transparent); box-shadow: none; }
+:root[data-look="jet"] .fd-placecard + .fd-placecard { position: relative; }
+:root[data-look="jet"] .fd-placecard > .fd-tile { width: calc(28px * var(--c)); height: calc(28px * var(--c)); }
+:root[data-look="jet"] .fd-placecard-name { font-size: calc(13.5px * var(--t)); font-weight: 600; }
+:root[data-look="jet"] .fd-badges { grid-column: 2; gap: 2px 10px; }
+:root[data-look="jet"] .fd-badge.is-you { color: var(--new-text); }
+:root[data-look="jet"] .fd-badge-dot { background: var(--new-text); }
+:root[data-look="jet"] .fd-livedot { background: var(--wait-text); }
+:root[data-look="jet"] .fd-livedot.is-live { background: var(--new-text); box-shadow: 0 0 0 3px color-mix(in oklch, var(--new-text) 22%, transparent); }
+:root[data-look="jet"] .fd-agent-dot { background: var(--wait-text); }
+:root[data-look="jet"] .fd-agent-dot.is-live { background: var(--new-text); }
+:root[data-look="jet"] .fd-quietplaces { border-color: var(--border); }
+@media (max-width: 820px) { :root[data-look="jet"] .fd-rail { background: none; border-bottom-color: var(--border); } :root[data-look="jet"] .fd-placecard + .fd-placecard::before { display: none; } :root[data-look="jet"] .fd-placecard { border: 1px solid var(--border); background: var(--surface); } :root[data-look="jet"] .fd-placecard[aria-pressed="true"] { border-color: var(--text); box-shadow: none; } }
+
+/* ---- The list: groups in the order of need, each a timetable of strips. ---- */
+:root[data-look="jet"] #fd-view { container: fdview / inline-size; }
+:root[data-look="jet"] #fd-view[data-view="list"] { display: flex; flex-direction: column; gap: 14px; }
+:root[data-look="jet"] #fd-view[data-view="list"] .fd-group { gap: 6px; padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; }
+:root[data-look="jet"] .fd-main { padding-top: 10px; gap: 10px; }
+:root[data-look="jet"] .fd-ghead { gap: 9px; min-height: 28px; padding: 0 2px; font: 700 calc(17px * var(--t))/1.1 var(--plate); letter-spacing: -0.005em; }
+:root[data-look="jet"] .fd-gicon { display: none; }
+:root[data-look="jet"] .fd-ghead::after { content: ""; order: 5; flex: 1 1 24px; }
+:root[data-look="jet"] .fd-ghead .fd-count { order: 1; min-width: 0; padding: 0; font: 600 calc(14px * var(--t))/1 var(--kit-sans); color: var(--dim); background: none; border: 0; }
+:root[data-look="jet"] .fd-ghead .fd-gact, :root[data-look="jet"] .fd-ghead .fd-group-toggle { order: 6; margin-left: 0; }
+:root[data-look="jet"] .fd-gact { color: var(--text-2); background: none; border: 0; box-shadow: none; }
+:root[data-look="jet"] .fd-gact:hover { color: var(--text); background: var(--surface-2); }
+:root[data-look="jet"] .fd-gact:not(.is-armed) .kit-i { display: none; }
+:root[data-look="jet"] .fd-gact.is-armed { color: var(--err-line); background: var(--err-soft); }
+:root[data-look="jet"] #fd-view .g-new > .fd-ghead .fd-count { color: var(--new-text); font-weight: 700; background: none; border: 0; }
+:root[data-look="jet"] .fd-group > .fd-empty, :root[data-look="jet"] .fd-lane .fd-empty { color: var(--text-2); }
+:root[data-look="jet"] .fd-gbody { gap: 6px; }
+:root[data-look="jet"] .fd-answers { display: block; }
+
+/* The card waiting on you is the one flat poster on the page: orange, with dark ink. */
+:root[data-look="jet"] .g-you { padding: 6px 10px 10px !important; background: var(--wait) !important; color: var(--wait-ink); border-radius: 10px !important; box-shadow: var(--shadow-md) !important; }
+:root[data-look="jet"] .g-you > .fd-ghead { color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you > .fd-ghead .fd-count { color: var(--wait-ink); background: none; border: 0; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard { background: none; border: 0; border-radius: 8px; box-shadow: none; color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard + .fd-tilecard { border-top: 1px solid color-mix(in srgb, var(--wait-ink) 22%, transparent); border-radius: 0; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard:hover { background: oklch(1 0 0 / 0.12); }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard.is-sel { background: oklch(1 0 0 / 0.22); box-shadow: none; }
+:root[data-look="jet"] #fd-view .g-you .fd-cardhead { background: none; border: 0; color: var(--wait-ink); padding-bottom: 0; }
+:root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-agent, :root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-pip { color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-time, :root[data-look="jet"] #fd-view .g-you .fd-verb, :root[data-look="jet"] #fd-view .g-you .fd-book, :root[data-look="jet"] #fd-view .g-you .fd-ref, :root[data-look="jet"] #fd-view .g-you .fd-snippet-who, :root[data-look="jet"] #fd-view .g-you .fd-kindmark { color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-unseen { background: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-ask-q, :root[data-look="jet"] #fd-view .g-you .fd-said { font: 700 calc(19px * var(--t))/1.25 var(--plate); color: var(--wait-ink); letter-spacing: -0.008em; }
+:root[data-look="jet"] #fd-view .g-you .fd-snippet { background: oklch(1 0 0 / 0.35); color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-pill { color: oklch(0.97 0.02 28); background: var(--wait-ink); border: 0; box-shadow: none; }
+:root[data-look="jet"] #fd-view .g-you .fd-pill:hover { background: color-mix(in srgb, var(--wait-ink) 82%, white); }
+:root[data-look="jet"] #fd-view .g-you .fd-pill.is-no { color: var(--wait-ink); background: oklch(1 0 0 / 0.55); }
+:root[data-look="jet"] #fd-view .g-you .fd-quicks { background: oklch(1 0 0 / 0.6); border-color: transparent; }
+:root[data-look="jet"] #fd-view .g-you .fd-quick { color: var(--wait-ink); }
+
+/* To sort: plain tiles, quiet colour. */
+:root[data-look="jet"] #fd-view .fd-tilecard { border-radius: 8px; box-shadow: var(--shadow-sm); background: var(--paper); border: 0; }
+:root[data-look="jet"] #fd-view .fd-tilecard:hover { background: var(--paper); }
+:root[data-look="jet"] #fd-view .fd-row.fd-tilecard.is-sel { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ring), var(--shadow-md); }
+:root[data-look="jet"] .fd-cardhead { background: none; border: 0; padding: 8px 12px 0; }
+:root[data-look="jet"] #fd-view .fd-tilecard.in-sort { border-left: 0; }
+:root[data-look="jet"] #fd-view .fd-tilecard > .fd-said { font-size: calc(14px * var(--t)); }
+:root[data-look="jet"] .fd-pill { background: var(--surface-2); border-color: transparent; }
+:root[data-look="jet"] .fd-pill.is-main { color: var(--brand-content); background: var(--brand); }
+:root[data-look="jet"] .fd-pill.is-no { color: var(--err-line); }
+:root[data-look="jet"] .fd-lanechip { background: var(--surface-2); border-color: transparent; }
+:root[data-look="jet"] .fd-snippet { background: color-mix(in oklch, var(--text) 6%, var(--paper)); }
+:root[data-look="jet"] .fd-snippet.is-answer { background: color-mix(in srgb, var(--new) 16%, var(--paper)); }
+:root[data-look="jet"] .fd-snippet[data-gate="1"] { background: color-mix(in srgb, var(--wait) 18%, var(--paper)); }
+:root[data-look="jet"] .fd-snippet[data-gate="1"] .fd-snippet-who { color: var(--wait-text); }
+:root[data-look="jet"] .fd-unseen { background: var(--new-text); }
+
+
+/* A group is one sheet and its cards are lines on it. A line holds the place, the answer, the question and the age.
+   Nothing repeats what the group's heading already says, so a colour on a line always means something is wrong. */
+.fd-strips { display: grid; min-width: 0; background: var(--paper); border-radius: 12px; box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] #fd-view .fd-strip { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: calc(52px * var(--c)); margin: 0; padding: 7px 14px; background: none; border: 0; border-radius: 0; box-shadow: none; cursor: pointer; }
+:root[data-look="jet"] #fd-view .fd-strip + .fd-strip { border-top: 1px solid var(--line); }
+:root[data-look="jet"] #fd-view .fd-strip:first-child { border-radius: 12px 12px 0 0; }
+:root[data-look="jet"] #fd-view .fd-strip:last-child { border-radius: 0 0 12px 12px; }
+:root[data-look="jet"] #fd-view .fd-strip:only-child { border-radius: 12px; }
+:root[data-look="jet"] #fd-view .fd-strip:hover { background: color-mix(in oklch, var(--text) 4%, transparent); }
+:root[data-look="jet"] #fd-view .fd-strip.is-sel { background: color-mix(in oklch, var(--brand) 14%, transparent); }
+:root[data-look="jet"] #fd-view .fd-strip:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.fd-strip-stamp { flex: none; display: grid; }
+.fd-strip-main { flex: 1; min-width: 0; }
+.fd-strip .fd-l1, .fd-strip .fd-l2 { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--kit-sans); }
+.fd-strip .fd-l1 { font-size: calc(14px * var(--t)); line-height: calc(20px * var(--t)); color: var(--text); }
+.fd-strip .fd-l1 b { font-weight: 650; }
+.fd-strip .fd-l2 { font-size: calc(12.5px * var(--t)); line-height: calc(18px * var(--t)); color: var(--dim); }
+.fd-strip .fd-l2 > * + *::before { content: "\00B7"; margin: 0 6px; color: var(--dim); font-weight: 400; }
+.fd-strip .fd-l2 > * { display: inline; }
+.fd-strip .fd-l2 .fd-pip { display: inline; font-size: inherit; font-weight: 400; color: inherit; }
+.fd-strip .fd-l2 .fd-pip .kit-i { display: none; }
+.fd-strip.is-warn .fd-l2 .fd-pip.is-warn, .fd-strip .fd-l2 .fd-stall { margin: 0; font-size: inherit; color: var(--wait-text); }
+.fd-strip .fd-unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); }
+:root[data-look="jet"] #fd-view .fd-strip .fd-time { flex: none; margin: 0; font-size: calc(12.5px * var(--t)); color: var(--dim); font-variant-numeric: tabular-nums; }
+.fd-strip-act .fd-pill { white-space: nowrap; }
+.fd-strip .fd-quicks { top: 50%; right: 10px; transform: translateY(-50%); }
+:root[data-look="jet"] .fd-strip.is-sel:not(:hover) .fd-quicks, .fd-strip:has(.fd-strip-act) .fd-quicks { display: none !important; }
+:root[data-look="jet"] .fd-strip.is-sel:not(:hover) .fd-time { visibility: visible !important; }
+@container fdview (max-width: 620px) {
+  :root[data-look="jet"] #fd-view .fd-strip { gap: 10px; padding: 8px 12px; align-items: flex-start; }
+  .fd-strip-stamp { padding-top: 1px; }
+  .fd-strip .fd-l1 { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}
+/* Five kinds fit the open card's width when only the picked one keeps its picture. */
+:root[data-look="jet"] #fd-detail .fd-kind:not([aria-checked="true"]) .kit-i { display: none; }
+:root[data-look="jet"] .fd-heldgrid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+:root[data-look="jet"] .fd-heldplace { padding: 8px 10px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] .fd-heldhead { color: var(--text); font: 700 calc(14px * var(--t))/1.2 var(--plate); }
+:root[data-look="jet"] .fd-nolive { color: var(--err-line); background: var(--err-soft); }
+:root[data-look="jet"] .g-held .fd-gicon { display: none; }
+:root[data-look="jet"] .fd-morerows { color: var(--text-2); border-color: var(--border); }
+
+/* The other views take the same colours; their rows are the page's own. */
+:root[data-look="jet"] .fd-table-wrap, :root[data-look="jet"] .fd-lane { background: var(--surface); border-color: var(--border); }
+:root[data-look="jet"] .fd-table th { background: var(--surface-2); }
+:root[data-look="jet"] .fd-table td { border-color: var(--border); }
+:root[data-look="jet"] .fd-lane[data-lane="you"] { border-color: var(--wait); }
+:root[data-look="jet"] .fd-lane .fd-row { background: var(--paper); border: 0; box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] .fd-lane .fd-row:hover, :root[data-look="jet"] .fd-lane .fd-row.is-sel { background: var(--paper); }
+:root[data-look="jet"] .fd-lane .fd-row.is-sel { box-shadow: 0 0 0 2px var(--ring); }
+:root[data-look="jet"] .fd-lanejump.is-you { border-color: var(--wait); }
+:root[data-look="jet"] .fd-pip.is-you .kit-i { color: var(--new-text); }
+:root[data-look="jet"] .fd-pip.is-warn { color: var(--wait-text); }
+:root[data-look="jet"] .fd-row.is-unread .fd-said { font-weight: 650; }
+:root[data-look="jet"] .fd-row.is-warn, :root[data-look="jet"] .fd-lane .fd-row.is-warn { background: color-mix(in srgb, var(--wait) 16%, var(--paper)); box-shadow: inset 0 0 0 1px var(--wait-deep); }
+:root[data-look="jet"] .fd-day { font-family: var(--plate); }
+:root[data-look="jet"] .fd-event-icon { color: var(--text-2); }
+:root[data-look="jet"] .fd-journal { background: var(--surface); border-color: var(--border); }
+:root[data-look="jet"] .fd-jpart[data-part="waiting"]:has(li) h3 .kit-i { color: var(--wait-text); }
+:root[data-look="jet"] .fd-filter { background: color-mix(in srgb, var(--brand) 14%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
+
+/* ---- Now or Backlog: a two-way choice, used by the writing bar and by an open card. Every theme has it. ---- */
+.fd-when { display: inline-flex; gap: 2px; padding: 3px; background: var(--bg); border-radius: 999px; box-shadow: var(--well); }
+.fd-when-opt { display: inline-flex; align-items: center; gap: 5px; min-height: calc(26px * var(--c)); padding: 0 10px; font: 600 var(--fd-small)/1 var(--kit-sans); color: var(--text-2); white-space: nowrap; background: none; border: 0; border-radius: 999px; cursor: pointer; }
+.fd-when-opt:hover { color: var(--text); }
+.fd-when-opt[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--brand) 24%, var(--surface-2)); box-shadow: inset 0 0 0 1.5px var(--brand); }
+.fd-when-opt:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.fd-when-opt .kit-i { width: calc(14px * var(--t)); height: calc(14px * var(--t)); }
+.fd-chiprow, .fd-aux { display: contents; }
+@media (pointer: coarse) { .fd-when-opt { min-height: var(--control); } }
+
+/* ---- The writing bar. One card, the same piece as the reply box: one surface, one border, one radius, one focus ring.
+   The words take the full width. Under them is one row of controls. The words are alone in the grid area "text",
+   so a richer editor can take their place. ---- */
+:root[data-look="jet"] { --row: calc(34px * var(--c)); --rad: 10px; }
+@media (pointer: coarse) { :root[data-look="jet"] { --row: 46px; } }
+:root[data-look="jet"] .fd-capture { position: sticky; bottom: 8px; z-index: 5; order: 9; container: fdbar / inline-size; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "suggest suggest" "preview preview" "text text" "ctl tools"; gap: 0; align-items: center; margin: auto 0 8px; padding: 0; background: var(--paper); background-image: none; border: 1px solid var(--border); border-radius: var(--rad); box-shadow: 0 0 0 8px var(--bg), var(--shadow-md); }
+:root[data-look="jet"] .fd-capture:focus-within { border-color: color-mix(in oklch, var(--brand) 60%, var(--border)); }
+/* The list slides under the bar. Its edge fades out. */
+:root[data-look="jet"] .fd-capture::before { content: ""; position: absolute; left: -8px; right: -8px; bottom: calc(100% + 8px); height: 18px; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
+:root[data-look="jet"] .fd-capture > #fd-text { grid-area: text; width: 100%; min-width: 0; min-height: calc(1.5em + 16px); margin: 0; padding: 10px 14px 6px; background: none; border-radius: var(--rad) var(--rad) 0 0; box-shadow: none; }
+:root[data-look="jet"] .fd-capture > .fd-suggest { grid-area: suggest; margin: 8px 8px 0; background: var(--surface-2); border-color: var(--border); border-radius: calc(var(--rad) - 2px); }
+:root[data-look="jet"] .fd-capture > .fd-preview { grid-area: preview; margin: 8px 8px 0; background: var(--surface-2); border-radius: calc(var(--rad) - 2px); }
+/* The row of controls. Left: kind, place, Now or Backlog, then the quiet model and agent. Right: the tools and Send. */
+:root[data-look="jet"] .fd-capture-top { grid-area: ctl; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0; padding: 2px 0 8px 8px; }
+:root[data-look="jet"] .fd-chiprow { display: contents; }
+:root[data-look="jet"] .fd-capture-top > * { flex: none; }
+:root[data-look="jet"] .fd-capture-foot { grid-area: tools; display: flex; align-items: center; gap: 2px; padding: 2px 8px 8px 0; }
+:root[data-look="jet"] .fd-aux { display: flex; align-items: center; gap: 2px; }
+:root[data-look="jet"] .fd-capture .fd-tools { margin: 0; gap: 2px; }
+:root[data-look="jet"] .fd-chiprow .fd-place { order: 1; margin: 0; }
+:root[data-look="jet"] .fd-chiprow .fd-usechip { order: 2; }
+:root[data-look="jet"] .fd-chiprow .fd-when { order: 3; }
+:root[data-look="jet"] .fd-chiprow #fd-lane { order: 4; }
+:root[data-look="jet"] .fd-chiprow #fd-agent { order: 5; }
+:root[data-look="jet"] .fd-chip-btn, :root[data-look="jet"] .fd-usechip { min-height: var(--row); height: var(--row); gap: 6px; padding: 0 8px 0 10px; font: 500 calc(13px * var(--t))/1 var(--kit-sans); border-radius: var(--rad); }
+:root[data-look="jet"] .fd-capture .fd-chip-name { min-width: 0; max-width: 18ch; overflow: hidden; white-space: nowrap; }
+:root[data-look="jet"] .fd-capture .fd-kindbtn, :root[data-look="jet"] .fd-capture .fd-place { color: var(--text); background: var(--surface-2); border: 0; font-weight: 600; }
+:root[data-look="jet"] .fd-capture .fd-kindbtn:hover, :root[data-look="jet"] .fd-capture .fd-place:hover { background: color-mix(in srgb, var(--brand) 16%, var(--surface-2)); }
+:root[data-look="jet"] .fd-capture #fd-lane, :root[data-look="jet"] .fd-capture #fd-agent { color: var(--text-2); background: none; box-shadow: none; }
+:root[data-look="jet"] .fd-capture #fd-lane:hover, :root[data-look="jet"] .fd-capture #fd-agent:hover { color: var(--text); background: var(--surface-2); }
+:root[data-look="jet"] .fd-usechip { color: var(--text); background: none; border: 1.5px dashed var(--brand); }
+:root[data-look="jet"] .fd-when { height: var(--row); border-radius: var(--rad); }
+:root[data-look="jet"] .fd-when-opt { min-height: calc(var(--row) - 6px); border-radius: calc(var(--rad) - 3px); }
+:root[data-look="jet"] .fd-capture .fd-tool, :root[data-look="jet"] .fd-capture .kit-icon-only.fd-tool { width: var(--row); height: var(--row); min-height: var(--row); border-radius: var(--rad); color: var(--text-2); }
+:root[data-look="jet"] .fd-capture .fd-tool:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+:root[data-look="jet"] .fd-capture .fd-tool:disabled { color: var(--dim); }
+:root[data-look="jet"] .fd-capture .fd-send { height: var(--row); min-height: var(--row); margin-left: 6px; padding: 0 14px; border-radius: var(--rad); font-weight: 700; box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] .fd-capture .fd-send:disabled { color: var(--dim); background: var(--surface-2); box-shadow: none; }
+.fd-send-n { display: none; }
+:root[data-look="jet"] .fd-capture :is(button, textarea):focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+:root[data-look="jet"] .fd-capture #fd-text:focus-visible { outline: none; }
+/* A tooltip from the bar stands above its control. A toast stands above the bar. Neither covers a control. */
+:root[data-look="jet"] .fd-capture [data-tip]:is(:hover, :focus-visible)::after { top: auto; bottom: calc(100% + 8px); }
+:root[data-look="jet"] .fd-capture-top [data-tip]:is(:hover, :focus-visible)::after { left: 0; right: auto; }
+:root[data-look="jet"] .fd-sent { bottom: calc(var(--bar-h, 0px) + 28px); }
+/* The bar folds by usefulness as it narrows. With the card pane open it is about 715px wide. The model and agent
+   drop to icons first, then the kind, then the words of Now or Backlog and of the place. It stays one line. */
+@container fdbar (max-width: 899px) {
+  .fd-capture #fd-lane, .fd-capture #fd-agent { justify-content: center; width: var(--row); padding: 0; }
+  .fd-capture #fd-lane > span, .fd-capture #fd-agent > span, .fd-capture #fd-lane .fd-chev, .fd-capture #fd-agent .fd-chev { display: none; }
+  .fd-capture .fd-send kbd { display: none; }
+  .fd-capture .fd-place .fd-chip-name, .fd-capture .fd-usechip .fd-chip-name { max-width: 12ch; }
+}
+@container fdbar (max-width: 759px) {
+  .fd-capture .fd-kindbtn .fd-chip-name { display: none; }
+  .fd-capture .fd-kindbtn { padding: 0 6px 0 9px; gap: 3px; }
+  .fd-capture .fd-when-opt:not([aria-checked="true"]) > span { display: none; }
+  .fd-capture .fd-when-opt { padding: 0 8px; }
+  .fd-capture .fd-place .fd-chip-name, .fd-capture .fd-usechip .fd-chip-name { max-width: 9ch; }
+  .fd-capture .fd-send.is-backlog #fd-send-word, .fd-capture .fd-send.is-many #fd-send-word { display: none; }
+  .fd-capture .fd-send.is-many .fd-send-n { display: inline; }
+}
+@container fdbar (max-width: 619px) {
+  .fd-capture-top, .fd-capture-foot, .fd-aux { gap: 4px; }
+  .fd-capture .fd-when-opt > span { display: none; }
+  .fd-capture .fd-when-opt { padding: 0 7px; }
+  .fd-capture .fd-place .fd-chev { display: none; }
+  .fd-capture .fd-usechip .fd-chip-name { display: none; }
+  .fd-capture .fd-usechip { padding: 0 8px; }
+  .fd-capture-top:has(.fd-usechip) .fd-place .fd-chip-name { display: none; }
+}
+/* The five kinds stay a row in the editor of an open draft. */
+:root[data-look="jet"] .fd-kinds { flex-wrap: nowrap; height: var(--row); padding: 3px; gap: 2px; background: var(--bg); border-radius: var(--rad); box-shadow: var(--well); }
+:root[data-look="jet"] .fd-kind { min-height: calc(var(--row) - 6px); padding-inline: 8px; color: var(--text-2); border-radius: calc(var(--rad) - 3px); }
+:root[data-look="jet"] .fd-kind[aria-checked="true"] { color: var(--brand-content); background: var(--brand); box-shadow: none; }
+:root[data-look="jet"] .fd-reply-box, :root[data-look="jet"] .fd-approval, :root[data-look="jet"] .fd-lock { --row: calc(30px * var(--c)); }
+:root[data-look="jet"] .fd-lock { background: var(--surface); border-color: var(--border); }
+
+/* The reply box is the same piece, smaller. */
+:root[data-look="jet"] .fd-reply-box { margin: 0; background: var(--paper); border: 1px solid var(--border); border-radius: var(--rad); box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] .fd-reply-box:focus-within { border-color: color-mix(in oklch, var(--brand) 60%, var(--border)); }
+:root[data-look="jet"] .fd-reply-box .fd-draft { padding: 8px 12px; font-size: var(--fd-text); }
+:root[data-look="jet"] .fd-reply-foot { padding: 4px 6px 6px; background: none; border-top: 0; }
+:root[data-look="jet"] .fd-reply-box .fd-tool { width: var(--row); min-height: var(--row); padding: 0; border-radius: var(--rad); }
+:root[data-look="jet"] .fd-reply-box .fd-tool span { display: none; }
+:root[data-look="jet"] .fd-reply-box .fd-send { min-height: var(--row); padding: 0 12px; border-radius: var(--rad); }
+:root[data-look="jet"] .fd-approval { background: var(--paper); border-color: var(--border); }
+:root[data-look="jet"] .fd-approval .fd-draft { background: var(--bg); }
+:root[data-look="jet"] .fd-approval-foot .kit-btn { border-radius: var(--rad); }
+
+/* ---- The open card. ---- */
+:root[data-look="jet"] .fd-detail { background: var(--surface); border-color: var(--border); }
+@media (min-width: 1181px) { :root[data-look="jet"] .fd-detail { margin: 0; top: var(--fd-bar); height: calc(100vh - var(--fd-bar)); border-width: 0 0 0 1px; border-radius: 0; box-shadow: none; } }
+:root[data-look="jet"] .fd-detail-head h2, :root[data-look="jet"] .fd-detail-title { font-family: var(--plate); }
+:root[data-look="jet"] .fd-pane-acts .kit-btn { border-radius: var(--rad); background: none; }
+:root[data-look="jet"] .fd-pane-acts kbd { display: none; }
+:root[data-look="jet"] .fd-pane-acts .kit-btn.fd-act-done { color: var(--brand-content); background: var(--brand); box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] .fd-pane-acts .kit-btn:hover { background: color-mix(in srgb, var(--brand) 16%, var(--surface-2)); }
+:root[data-look="jet"] #fd-detail .fd-newest.fd-back { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 4px 2px 8px; }
+:root[data-look="jet"] .fd-back { background: var(--paper); border-color: var(--border); }
+:root[data-look="jet"] .fd-turn-you, :root[data-look="jet"] .fd-earlier-item { background: var(--paper); border: 1px solid var(--border); border-radius: 10px; }
+:root[data-look="jet"] .fd-statechip.is-you { color: #fff; background: var(--new); }
+:root[data-look="jet"] .fd-statechip.is-warn { color: var(--wait-ink); background: var(--wait); }
+:root[data-look="jet"] .fd-where.is-warn { color: var(--wait-text); border-color: var(--wait-deep); }
+:root[data-look="jet"] .fd-where.is-gate { background: color-mix(in srgb, var(--wait) 14%, var(--surface)); }
+:root[data-look="jet"] .fd-detail-foot { background: var(--surface); }
+:root[data-look="jet"] .fd-proposal { background: var(--paper); border-color: var(--border); }
+:root[data-look="jet"] .fd-chip[aria-checked="true"], :root[data-look="jet"] .fd-chip[aria-pressed="true"] { border-color: var(--brand); }
+
+
+/* ---- Settings: the choice of colours and the Jet age drawing. ---- */
+.fd-palettes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fd-palette { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; font: inherit; color: var(--text); text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
+.fd-palette:hover { border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
+.fd-palette[aria-checked="true"] { border-color: transparent; box-shadow: 0 0 0 2px var(--brand); }
+.fd-palette:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.fd-palette-text { display: grid; min-width: 0; }
+.fd-palette-word { font-weight: 650; }
+.fd-palette-help { font-size: var(--fd-micro); line-height: 1.3; color: var(--text-2); }
+.fd-swatch { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; flex: none; width: 36px; height: 36px; overflow: hidden; border-radius: 9px; box-shadow: 0 0 0 1px var(--border); }
+.fd-swatch i { display: block; }
+.fd-swatch i:nth-child(1) { grid-row: 1 / 3; background: var(--k-ground-d); }
+.fd-swatch i:nth-child(2) { background: var(--k-panel-d); }
+.fd-swatch i:nth-child(3) { background: var(--k-brand-d); }
+:root[data-theme="light"] .fd-swatch i:nth-child(1) { background: var(--k-ground-l); }
+:root[data-theme="light"] .fd-swatch i:nth-child(2) { background: var(--k-panel-l); }
+:root[data-theme="light"] .fd-swatch i:nth-child(3) { background: var(--k-brand-l); }
+.fd-palettes-note { margin: 6px 0 0; font-size: var(--fd-small); color: var(--text-2); }
+.d-bar { fill: var(--brand); }
+.d-wait { fill: var(--wait, oklch(0.76 0.165 54)); }
+.d-new { fill: var(--new, oklch(0.5 0.105 165)); }
+@media (max-width: 820px) { .fd-palettes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+:root[data-look="jet"] .fd-look[aria-checked="true"], :root[data-look="jet"] .fd-palette[aria-checked="true"] { box-shadow: 0 0 0 2px var(--brand), var(--shadow-sm); }
+:root[data-look="jet"] .fd-settings, :root[data-look="jet"] .fd-picker, :root[data-look="jet"] .fd-menu, :root[data-look="jet"] .fd-hover { background: var(--surface); border-color: var(--border); }
+:root[data-look="jet"] .fd-settings-side, :root[data-look="jet"] .fd-setting { background: var(--sub); }
+:root[data-look="jet"] .fd-settings-tab[aria-selected="true"] { box-shadow: 0 0 0 2px var(--brand); }
+:root[data-look="jet"] .fd-segment[aria-checked="true"] { color: var(--brand-content); background: var(--brand); }
+:root[data-look="jet"] .fd-sent { background: var(--surface); border-color: var(--border); }
+:root[data-look="jet"] .fd-sent.is-bad { color: var(--err-line); border-color: var(--err-line); }
+
+/* ---- Phone. At rest the bar is one line: the words and Send. Writing opens one row of controls and one row of tools with Send, so nothing under them moves. ---- */
+@media (max-width: 820px) {
+  :root[data-look="jet"] .fd-main { padding: 8px 12px 0; }
+  :root[data-look="jet"] .fd-capture { --row: 42px; bottom: 0; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "suggest suggest" "preview preview" "text send"; align-items: end; margin: auto -12px 0; padding: 4px 8px calc(6px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 16px 16px 0 0; box-shadow: var(--shadow-lg); }
+  :root[data-look="jet"] .fd-capture::before { display: none; }
+  :root[data-look="jet"] .fd-capture:focus-within { box-shadow: var(--shadow-lg); }
+  :root[data-look="jet"] .fd-capture-top, :root[data-look="jet"] .fd-aux { display: none; }
+  :root[data-look="jet"] .fd-capture-foot { display: contents; }
+  :root[data-look="jet"] .fd-capture #fd-text { padding: 9px 8px 9px 6px; min-height: 40px; }
+  :root[data-look="jet"] .fd-capture .fd-send { grid-area: send; align-self: end; margin: 0 0 3px; }
+  :root[data-look="jet"] .fd-capture:is(:focus-within, .is-writing, .is-held) { grid-template-areas: "suggest suggest" "preview preview" "text text" "ctl ctl" "tools send"; }
+  :root[data-look="jet"] .fd-capture:is(:focus-within, .is-writing, .is-held) .fd-capture-top { display: flex; grid-area: ctl; padding: 2px 2px 8px; }
+  :root[data-look="jet"] .fd-capture:is(:focus-within, .is-writing, .is-held) .fd-aux { display: flex; grid-area: tools; align-self: center; }
+  :root[data-look="jet"] .fd-sent { bottom: calc(var(--bar-h, 0px) + 12px); }
+  :root[data-look="jet"] .fd-detail { min-height: min(62vh, 560px); border-radius: 18px 18px 0 0; background: var(--surface); }
+  :root[data-look="jet"] .fd-detail > .fd-detail-head::before { background: var(--border); }
+  :root[data-look="jet"] .fd-lock { background: var(--surface); }
+  /* The waiting card keeps Answer on the question's last line, and the question a size smaller, so the answers get the screen. */
+  :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-ask-q { grid-column: 1; grid-row: 2; align-self: end; margin: 2px 8px 12px 14px; font-size: calc(16.5px * var(--t)); }
+  :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-tile-acts { grid-column: 2; grid-row: 2; align-self: end; margin: 0 12px 12px 0; }
+  :root[data-look="jet"] #fd-view .g-you > .fd-ghead { min-height: 24px; }
+  :root[data-look="jet"] .fd-railcols { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { :root[data-look="jet"] .fd-jet { display: none; } }
+
+/* ---- Jet age, finishing rules. ---- */
+.fd-looks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-look="jet"] .fd-deck { display: block; }
+:root[data-look="jet"] .fd-deck > .fd-morerows { margin-top: 6px; }
+
+/* ---- Jet age, second pass. ---- */
+:root[data-look="jet"] .fd-placecard { grid-template-columns: auto minmax(0, 1fr) auto; }
+:root[data-look="jet"] .fd-badges { grid-column: 3; grid-row: 1; flex-wrap: nowrap; margin: 0; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard > * { grid-column: 1 / -1; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-ask-q { grid-column: 1; grid-row: 2; margin: 2px 14px 12px; }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-tile-acts { grid-column: 2; grid-row: 2; margin: 0 14px 12px 0; }
+:root[data-look="jet"] .fd-shell { grid-template-columns: var(--fd-rail-w, calc(256px * var(--c))) minmax(0, 1fr); }
+:root[data-look="jet"] .fd-shell.has-detail { grid-template-columns: var(--fd-rail-w, calc(256px * var(--c))) minmax(0, 1fr) var(--fd-detail-w, minmax(340px, 420px)); }
+@media (max-width: 1180px) { :root[data-look="jet"] .fd-shell.has-detail { grid-template-columns: var(--fd-rail-w, calc(256px * var(--c))) minmax(0, 1fr); } }
+@media (max-width: 820px) { :root[data-look="jet"] .fd-shell, :root[data-look="jet"] .fd-shell.has-detail { grid-template-columns: none; } }
+:root[data-look="jet"] .fd-badges { gap: 2px 8px; }
+.fd-looks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.fd-look { padding: 8px; }
+.fd-look-help { font-size: calc(11px * var(--t)); }
+
+/* ---- Jet age, third pass: one strong fill in the bar (Send); a chosen kind or when is a raised pill with the accent ring. ---- */
+:root[data-look="jet"] .fd-kind[aria-checked="true"], :root[data-look="jet"] .fd-when-opt[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--brand) 24%, var(--surface-2)); box-shadow: none; }
+:root[data-look="jet"] .fd-kind[aria-checked="true"]:hover { background: color-mix(in srgb, var(--brand) 30%, var(--surface-2)); }
+:root[data-look="jet"] #fd-view .g-you .fd-ask-q { max-height: none; }
+
+
+/* Locked over the tailnet, the lock bar stands where the writing bar goes. */
+:root[data-look="jet"] .fd-capture[data-locked] { display: none; }
+
+/* ---- Jet age, round two. ---- */
+/* The places list gives its two counts in columns under their heads. */
+.fd-railcols { display: none; }
+:root[data-look="jet"] .fd-railcols { display: grid; grid-template-columns: 2.4em 2.4em; justify-content: end; gap: 0 8px; margin: 2px 0 2px; padding: 0 8px; font: 600 var(--fd-micro)/1 var(--kit-sans); color: var(--text-2); text-align: right; }
+:root[data-look="jet"] .fd-badges { display: grid; grid-template-columns: 2.4em 2.4em; gap: 0 8px; justify-items: end; }
+:root[data-look="jet"] .fd-badge { justify-content: flex-end; gap: 0; font: 600 calc(13.5px * var(--t))/1 var(--kit-sans); font-variant-numeric: tabular-nums; color: var(--text-2); }
+:root[data-look="jet"] .fd-badge.is-you { color: var(--new-text); font-weight: 750; }
+:root[data-look="jet"] .fd-badge .kit-i, :root[data-look="jet"] .fd-badge-dot { display: none; }
+/* The swatch cards of Settings are one height, each note on one line. */
+.fd-palette { min-height: 56px; }
+.fd-palette-help { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 820px) {
+  :root[data-look="jet"] .fd-badges { display: flex; gap: 2px 8px; }
+  :root[data-look="jet"] .fd-badge .kit-i { display: inline-block; }
+  :root[data-look="jet"] .fd-badge.is-none { display: none; }
+  .fd-palette { flex-direction: column; align-items: flex-start; gap: 6px; }
+}
+:root[data-look="jet"] .fd-capture > :is(.fd-suggest, .fd-preview)[hidden] { display: none; }
+/* A short list still leaves the bar at the foot of the window. */
+@media (min-width: 821px) { :root[data-look="jet"] .fd-main { min-height: calc(100vh - var(--fd-bar, 54px)); padding-bottom: 0; } }
+/* Phone: the list is tight so five answers fit the first screen. */
+@media (max-width: 820px) {
+  :root[data-look="jet"] .fd-railcols { display: none; }
+  :root[data-look="jet"] .fd-rail { padding: 6px 8px; }
+  :root[data-look="jet"] .fd-placecard { min-height: 44px; }
+  :root[data-look="jet"] #fd-view[data-view="list"] { gap: 10px; }
+  :root[data-look="jet"] .fd-ghead { min-height: 24px; }
+  :root[data-look="jet"] .fd-ghead .fd-gact { min-height: 32px; }
+  :root[data-look="jet"] #fd-view .g-you .fd-cardhead { padding-top: 4px; }
+  :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-ask-q { margin-bottom: 10px; font-size: calc(16px * var(--t)); }
+  :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-tile-acts { margin-bottom: 10px; }
+  :root[data-look="jet"] #fd-view .g-you .fd-pill { min-height: 38px; }
+}
+@media (max-width: 820px) {
+  :root[data-look="jet"] .fd-main { padding-top: 4px; }
+  :root[data-look="jet"] .g-you { padding-bottom: 6px !important; }
+  :root[data-look="jet"] .fd-capture #fd-text { min-height: 36px; padding-block: 7px; }
+}

@@ -1,0 +1,361 @@
+/* Common Animation Kit (motion.css)
+ * Reusable, token-driven motion primitives for Frontdesk & sibling kit surfaces.
+ * Uses GPU-composited properties (transform, opacity) and registered @property
+ * variables for gradient sweeps and pointer-tracked surface highlights.
+ * Every mover degrades cleanly under prefers-reduced-motion or [data-motion="off"].
+ */
+
+@property --m-sweep {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: -40%;
+}
+@property --m-glow-x {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 50%;
+}
+@property --m-glow-y {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 50%;
+}
+
+:root {
+  --m-fast: 110ms;
+  --m-mid: 210ms;
+  --m-slow: 340ms;
+  --m-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --m-ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --m-ease-spring: cubic-bezier(0.3, 1.38, 0.5, 1);
+  --m-ease-io: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 1. Ambient & Live Status Movers ──────────────────────────────────────── */
+
+/* Dual-layer beacon for live connections / active agents (offline = flatline). */
+.m-beacon {
+  position: relative;
+}
+.m-beacon::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  animation: m-ping 1.9s var(--m-ease-out) infinite;
+}
+@keyframes m-ping {
+  0%   { transform: scale(1); opacity: 0.6; }
+  75%  { transform: scale(2.5); opacity: 0; }
+  100% { transform: scale(2.5); opacity: 0; }
+}
+
+/* Soft directional gradient sheen for active "Working" state chips. */
+.m-sheen {
+  background-image: linear-gradient(
+    110deg,
+    transparent calc(var(--m-sweep) - 25%),
+    oklch(0.75 0.12 250 / 0.18) var(--m-sweep),
+    transparent calc(var(--m-sweep) + 25%)
+  );
+  background-size: 100% 100%;
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  margin: -1px -6px;
+  animation: m-sheen-sweep 2.6s var(--m-ease-io) infinite;
+}
+@keyframes m-sheen-sweep {
+  0%   { --m-sweep: -35%; }
+  55%  { --m-sweep: 135%; }
+  100% { --m-sweep: 135%; }
+}
+
+/* Pointer-tracked surface spotlight (driven by motion.js --m-glow-x/y). */
+.m-spotlight {
+  position: relative;
+}
+@media (hover: hover) {
+  .m-spotlight {
+    background-image: radial-gradient(
+      260px circle at var(--m-glow-x) var(--m-glow-y),
+      oklch(0.75 0.08 250 / 0.065),
+      transparent 72%
+    );
+  }
+  :root[data-theme="light"] .m-spotlight {
+    background-image: radial-gradient(
+      260px circle at var(--m-glow-x) var(--m-glow-y),
+      oklch(0.55 0.14 250 / 0.038),
+      transparent 72%
+    );
+  }
+}
+
+/* 2. Hover & Micro-Feedback Transitions ───────────────────────────────── */
+
+.m-press {
+  transition:
+    transform var(--m-fast) var(--m-ease-spring),
+    background-color var(--m-fast) var(--m-ease-io),
+    border-color var(--m-fast) var(--m-ease-io),
+    color var(--m-fast) var(--m-ease-io),
+    box-shadow var(--m-fast) var(--m-ease-io);
+}
+.m-press:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+/* Send button paper-plane hover glide & launch state. */
+.m-send-btn .kit-i {
+  transition: transform var(--m-mid) var(--m-ease-spring);
+}
+.m-send-btn:not(:disabled):hover .kit-i {
+  transform: translate(2px, -1.5px) rotate(-6deg);
+}
+.m-send-btn.is-launching .kit-i {
+  animation: m-plane-launch 300ms var(--m-ease-out);
+}
+@keyframes m-plane-launch {
+  0%   { transform: translate(0, 0) scale(1); opacity: 1; }
+  45%  { transform: translate(8px, -8px) scale(0.75); opacity: 0; }
+  46%  { transform: translate(-6px, 6px) scale(0.75); opacity: 0; }
+  100% { transform: translate(0, 0) scale(1); opacity: 1; }
+}
+
+/* Composer gradient launch sweep across top edge on Enter / Send. */
+.m-launch-flash {
+  animation: m-composer-flash 380ms var(--m-ease-out);
+}
+@keyframes m-composer-flash {
+  0%   { box-shadow: 0 0 0 1px var(--brand), 0 0 18px -2px var(--brand); }
+  100% { box-shadow: 0 0 0 1px var(--brand), var(--shadow-sm); }
+}
+
+/* Hover lift for surface cards (e.g. board cards, list rows). */
+.m-row-hover {
+  transition:
+    background-color var(--m-fast) var(--m-ease-io),
+    box-shadow var(--m-mid) var(--m-ease-out),
+    transform var(--m-fast) var(--m-ease-out);
+}
+
+/* 3. Enter, Exit & Expand/Collapse Choreography ───────────────────────── */
+
+/* New item arrival (card created / reply landed). */
+.m-enter-item {
+  animation: m-item-in var(--m-slow) var(--m-ease-out) backwards;
+  animation-delay: calc(var(--m-i, 0) * 45ms);
+}
+@keyframes m-item-in {
+  0%   { opacity: 0; transform: translateY(-8px) scale(0.988); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Staggered cascade on view switch or filter change (starts visible so nothing flashes blank). */
+.m-stagger-item {
+  animation: m-stagger-in 150ms var(--m-ease-out) backwards;
+  animation-delay: min(calc(var(--m-i, 0) * 12ms), 72ms);
+}
+@keyframes m-stagger-in {
+  0%   { opacity: 0.45; transform: translateY(4px); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Done payoff: green wash + glide out right before state moves to Done. */
+.m-done-exit,
+.m-done-exit td {
+  pointer-events: none;
+  background: var(--ok-soft) !important;
+  box-shadow: inset 3px 0 0 var(--ok-line) !important;
+  animation: m-done-out 240ms var(--m-ease-in) forwards;
+}
+@keyframes m-done-out {
+  0%   { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(18px) scale(0.985); }
+}
+
+/* Smooth height collapse/expand via CSS grid track interpolation. */
+.m-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--m-mid) var(--m-ease-out), opacity 160ms var(--m-ease-out);
+}
+.m-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.m-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Popover / dropdown reveal. */
+.m-popover-in {
+  transform-origin: top right;
+  animation: m-pop-in 170ms var(--m-ease-out);
+}
+@keyframes m-pop-in {
+  0%   { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Modal / Command Palette backdrop & dialog. */
+.m-backdrop-in {
+  animation: m-fade-in 150ms var(--m-ease-out);
+}
+.m-dialog-in {
+  animation: m-dialog-in 210ms var(--m-ease-out);
+}
+@keyframes m-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes m-dialog-in {
+  0%   { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Detail pane / mobile bottom sheet slide-in. */
+.m-drawer-in {
+  animation: m-drawer-in 220ms var(--m-ease-out);
+}
+@keyframes m-drawer-in {
+  0%   { opacity: 0; transform: translateX(18px); }
+  100% { opacity: 1; transform: none; }
+}
+@media (max-width: 820px) {
+  .m-drawer-in {
+    animation: m-sheet-in 240ms var(--m-ease-out);
+  }
+  @keyframes m-sheet-in {
+    0%   { opacity: 0; transform: translateY(28px); }
+    100% { opacity: 1; transform: none; }
+  }
+}
+
+/* Inline expand/collapse reveal (preview, proposal drawer, batch bar, filter note). */
+.m-reveal-in {
+  animation: m-reveal-in 180ms var(--m-ease-out);
+}
+@keyframes m-reveal-in {
+  0%   { opacity: 0; transform: translateY(-4px); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* 4. Tactical Payoffs: Copy, Armed Withdraw, Error Shake ──────────────── */
+
+.m-pop {
+  animation: m-pop-spring 240ms var(--m-ease-spring);
+}
+@keyframes m-pop-spring {
+  0%   { transform: scale(0.92); }
+  60%  { transform: scale(1.07); }
+  100% { transform: scale(1); }
+}
+
+.m-shake {
+  animation: m-nudge-shake 260ms var(--m-ease-io);
+}
+@keyframes m-nudge-shake {
+  0%, 100% { transform: translateX(0); }
+  25%      { transform: translateX(-4px); }
+  50%      { transform: translateX(4px); }
+  75%      { transform: translateX(-2px); }
+}
+
+/* Click/Tap ink ripple spawned by motion.js. */
+.m-ripple-host {
+  position: relative;
+  overflow: hidden;
+}
+.m-ripple {
+  position: absolute;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.28;
+  transform: translate(-50%, -50%) scale(0);
+  pointer-events: none;
+  animation: m-ripple-expand 380ms var(--m-ease-out) forwards;
+}
+@keyframes m-ripple-expand {
+  to {
+    transform: translate(-50%, -50%) scale(2.4);
+    opacity: 0;
+  }
+}
+
+/* 5. Sliding Tab / Triage Indicator (driven via FLIP in motion.js) ─────── */
+
+.m-glide-host {
+  position: relative;
+}
+.m-glide-pill {
+  position: absolute;
+  pointer-events: none;
+  border-radius: inherit;
+  transition: transform 220ms var(--m-ease-out), width 220ms var(--m-ease-out);
+}
+
+/* 6. Motion-Off Contract ──────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .m-beacon::after,
+  .m-sheen,
+  .m-send-btn.is-launching .kit-i,
+  .m-launch-flash,
+  .m-enter-item,
+  .m-stagger-item,
+  .m-done-exit,
+  .m-popover-in,
+  .m-backdrop-in,
+  .m-dialog-in,
+  .m-drawer-in,
+  .m-reveal-in,
+  .m-pop,
+  .m-shake,
+  .m-ripple {
+    animation: none !important;
+  }
+  .m-press,
+  .m-send-btn .kit-i,
+  .m-row-hover,
+  .m-glide-pill,
+  .m-collapse {
+    transition: none !important;
+  }
+  .m-spotlight {
+    background-image: none !important;
+  }
+}
+
+:root[data-motion="off"] .m-beacon::after,
+:root[data-motion="off"] .m-sheen,
+:root[data-motion="off"] .m-send-btn.is-launching .kit-i,
+:root[data-motion="off"] .m-launch-flash,
+:root[data-motion="off"] .m-enter-item,
+:root[data-motion="off"] .m-stagger-item,
+:root[data-motion="off"] .m-done-exit,
+:root[data-motion="off"] .m-popover-in,
+:root[data-motion="off"] .m-backdrop-in,
+:root[data-motion="off"] .m-dialog-in,
+:root[data-motion="off"] .m-drawer-in,
+:root[data-motion="off"] .m-reveal-in,
+:root[data-motion="off"] .m-pop,
+:root[data-motion="off"] .m-shake,
+:root[data-motion="off"] .m-ripple {
+  animation: none !important;
+}
+:root[data-motion="off"] .m-press,
+:root[data-motion="off"] .m-send-btn .kit-i,
+:root[data-motion="off"] .m-row-hover,
+:root[data-motion="off"] .m-glide-pill,
+:root[data-motion="off"] .m-collapse {
+  transition: none !important;
+}
+:root[data-motion="off"] .m-spotlight {
+  background-image: none !important;
+}

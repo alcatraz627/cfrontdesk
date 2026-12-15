@@ -23,7 +23,10 @@ def row(name, ok, detail=""):
 
 
 def run(url, browser):
-    page = browser.new_context(viewport=dict(width=1440, height=900), color_scheme="dark").new_page()
+    ctx = browser.new_context(viewport=dict(width=1440, height=900), color_scheme="dark")
+    # These rows were written for the Bento theme; Jet age, the default for a new browser, is checked in ui-check.py.
+    ctx.add_init_script("try{if(localStorage.getItem('fd-look')===null)localStorage.setItem('fd-look','bento')}catch(e){}")
+    page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(url)

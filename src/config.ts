@@ -7,6 +7,7 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Tailnet } from "./unlock.ts";
 
 export interface Config {
   /** Folder for the card database and anything else frontdesk owns. */
@@ -40,6 +41,10 @@ export interface Config {
   proposals: { models: string[]; effort: string; propose: string };
   /** The kinds of model a card can ask for, and the one a new card gets when none is picked. */
   lanes: Lanes;
+  /** Other addresses the owner opens this desk's page at, such as http://my-mac:5127. Empty means only this machine's own. */
+  pages: string[];
+  /** The fingerprint check and the tailnet address it guards. Null, the default, means there is no such check or address. */
+  tailnet: Tailnet | null;
 }
 
 export interface Lanes {
@@ -57,6 +62,19 @@ function lanesFrom(env: Record<string, string | undefined>): Lanes {
   const use = list.length ? list : DEFAULT_LANES.list;
   const want = env.FRONTDESK_DEFAULT_LANE?.trim();
   return { list: use, fallback: want && use.includes(want) ? want : list.length ? (use[0] as string) : DEFAULT_LANES.fallback };
+}
+
+/** The tailnet address and login, or null unless the fingerprint check is switched on, both are given and the address is a plain name with an optional port. */
+function tailnetFrom(env: Record<string, string | undefined>): Tailnet | null {
+  if (env.FRONTDESK_FINGERPRINT !== "1") return null;
+  const host = (env.FRONTDESK_TAILNET_HOST ?? "").trim().toLowerCase().replace(/:443$/, "");
+  const login = (env.FRONTDESK_TAILNET_LOGIN ?? "").trim();
+  return login && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/.test(host) ? { host, login } : null;
+}
+
+/** The page addresses from the environment. Anything that is not a whole http or https address, with no path, is dropped. */
+function pagesFrom(env: Record<string, string | undefined>): string[] {
+  return (env.FRONTDESK_PAGES ?? "").split(",").map((p) => p.trim().toLowerCase()).filter((p) => /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(p));
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -96,6 +114,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       propose: env.FRONTDESK_PROPOSE ?? join(homedir(), ".claude/scripts/propose.sh"),
     },
     lanes: lanesFrom(env),
+    pages: pagesFrom(env),
+    tailnet: tailnetFrom(env),
     kit: {
       colors: env.FRONTDESK_KIT_COLORS ?? join(homedir(), ".claude/conventions/html-assets/colors.css"),
       css: env.FRONTDESK_KIT_CSS ?? join(homedir(), ".claude/scripts/pages/kit.css"),

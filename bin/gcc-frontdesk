@@ -16,6 +16,9 @@ if [ -z "${FRONTDESK_PI_URL+x}" ] && [ -r "$mesh_token" ]; then
   FRONTDESK_PI_TOKEN="$(tr -d '\n' < "$mesh_token")"
   export FRONTDESK_PI_TOKEN
 fi
+# The addresses csync serves this page at for the owner's phone and Pi. csync lets in only the
+# devices on its list (~/.config/csync/devices.json), so a page there may send cards.
+export FRONTDESK_PAGES="${FRONTDESK_PAGES-http://100.65.206.85:5127,http://aakarshs-m5-pro:5127,http://aakarshs-m5-pro.tail905820.ts.net:5127}"
 # Reminders for cards still waiting on the owner go to the zterminal inbox, which lives
 # in ~/.local/bin; pm2 may start without it on PATH. FRONTDESK_BRIDGE=0 turns this off.
 export PATH="$PATH:$HOME/.local/bin"

@@ -7,7 +7,7 @@ broken broker, an empty desk, a failed load and a failed send, at desktop and ph
 widths, in both themes.
 
 Usage: uv run --with playwright python3 tests/ui-check.py [screenshot folder] [part]
-The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes, trust) for a quick look.
+The part, when given, runs one group of rows (main, owner, review, read, redesign, edges, drafts, themes, trust, jet, rich) for a quick look.
 Exit 0 when every row passes, 1 otherwise.
 """
 import copy
@@ -108,6 +108,8 @@ SENTENCES = {"f1": "Not opened yet", "f2": "worker-7c", "f3": "ledger-2a", "f4":
 # Sentences that narrate instead of stating: the owner called these slop, so none may reach the screen.
 NARRATION = re.compile(r"whoever is working|Not seen yet|agents? working here|Nobody here|Kept until you choose|New cards go there|so it waits|cannot go on without you|Answering below|show up here|appear here until", re.I)
 MACHINE = re.compile(r"no-live-session|session-gone|broker-down|no-target|proj:|\bundefined\b|\bnull\b|\[object |conv-1|\bNaN\b")
+# The rows written before the Jet age theme check the theme they were written for; a new visitor's default is checked on its own (jet_notes).
+BENTO = "try{if(localStorage.getItem('fd-look')===null)localStorage.setItem('fd-look','bento')}catch(e){}"
 BUILD = "b1f2c3d4e5a6"  # the desk's current page build; a run replaces it with the build the served page carries
 ELLIPSIS = re.compile(r"…|\.\.\.")
 results = []
@@ -197,6 +199,9 @@ def serve(page, mode):
             name = req.headers.get("x-filename", "file")
             mode["posts"].append((path, dict(name=name, type=req.headers.get("content-type"))))
             return route.fulfill(content_type="application/json", body=json.dumps(dict(file=dict(sha=SHA_A, name=name), markdown=f"![{name}](fd-file:{SHA_A})")))
+        if req.method == "GET" and path == "unlock":
+            # Over the tailnet the desk says whether it is open; a test sets mode["unlock"] to change the answer.
+            return route.fulfill(content_type="application/json", body=json.dumps(mode.get("unlock", dict(until=None, devices=1, host="desk.example"))))
         if req.method == "GET" and path.startswith("files/"):
             return route.fulfill(content_type="image/png", body=PIXEL)
         if req.method == "GET" and path.startswith("search"):
@@ -327,11 +332,12 @@ def serve(page, mode):
     page.route("**/api/**", api)
 
 
-def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look=None, init=None, served_build=None, **mode_kw):
+def open_page(browser, url, width=1440, height=1000, size="sm", scheme="dark", data=FULL, phone=False, view="list", look="bento", init=None, served_build=None, **mode_kw):
     ctx = browser.new_context(viewport=dict(width=width, height=height), color_scheme=scheme, has_touch=phone, is_mobile=phone)
     ctx.add_init_script(f"try{{localStorage.setItem('fd-size','{size}');localStorage.setItem('fd-view','\"{view}\"')}}catch(e){{}}")
     if look:
-        ctx.add_init_script(f"try{{localStorage.setItem('fd-look','{look}')}}catch(e){{}}")
+        # Only for a browser with no pick yet, so a theme chosen in the page survives its reload.
+        ctx.add_init_script(f"try{{if(localStorage.getItem('fd-look')===null)localStorage.setItem('fd-look','{look}')}}catch(e){{}}")
     if init:
         ctx.add_init_script(init)
     page = ctx.new_page()
@@ -365,9 +371,19 @@ def second_tab(ctx, url, mode):
     return page
 
 
-def shot(page, name, full=True):
+def shot(page, name, full=True, clean=False):
+    """Save a frame. A clean frame is taken with the pointer away from the controls and no toast showing."""
     if OUT:
         OUT.mkdir(parents=True, exist_ok=True)
+        if clean:
+            try:
+                page.wait_for_function("!((document.getElementById('fd-sent') || {}).textContent)", timeout=7000)
+            except Exception:
+                pass
+            width = page.viewport_size["width"]
+            page.mouse.move(150 if width < 600 else int(width * 0.6), 26)
+        # A frame is taken once colour changes (a button turning on) have finished.
+        page.wait_for_timeout(250)
         page.screenshot(path=str(OUT / f"{name}.png"), full_page=full)
 
 
@@ -376,7 +392,7 @@ ALL_TEXT = "document.body.innerText + ' ' + [...document.querySelectorAll('[aria
 OVERFLOW = """() => ({page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     controls: [...document.querySelectorAll('button, summary, h2, th, kbd')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim().slice(0, 40)),
     detail: (() => { const d = document.querySelector('#fd-detail'); if (!d || !d.getClientRects().length) return []; const p = d.getBoundingClientRect();
-      return [...d.querySelectorAll('button, summary, a, input, textarea')].filter(e => e.offsetParent).filter(e => { const r = e.getBoundingClientRect();
+      return [...d.querySelectorAll('button, summary, a, input, textarea, .fd-rich')].filter(e => e.offsetParent).filter(e => { const r = e.getBoundingClientRect();
         return r.width > 0 && (r.right > Math.min(p.right, innerWidth) + 1 || r.left < Math.max(p.left, 0) - 1); }).map(e => (e.textContent.trim() || e.getAttribute('aria-label') || e.className).slice(0, 40)); })()})"""
 # Contrast of every visible piece of text against the background actually behind it, on
 # the colours the browser resolved. Disabled controls are left out, as WCAG leaves them out.
@@ -475,7 +491,7 @@ def owner_notes(url, browser):
     opts = page.locator("[role=listbox].fd-suggest [role=option]").all_inner_texts()
     row("typing FD- offers the cards it could mean", any("FD-" in o for o in opts), opts)
     page.keyboard.press("Enter")
-    row("picking a suggestion writes its number into the card", re.search(r"same as FD-\d+", page.locator("#fd-text").input_value()), page.locator("#fd-text").input_value())
+    row("picking a suggestion writes its number into the card", re.search(r"same as FD-\d+", page.locator("#fd-text").evaluate("e => e.value")), page.locator("#fd-text").evaluate("e => e.value"))
     page.locator("#fd-text").fill("")
     shot(page, "notes-list-dark-1440", full=False)
     ctx.close()
@@ -485,7 +501,7 @@ def owner_notes(url, browser):
     ctx.grant_permissions(["clipboard-read", "clipboard-write"])
     page.locator(".fd-row[data-sel='card:md1']").click()
     page.wait_for_selector("#fd-detail .fd-md table")
-    row("on a long thread the follow-up box and Done stay in view", page.evaluate(IN_VIEW, "#fd-detail textarea[data-draft='detail']") and page.evaluate(IN_VIEW, "#fd-detail [data-act='done']"))
+    row("on a long thread the follow-up box and Done stay in view", page.evaluate(IN_VIEW, "#fd-detail [data-draft='detail']") and page.evaluate(IN_VIEW, "#fd-detail [data-act='done']"))
     copy = page.locator("#fd-detail .fd-code .fd-copy")
     ok = copy.count() == 1
     if ok:
@@ -494,13 +510,13 @@ def owner_notes(url, browser):
         ok = page.evaluate("navigator.clipboard.readText()").strip() == "client_max_body_size 2g;"
     row("a code block in an answer has a Copy button that copies just the code", ok)
     # A half-written follow-up stays with its card when the owner looks at another one.
-    page.locator("#fd-detail textarea[data-draft='detail']").fill("half a thought for md1")
+    page.locator("#fd-detail [data-draft='detail']").fill("half a thought for md1")
     page.locator(".fd-row[data-sel='card:r1']").click()
-    other = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    other = page.locator("#fd-detail [data-draft='detail']").evaluate("e => e.value")
     page.locator(".fd-row[data-sel='card:md1']").click()
-    back = page.locator("#fd-detail textarea[data-draft='detail']").input_value()
+    back = page.locator("#fd-detail [data-draft='detail']").evaluate("e => e.value")
     row("a half-written follow-up stays with its own card", other == "" and back == "half a thought for md1", (other, back))
-    page.locator("#fd-detail textarea[data-draft='detail']").fill("")
+    page.locator("#fd-detail [data-draft='detail']").fill("")
     page.locator(".fd-row[data-sel='card:md1']").focus()
     before = len([p for p in mode["posts"] if p[0].endswith("/close")])
     # A held key repeats every few dozen milliseconds, long after the first close has come back.
@@ -745,6 +761,7 @@ def owner_notes(url, browser):
     row("motion can be turned off from the text size menu, and stays off after a reload", moving != "none" and still[0] == "off" and still[1] == "none" and still[2] in ("0s", ""), (moving, still))
     ctx.close()
     ctx = browser.new_context(viewport=dict(width=1440, height=1000), color_scheme="dark", reduced_motion="reduce")
+    ctx.add_init_script(BENTO)
     page = ctx.new_page()
     mode = dict(data=FULL, posts=[])
     serve(page, mode)
@@ -805,7 +822,7 @@ def review_notes(url, browser):
 
     # A follow-up that comes back late clears only what it sent, never a newer message written meanwhile.
     ctx, page, mode, errors = open_page(browser, url, hold="/followup")
-    box = "#fd-detail textarea[data-draft='detail']"
+    box = "#fd-detail [data-draft='detail']"
     page.locator(".fd-row[data-sel='card:r1']").click()
     page.locator(box).fill("first thought")
     page.locator("#fd-detail .fd-reply-foot .fd-send").click()
@@ -821,7 +838,7 @@ def review_notes(url, browser):
     route.fulfill(content_type="application/json", body=json.dumps(dict(ok=True)))
     page.wait_for_timeout(300)
     page.locator(".fd-row[data-sel='card:r1']").click()
-    kept = page.locator(box).input_value()
+    kept = page.locator(box).evaluate("e => e.value")
     row("a late follow-up leaves a newer unsent message in its card's box", kept == "second thought", kept)
     row("no script errors in the review findings", not errors, errors)
     ctx.close()
@@ -1023,8 +1040,8 @@ def main(url, browser):
     warn = page.locator("#fd-detail p.fd-where[data-foreign]")
     row("the opened draft says it is not yours before you send it", warn.count() == 1 and "Written by ledger-2a, not you" in warn.inner_text(), warn.all_inner_texts())
     shot(page, "draft-foreign-dark-1440", full=False)
-    ed = page.locator("#fd-detail textarea.fd-edit")
-    row("a draft opens as something you can rewrite", ed.count() == 1 and ed.input_value() == DRAFT["text"])
+    ed = page.locator("#fd-detail .fd-edit")
+    row("a draft opens as something you can rewrite", ed.count() == 1 and ed.evaluate("e => e.value") == DRAFT["text"])
     ed.fill("Tidy the docs folder and fix the links")
     page.keyboard.press("Meta+s")
     page.wait_for_timeout(150)
@@ -1124,7 +1141,7 @@ def main(url, browser):
     page.keyboard.press("c")
     page.keyboard.type("? @bill Is the sandbox key rotated")
     kind = page.locator(".fd-capture .fd-kind[aria-checked='true']").inner_text()
-    row("typing a mark and a place name sets both and leaves only the words", kind == "Question" and page.locator("#fd-place-name").inner_text() == "billing-service" and page.locator("#fd-text").input_value() == "Is the sandbox key rotated", (kind, page.locator("#fd-place-name").inner_text(), page.locator("#fd-text").input_value()))
+    row("typing a mark and a place name sets both and leaves only the words", kind == "Question" and page.locator("#fd-place-name").inner_text() == "billing-service" and page.locator("#fd-text").evaluate("e => e.value") == "Is the sandbox key rotated", (kind, page.locator("#fd-place-name").inner_text(), page.locator("#fd-text").evaluate("e => e.value")))
     tips = page.evaluate("[...document.querySelectorAll('#fd-kinds .fd-kind')].map(b => b.dataset.tip).join(' ')")
     row("each kind names its mark in its tooltip, not left to memory", all(m in tips for m in ["(?)", "(!)", "(>)", "(-)"]), tips)
     page.keyboard.press("Meta+Enter")
@@ -1132,7 +1149,7 @@ def main(url, browser):
     sent = posts_to(mode, "cards")
     row("Cmd+Enter posts one card with that kind and place", len(sent) == 1 and sent[0][1]["verb"] == "ask" and sent[0][1]["project"] == B and sent[0][1]["draft"] is False, sent)
     row("a new card asks for the default lane", sent and sent[0][1].get("lane") == "opus", sent)
-    row("the box is cleared, keeps focus and says what happened", page.locator("#fd-text").input_value() == "" and page.evaluate("document.activeElement.id") == "fd-text" and "Question saved." in page.locator("#fd-sent").inner_text())
+    row("the box is cleared, keeps focus and says what happened", page.locator("#fd-text").evaluate("e => e.value") == "" and page.evaluate("document.activeElement.id") == "fd-text" and "Question saved." in page.locator("#fd-sent").inner_text())
     page.keyboard.type("Half a thought")
     page.keyboard.press("Meta+s")
     page.wait_for_timeout(150)
@@ -1141,7 +1158,7 @@ def main(url, browser):
     page.locator("#fd-text").fill("This one fails")
     page.locator("#fd-send").click()
     page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Not sent')")
-    row("a failed send says so and keeps the text", page.locator("#fd-text").input_value() == "This one fails")
+    row("a failed send says so and keeps the text", page.locator("#fd-text").evaluate("e => e.value") == "This one fails")
     mode["fail_post"] = False
     before = len(posts_to(mode, "cards"))
     page.locator("#fd-text").fill("Sent in a hurry")
@@ -1159,24 +1176,24 @@ def main(url, browser):
     many = [p[1] for p in posts_to(mode, "cards")[before:]]
     row("a line of dashes splits the box into several cards, and Send says how many", word == "Send 3 cards" and [m["text"] for m in many] == ["Fix the flaky login test", "Rename the staging bucket", "Is the cache warm"], (word, many))
     # The leading marks set the box itself, so the unmarked middle card takes them; the last one's own mark wins.
-    row("each piece keeps its own kind and place, and the rest take the box's", [m["verb"] for m in many] == ["task", "task", "ask"] and all(m["project"] == A for m in many) and page.locator("#fd-text").input_value() == "", many)
+    row("each piece keeps its own kind and place, and the rest take the box's", [m["verb"] for m in many] == ["task", "task", "ask"] and all(m["project"] == A for m in many) and page.locator("#fd-text").evaluate("e => e.value") == "", many)
     page.locator("#fd-place").click()
     page.locator(".fd-picker [data-pick='unsorted']").click()
     row("with no place chosen the button still says Send and the box says the card waits to be sorted", page.locator("#fd-send-word").inner_text() == "Send" and "to sort later" in page.locator("#fd-text").get_attribute("placeholder"))
     page.locator("#fd-text").fill("unsent words")
     page.reload()
     page.wait_for_selector(".fd-row")
-    row("words you had not sent are still there after a reload", page.locator("#fd-text").input_value() == "unsent words")
+    row("words you had not sent are still there after a reload", page.locator("#fd-text").evaluate("e => e.value") == "unsent words")
     page.locator("#fd-text").fill("")
 
     # A refresh must not wipe an answer being written.
     page.locator(".fd-row[data-sel='ask:m20']").click()
-    page.locator("#fd-detail textarea").fill("Yes, delete it")
+    page.locator("#fd-detail .fd-rich").fill("Yes, delete it")
     changed = json.loads(json.dumps(FULL))
     changed["waiting"]["asks"].append(dict(msgId="m21", **{"from": "worker-7c"}, kind="query", body="Second question?", ts=NOW, answered=False))
     mode["data"] = changed
     page.wait_for_selector(".fd-row[data-sel='ask:m21']", timeout=9000)
-    row("a refresh keeps a half-written answer", page.locator("#fd-detail textarea").input_value() == "Yes, delete it")
+    row("a refresh keeps a half-written answer", page.locator("#fd-detail .fd-rich").evaluate("e => e.value") == "Yes, delete it")
     mode["data"] = FULL
     page.locator("#fd-place").click()
     pk = page.locator(".fd-picker")
@@ -1255,13 +1272,13 @@ def main(url, browser):
     row("text contrast holds in a full thread (dark)", not (bad := page.evaluate(CONTRAST)), bad)
     shot(page, "thread-rich-dark-1440")
     det.locator(".fd-quote").click()
-    quoted = det.locator("textarea[data-draft='detail']").input_value()
+    quoted = det.locator("[data-draft='detail']").evaluate("e => e.value")
     row("Quote puts the agent's words in the follow-up box as a quote", quoted.startswith("> ## What I found") and page.evaluate("document.activeElement.dataset.draft") == "detail", quoted[:60])
     det.locator(".fd-tool", has_text="Preview").click()
     row("Preview shows a follow-up as it will read", det.locator(".fd-preview blockquote").count() == 1)
     det.locator(".fd-reply-box input[type=file]").set_input_files(dict(name="notes.txt", mimeType="text/plain", buffer=b"hello"))
-    page.wait_for_function("document.querySelector(\"#fd-detail textarea[data-draft='detail']\").value.includes('fd-file:')")
-    row("Attach uploads a file and writes it into the follow-up", posts_to(mode, "files")[-1][1]["name"] == "notes.txt" and "![notes.txt](fd-file:" in det.locator("textarea[data-draft='detail']").input_value(), mode["posts"][-1:])
+    page.wait_for_function("document.querySelector(\"#fd-detail [data-draft='detail']\").value.includes('fd-file:')")
+    row("Attach uploads a file and writes it into the follow-up", posts_to(mode, "files")[-1][1]["name"] == "notes.txt" and "![notes.txt](fd-file:" in det.locator("[data-draft='detail']").evaluate("e => e.value"), mode["posts"][-1:])
     shot(page, "thread-rich-writing-dark-1440", full=False)
     det.locator(".fd-md-ref").first.click()
     row("a card number inside a thread opens that card", page.locator("#fd-detail .fd-ref").first.inner_text() == f"FD-{REPLY['ref']}" and ANSWER in page.locator("#fd-detail").inner_text())
@@ -1274,7 +1291,7 @@ def main(url, browser):
     page.wait_for_selector("#fd-detail [data-proposal='edit']")
     drafted = posts_to(mode, f"cards/{REPLY['id']}/proposal/draft")
     title = det.locator(f"[data-draft='prop-title:{REPLY['id']}']")
-    row("a proposal is drafted with the model the owner picked, and nothing is filed yet", drafted and drafted[-1][1] == {"model": "sonnet"} and title.input_value() == PROPOSAL["title"] and not posts_to(mode, f"cards/{REPLY['id']}/proposal/file"), drafted)
+    row("a proposal is drafted with the model the owner picked, and nothing is filed yet", drafted and drafted[-1][1] == {"model": "sonnet"} and title.evaluate("e => e.value") == PROPOSAL["title"] and not posts_to(mode, f"cards/{REPLY['id']}/proposal/file"), drafted)
     over = page.evaluate(OVERFLOW)
     row("the proposal draft overflows nothing at 1440", over["page"] <= 0 and not over["controls"], over)
     shot(page, "proposal-edit-dark-1440", full=False)
@@ -1323,7 +1340,7 @@ def main(url, browser):
         row(f"a card an agent marked comes first under Needs you, with who and why ({scheme})", first.get_attribute("data-sel") == "card:f3" and "ledger-2a needs you: pick the bucket region, eu or us" in first.inner_text() and "Needs you" in first.inner_text(), first.inner_text())
         first.click()
         det = page.locator("#fd-detail")
-        row(f"the opened card says what is needed and how to clear it ({scheme})", "ledger-2a needs you: pick the bucket region, eu or us" in det.inner_text() and not NARRATION.search(det.inner_text()) and det.locator("textarea[data-draft='detail']").count() == 1)
+        row(f"the opened card says what is needed and how to clear it ({scheme})", "ledger-2a needs you: pick the bucket region, eu or us" in det.inner_text() and not NARRATION.search(det.inner_text()) and det.locator("[data-draft='detail']").count() == 1)
         row(f"text contrast holds on a marked card ({scheme})", not (bad := page.evaluate(CONTRAST)), bad)
         shot(page, f"gated-{scheme}-1440", full=False)
         if scheme == "dark":
@@ -1422,6 +1439,7 @@ def main(url, browser):
 
     # A failed first load, then recovery.
     ctx = browser.new_context(viewport=dict(width=1440, height=1000), color_scheme="dark")
+    ctx.add_init_script(BENTO)
     page = ctx.new_page()
     mode = dict(data=FULL, posts=[], fail_read=True)
     serve(page, mode)
@@ -1866,14 +1884,14 @@ def redesign_notes(url, browser):
         page.locator(f".fd-row[data-sel='card:{cid}']").click()
         page.wait_for_timeout(200)
         det = page.locator("#fd-detail")
-        row(f"an open unsent card ({cid}) has its editor: kind, words, place, Save and Discard", det.locator("textarea.fd-edit").count() == 1 and det.locator(".fd-kind").count() >= 4 and det.get_by_role("button", name="Save").count() == 1 and det.get_by_role("button", name="Discard").count() == 1, det.inner_text())
+        row(f"an open unsent card ({cid}) has its editor: kind, words, place, Save and Discard", det.locator(".fd-edit").count() == 1 and det.locator(".fd-kind").count() >= 4 and det.get_by_role("button", name="Save").count() == 1 and det.get_by_role("button", name="Discard").count() == 1, det.inner_text())
     page.locator(".fd-row[data-sel='card:f4']").click()
     page.wait_for_timeout(200)
     det = page.locator("#fd-detail")
     side = det.locator(".fd-actions").evaluate("el => [...el.querySelectorAll('button')].map(b => b.innerText.replace(/\\s+/g, ' ').trim())")
     row("an open held unsent card's editor has Save and Discard and no Send to another place and no Send (Z1)", det.locator("[data-act='send-elsewhere']").count() == 0 and not any("another place" in w for w in side) and any(w.startswith("Save") for w in side) and any(w.startswith("Discard") for w in side) and not any(w == "Send" or w.startswith("Send ⌘") for w in side), side)
     shot(page, "held-editor-dark-1440", full=False)
-    area = det.locator("textarea.fd-edit")
+    area = det.locator(".fd-edit")
     area.fill("The staging database moves on Saturday.")
     det.get_by_role("button", name="Save").click()
     page.wait_for_timeout(300)
@@ -1884,7 +1902,7 @@ def redesign_notes(url, browser):
         page.locator(f".fd-row[data-sel='card:{cid}']").click()
         page.wait_for_timeout(200)
         det = page.locator("#fd-detail")
-        det.locator("textarea.fd-edit").fill(words)
+        det.locator(".fd-edit").fill(words)
         det.locator(".fd-place-btn").click()
         page.wait_for_timeout(200)
         page.locator(f".fd-picker [data-pick='{A}']").click()
@@ -1894,7 +1912,7 @@ def redesign_notes(url, browser):
             edits[-1:] == [(f"cards/{cid}/edit", {"project": A, "session": None, "text": words})] and not posts_to(mode, f"cards/{cid}/move"), (edits[-1:], mode["posts"][-2:]))
     page.locator(".fd-row[data-sel='card:f5']").click()
     page.wait_for_timeout(200)
-    row("a held card an agent already tried has no editor", page.locator("#fd-detail textarea.fd-edit").count() == 0 and page.locator("#fd-detail [data-act='send-elsewhere']").count() == 1)
+    row("a held card an agent already tried has no editor", page.locator("#fd-detail .fd-edit").count() == 0 and page.locator("#fd-detail [data-act='send-elsewhere']").count() == 1)
     ctx.close()
     ctx, page, mode, errors = open_page(browser, url, scheme="light")
     page.locator(".fd-row[data-sel='card:f4']").click()
@@ -2150,7 +2168,7 @@ def redesign_notes(url, browser):
     row("the settings search looks across every tab, counts the matches in each and marks the words", found == ["look", "quiet", "manage", "widths", "keys"] and counts == ["1", "0", "3", "0", "1"] and dlg.locator("mark").count() > 0, (found, counts))
     shot(page, "settings-search-dark-1440", full=False)
     page.keyboard.press("Escape")
-    cleared = dlg.count() == 1 and page.locator("#fd-settings-find").input_value() == ""
+    cleared = dlg.count() == 1 and page.locator("#fd-settings-find").evaluate("e => e.value") == ""
     page.keyboard.press("Escape")
     row("Esc clears the settings search first, then closes the window", cleared and page.locator(".fd-settings").count() == 0, cleared)
     page.evaluate("document.activeElement.blur()")
@@ -2625,7 +2643,7 @@ def edge_notes(url, browser):
         page.locator("#fd-send").click()
         page.wait_for_timeout(500)
         said, btn = toast(page), page.locator("#fd-sent [data-act='reload']")
-        refused = (mode.get("refused_build", []), posts_to(mode, "cards"), said, btn.count(), page.locator("#fd-text").input_value())
+        refused = (mode.get("refused_build", []), posts_to(mode, "cards"), said, btn.count(), page.locator("#fd-text").evaluate("e => e.value"))
         if scheme == "dark":
             shot(page, "reload-write-dark-1440", full=False)
         else:
@@ -2664,7 +2682,7 @@ def edge_notes(url, browser):
     page.locator(".fd-capture input[type=file]").set_input_files(dict(name="shot.png", mimeType="image/png", buffer=PIXEL))
     page.wait_for_timeout(500)
     row("an upload from a page served with an older build is refused and shows Reload",
-        mode.get("refused_build") == ["files"] and not posts_to(mode, "files") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1 and "fd-file:" not in page.locator("#fd-text").input_value(),
+        mode.get("refused_build") == ["files"] and not posts_to(mode, "files") and "Reload to try again." in toast(page) and page.locator("#fd-sent [data-act='reload']").count() == 1 and "fd-file:" not in page.locator("#fd-text").evaluate("e => e.value"),
         (mode.get("refused_build"), posts_to(mode, "files"), toast(page)))
     ctx.close()
 
@@ -2678,7 +2696,7 @@ def edge_notes(url, browser):
         page.locator("#fd-send").click()
         page.wait_for_timeout(500)
         said = toast(page)
-        left = page.locator("#fd-text").input_value()
+        left = page.locator("#fd-text").evaluate("e => e.value")
         row(f"a batch of cards sent while the desk is upgraded says how many went and how many are still in the box, with Reload ({scheme})",
             len(posts_to(mode, "cards")) == 1 and said.split("\n")[0] == "1 of 3 sent. 2 still in the box. Reload to send the rest." and left == "Two\n\n---\n\nThree" and page.locator("#fd-sent [data-act='reload']").count() == 1, (posts_to(mode, "cards"), said, left))
         shot(page, f"batch-send-reload-{scheme}-1440", full=False)
@@ -2726,9 +2744,9 @@ def edge_notes(url, browser):
 
     boxes = [
         dict(name="scratch", key="fd-scratch", open=open_capture, fields=[("#fd-text", "A card written before the page was reloaded")], clear=lambda p: p.locator("#fd-send").click()),
-        dict(name="answer", key="fd-draft:answer:m20", open=open_row("ask:m20"), fields=[("#fd-detail textarea[data-keeps='answer']", "Yes, delete it, nothing reads that folder")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
-        dict(name="followup", key="fd-draft:followup:f2", open=open_row("card:f2"), fields=[("#fd-detail textarea[data-keeps='followup']", "A follow-up written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
-        dict(name="edit", key="fd-draft:edit:f4", open=open_row("card:f4"), fields=[("#fd-detail textarea[data-keeps='edit']", "An edit made before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-actions button", has_text="Save").click(), frame="editor"),
+        dict(name="answer", key="fd-draft:answer:m20", open=open_row("ask:m20"), fields=[("#fd-detail [data-keeps='answer']", "Yes, delete it, nothing reads that folder")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="followup", key="fd-draft:followup:f2", open=open_row("card:f2"), fields=[("#fd-detail [data-keeps='followup']", "A follow-up written before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-reply-foot .fd-send").click()),
+        dict(name="edit", key="fd-draft:edit:f4", open=open_row("card:f4"), fields=[("#fd-detail [data-keeps='edit']", "An edit made before the page was reloaded")], clear=lambda p: p.locator("#fd-detail .fd-actions button", has_text="Save").click(), frame="editor"),
         dict(name="proposal", key="fd-draft:proposal:r1", open=open_proposal, fields=[("[data-draft='prop-title:r1']", "A title changed before the page was reloaded"), ("[data-draft='prop-body:r1']", "A body changed before the page was reloaded")], clear=lambda p: p.locator("#fd-detail [data-act='proposal-file']").click(), frame="proposal"),
         dict(name="place-name (manager)", key=f"fd-draft:place-name:{B}", open=open_manager_name, fields=[("#fd-detail .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
         dict(name="place-name (picker)", key=f"fd-draft:place-name:{B}", open=open_picker_name, fields=[(".fd-picker .fd-pick-rename", "billing-renamed-before-reload")], clear=lambda p: p.keyboard.press("Enter")),
@@ -2751,11 +2769,11 @@ def edge_notes(url, browser):
                 wrote = words in stored_raw() and not shared()
                 reload_page(page)
                 box["open"](page)
-                once = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                once = [page.locator(sel).evaluate("e => e.value") for sel, _ in box["fields"]]
                 reload_page(page)
                 reload_page(page)
                 box["open"](page)
-                twice = [page.locator(sel).input_value() for sel, _ in box["fields"]]
+                twice = [page.locator(sel).evaluate("e => e.value") for sel, _ in box["fields"]]
                 if box.get("frame"):
                     shot(page, f"drafts-{box['frame']}-after-two-reloads-{scheme}-1440", full=False)
                 # A box that comes back empty has nothing to send, so its own button is not pressed.
@@ -2780,13 +2798,13 @@ def edge_notes(url, browser):
     row("every text box in the page is on the drafts store or is a find field, and the walk above covers each one it keeps",
         len(tags) >= 10 and not unnamed and named == {b["name"].split(" ")[0] for b in boxes}, (unnamed, sorted(named), len(tags)))
 
-    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    follow_box = "#fd-detail [data-keeps='followup']"
     send_btn = "#fd-detail .fd-reply-foot .fd-send"
     # A save or a send clears the draft only for the words it carried: words written while it was out stay, in the page
     # and after a reload. Three boxes: the card editor's Save, a follow-up, and filing a proposal.
     late = {}
     for name, hold, open_box, field, first, then in (
-        ("editor", "/edit", open_row("card:f4"), "#fd-detail textarea[data-keeps='edit']", "Original", "Original, then a revision"),
+        ("editor", "/edit", open_row("card:f4"), "#fd-detail [data-keeps='edit']", "Original", "Original, then a revision"),
         ("follow-up", "/followup", open_row("card:f2"), follow_box, "Original", "Original, then a revision"),
         ("proposal", "/file", open_proposal, "[data-draft='prop-title:r1']", "Original title", "Original title, then a revision"),
     ):
@@ -2808,7 +2826,7 @@ def edge_notes(url, browser):
             page.wait_for_timeout(400)
             reload_page(page)
             open_box(page)
-            late[name] = (page.locator(field).input_value() == then, page.locator(field).input_value())
+            late[name] = (page.locator(field).evaluate("e => e.value") == then, page.locator(field).evaluate("e => e.value"))
         except Exception as e:
             late[name] = (False, repr(e)[:160])
         ctx.close()
@@ -3555,7 +3573,7 @@ def edge_notes(url, browser):
 def draft_tab_notes(url, browser):
     """Drafts belong to one tab: a reload of that tab gives its words back, no other tab ever sees or ends them, and words
     the tab's storage refuses stay on screen with a note that a reload would lose them."""
-    follow_box = "#fd-detail textarea[data-keeps='followup']"
+    follow_box = "#fd-detail [data-keeps='followup']"
     send_btn = "#fd-detail .fd-reply-foot .fd-send"
     rename_box = ".fd-picker .fd-pick-rename"
     note = "#fd-detail .fd-unsaved"
@@ -3589,36 +3607,36 @@ def draft_tab_notes(url, browser):
             reload_page(page)
             leftover = page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('fd-draft:') || k === 'fd-words-before-reload')")
             open_row(page, "card:f2")
-            fresh = page.locator(follow_box).input_value()
+            fresh = page.locator(follow_box).evaluate("e => e.value")
             page.locator(follow_box).fill("Check billing")
             other = second_tab(ctx, url, mode)
             open_row(other, "card:f2")
-            seen = other.locator(follow_box).input_value()
+            seen = other.locator(follow_box).evaluate("e => e.value")
             shot(other, f"drafts-second-tab-{scheme}-1440", full=False)
             other.locator(follow_box).fill("Check auth")
             reload_page(page)
             open_row(page, "card:f2")
-            own = page.locator(follow_box).input_value()
+            own = page.locator(follow_box).evaluate("e => e.value")
             shot(page, f"drafts-reload-own-{scheme}-1440", full=False)
             other.locator(send_btn).click()
             other.wait_for_timeout(400)
-            after_send = page.locator(follow_box).input_value()
+            after_send = page.locator(follow_box).evaluate("e => e.value")
             reload_page(page)
             open_row(page, "card:f2")
-            after_reload = page.locator(follow_box).input_value()
+            after_reload = page.locator(follow_box).evaluate("e => e.value")
             reload_page(other)
             open_row(other, "card:f2")
-            sender = other.locator(follow_box).input_value()
+            sender = other.locator(follow_box).evaluate("e => e.value")
             open_picker_name(page)
             page.locator(rename_box).fill("billing-v2")
             open_picker_name(other)
-            name_seen = other.locator(rename_box).input_value()
+            name_seen = other.locator(rename_box).evaluate("e => e.value")
             other.locator(rename_box).fill("billing-v3")
             page.locator(rename_box).press("Enter")
             page.wait_for_timeout(400)
             reload_page(other)
             open_picker_name(other)
-            name_back = other.locator(rename_box).input_value()
+            name_back = other.locator(rename_box).evaluate("e => e.value")
             renamed = [q[1].get("name") for q in posts_to(mode, "places")]
             want = ([], "", "", "Check billing", "Check billing", "Check billing", "", ["Check auth"], "billing-service", "billing-v3", ["billing-v2"])
             have = (leftover, fresh, seen, own, after_send, after_reload, sender, texts(mode, "cards/f2/followup"), name_seen, name_back, renamed)
@@ -3649,7 +3667,7 @@ def draft_tab_notes(url, browser):
             shot(page, f"drafts-not-saved-{scheme}-1440", full=False)
             open_row(page, "card:f4")
             open_row(page, "card:f2")
-            back = page.locator(follow_box).input_value()
+            back = page.locator(follow_box).evaluate("e => e.value")
             still = page.locator(note).count()
             page.evaluate("() => { Storage.prototype.setItem = window.fdSet; }")
             page.locator(follow_box).press("End")
@@ -3657,7 +3675,7 @@ def draft_tab_notes(url, browser):
             gone = page.locator(note).count()
             reload_page(page)
             open_row(page, "card:f2")
-            kept = page.locator(follow_box).input_value()
+            kept = page.locator(follow_box).evaluate("e => e.value")
             have = (before, told, fits, back, still, gone, kept)
             got[scheme] = (have == (0, "Not saved for reload", True, "Words the browser refuses to store", 1, 0, "Words the browser refuses to store, now kept") and not errors, have, errors)
         except Exception as e:
@@ -3926,7 +3944,7 @@ def trust_notes(url, browser):
     pair(page)
     page.locator(".fd-row[data-sel='ask:m22']").click()
     page.wait_for_selector("#fd-detail .fd-approval")
-    kept = page.locator("#fd-detail .fd-approval textarea").input_value()
+    kept = page.locator("#fd-detail .fd-approval textarea").evaluate("e => e.value")
     page.locator("#fd-detail .fd-approval textarea").fill("Only after the backup completes.")
     page.locator(".fd-tilecard[data-sel='ask:m22'] [data-act='approve']").click()
     page.wait_for_function("document.getElementById('fd-sent').textContent.startsWith('Approved')")
@@ -4048,6 +4066,658 @@ def trust_notes(url, browser):
                 ctx.close()
 
 
+# ---- Jet age: a busy day. One question for the owner, twelve new answers over eleven days, cards out with agents, a backlog,
+# held cards, a draft, and five places of which two have an agent at work.
+C_ = "/Users/someone/Code/csync"
+D_ = "/Users/someone/Code/frontdesk-tools"
+E_ = "/Users/someone/Code/gcc-lab"
+NEW_ANSWERS = [
+    ("n1", A, "Add a health route to the hub and cover it with a test.", "Done. The route answers 200 with the build id, and a test covers it. The change is on branch health-route, not merged.", 240),
+    ("n2", C_, "Why does the phone sync stall after a night idle?", "Found it. The sync token expires after eight hours and the retry never asks for a new one. A fix is ready: ask again on the first 401.", 1500),
+    ("n3", B, "Which environment variables does the billing job read?", "Six. DB_URL, QUEUE_URL, SANDBOX, FINANCE_EMAIL, RUN_DAY and LOG_DIR. Only the first two are required.", 5000),
+    ("n4", A, "Is the migration safe to run twice?", "Yes. Every step checks for its own result first, so a second run changes nothing. I ran it twice on a copy to be sure.", 9000),
+    ("n5", D_, "Draft the release note for 0.4.", "Drafted in RELEASE.md. It names three changes, the new Backlog first. Tell me if the tone is wrong.", 11000),
+    ("n6", C_, "Trim the app's start time.", "Start went from 2.4 s to 1.1 s by loading the settings screen late. Measured on the emulator only, not on the phone.", 40000),
+    ("n7", E_, "Does the nightly job still need the old queue?", "No. Nothing has written to it since 3 December. I have not deleted it.", 52000),
+    ("n8", B, "Write the readme for the billing service.", "Done: README.md covers setup, the seed scripts in order, and the reconciliation job. Not covered: the finance sign-off steps.", 90000),
+    ("n9", A, "Can the hub claim a second port?", "It can, but the ledger only holds one claim per service. Either rename the claim or extend the ledger. Which one do you want?", 180000),
+    ("n10", D_, "Check the dark theme contrast on the settings page.", "Two pairs fail: the hint text and the disabled Send. Both fixed, measured at 4.5 to 1 and above.", 260000),
+    ("n11", C_, "Look at the slow search.", "The search reads every thread each time. An index on the card text brings it from 900 ms to 40 ms. Not built yet.", 330000),
+    ("n12", E_, "Tidy the scripts folder.", "Moved 14 scripts into three folders and left a one-line note where each used to be. Nothing was deleted.", 700000),
+]
+JET_REPLIES = []
+JET_NEW = []
+for _cid, _place, _text, _answer, _ago in NEW_ANSWERS:
+    _c = card(_cid, "task", _text, "answered", project=_place, updated=NOW - _ago)
+    _th = [entry(_cid, f"m{_cid}a", "sent", "user", _text, _ago + 900), entry(_cid, f"m{_cid}r", "reply", "worker-7c", _answer, _ago)]
+    THREADS[_cid] = _th
+    JET_NEW.append(_c)
+    JET_REPLIES.append(dict(card=_c, last=_th[1], thread=_th))
+BACKLOG = [
+    card("bk1", "task", "Add a weekly digest of what every project shipped.", "draft", project=A, routedTo=None, attempts=0, backlog=True, updated=NOW - 90000),
+    card("bk2", "note", "Look at moving the phone sync to a background job.", "draft", project=C_, routedTo=None, attempts=0, backlog=True, updated=NOW - 200000),
+    card("bk3", "task", "Sort out the old screenshots folder.", "draft", project=None, routedTo=None, attempts=0, backlog=True, updated=NOW - 300000),
+]
+JET = dict(
+    waiting=dict(replies=JET_REPLIES, asks=FULL["waiting"]["asks"], unsorted=[UNSORTED], hints={}),
+    cards=dict(cards=[*JET_NEW, *FLIGHT, UNSORTED, DRAFT, *BACKLOG]),
+    projects=dict(projects=[dict(slug="alpha", path=A, live=[dict(alias="worker-7c", status="live")], open=5, held=0),
+                            dict(slug="billing-service", path=B, live=[], open=3, held=1),
+                            dict(slug="csync", path=C_, live=[], open=4, held=0),
+                            dict(slug="frontdesk-tools", path=D_, live=[], open=2, held=0),
+                            dict(slug="gcc-lab", path=E_, live=[dict(alias="recon-1", status="live")], open=2, held=0)],
+                  sessions=[dict(alias="worker-7c", cwd=A, status="live"), dict(alias="recon-1", cwd=E_, status="live")]),
+    health=FULL["health"],
+    closed=dict(cards=[CLOSED]),
+    recent=FULL["recent"],
+)
+
+
+
+JET_RICH = {**JET, "waiting": {**JET["waiting"], "replies": [*JET["waiting"]["replies"], dict(card=RICH, last=RICH_THREAD[1], thread=RICH_THREAD)]},
+            "cards": dict(cards=[RICH, *JET["cards"]["cards"]])}
+PALETTES = ["plum", "slate", "harbour", "dusk", "sand", "mono"]
+# Distance between two colours in OKLab, in the page, for the rows that keep orange and green apart from an accent.
+OKLAB = """() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d', {willReadFrequently: true});
+  const rgb = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2]]; };
+  const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lab = ([r, g, b]) => { const [R, G, B] = [lin(r), lin(g), lin(b)];
+    const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B), m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B), s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]; };
+  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const paint = v => { const d = document.createElement('i'); d.style.background = v; document.body.append(d); const c = getComputedStyle(d).backgroundColor; d.remove(); return c; };
+  const orange = getComputedStyle(document.querySelector('#fd-view .g-you')).backgroundColor, green = getComputedStyle(document.querySelector('#fd-view .g-new > .fd-ghead .fd-count')).color;
+  const out = {orange, green, near: []};
+  for (const name of ['--brand', '--accent', '--bar']) { const c = paint('var(' + name + ')');
+    for (const [what, ref] of [['orange', orange], ['green', green]]) { const d = dist(lab(rgb(c)), lab(rgb(ref))); if (d < 0.1) out.near.push(name + ' ' + c + ' is ' + d.toFixed(3) + ' from ' + what); } }
+  return out; }"""
+# Where every control of the writing bar sits, and the first few strips of the list, so a change can be seen as a move.
+BAR_SPOTS = """() => ({
+  bar: [...document.querySelectorAll('.fd-capture button, .fd-capture .fd-when, .fd-capture #fd-text')].filter(e => e.offsetParent).map(e => { const r = e.getBoundingClientRect(); return [(e.id || e.dataset.when || e.getAttribute('aria-label') || e.className).toString().slice(0, 30), Math.round(r.left), Math.round(r.top), Math.round(r.bottom)]; }),
+  list: [...document.querySelectorAll('#fd-view .g-you, #fd-view .fd-strip')].slice(0, 6).map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }),
+  top: Math.round(document.querySelector('.fd-capture').getBoundingClientRect().top), bottom: Math.round(document.querySelector('.fd-capture').getBoundingClientRect().bottom)})"""
+# What a line of the list draws beyond its four parts: a picture, a filled or outlined box, a shadow, or a fifth piece of text.
+LINE_MARKS = """() => { const lines = [...document.querySelectorAll('#fd-view .fd-strip.in-new')].filter(e => !e.classList.contains('is-sel')), extra = [];
+  const seen = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none'; };
+  for (const line of lines) { const at = line.dataset.sel, stamp = line.querySelector('.fd-tile');
+    const parts = [line, ...line.querySelectorAll('*')].filter(e => seen(e) && !(stamp && stamp.contains(e)));
+    for (const e of parts) { const c = getComputedStyle(e);
+      if (e.tagName === 'svg') extra.push(at + ' picture');
+      if (c.backgroundColor !== 'rgba(0, 0, 0, 0)') extra.push(at + ' filled ' + e.className);
+      if (c.boxShadow !== 'none') extra.push(at + ' shadow ' + e.className);
+      if (parseFloat(c.borderLeftWidth) || parseFloat(c.borderRightWidth)) extra.push(at + ' edge ' + e.className); }
+    const words = parts.filter(e => ['P', 'SPAN'].includes(e.tagName) && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).filter(e => !e.parentElement.closest('.fd-l1, .fd-l2') || e.matches('.fd-strip-mine'));
+    if (words.length > 3) extra.push(at + ' ' + words.length + ' pieces of text: ' + words.map(w => w.className).join()); }
+  return {lines: lines.length, extra: extra.slice(0, 8)}; }"""
+EARLY = "document.addEventListener('readystatechange',()=>{if(document.readyState==='interactive')window.__early=[document.documentElement.dataset.look,document.documentElement.dataset.palette]})"
+FIRST_SCREEN = """() => { const bar = document.querySelector('.fd-capture').getBoundingClientRect().top, you = document.querySelector('#fd-view .g-you');
+  const seen = [...document.querySelectorAll('#fd-view .fd-strip.in-new')].filter(e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= bar + 1; }).length;
+  const r = you ? you.getBoundingClientRect() : null; return {seen, you: !!r && r.top >= 0 && r.bottom <= bar, have: document.querySelectorAll('#fd-view .fd-strip.in-new').length}; }"""
+# The colour cards of Settings: how many heights they have, and whether every note stands on one line without being cut.
+SWATCH_CARDS = """() => { const cards = [...document.querySelectorAll('.fd-palette')], notes = cards.map(c => c.querySelector('.fd-palette-help'));
+  return {heights: new Set(cards.map(c => Math.round(c.getBoundingClientRect().height))).size, oneline: notes.every(n => n.getBoundingClientRect().height < 20 && n.scrollWidth <= n.clientWidth + 1)}; }"""
+# The places list: the two column heads, the counts under them, and any icon or dot left on a row.
+RAIL_COLUMNS = """() => { const heads = [...document.querySelectorAll('.fd-railcols span')], rows = [...document.querySelectorAll('.fd-placecard')];
+  const hr = heads.map(h => h.getBoundingClientRect().right);
+  const off = rows.flatMap(r => [...r.querySelectorAll('.fd-badge:not(.is-none)')].map(b => { const i = [...b.parentElement.children].indexOf(b); return Math.abs(b.getBoundingClientRect().right - hr[i]); }));
+  const marks = rows.flatMap(r => [...r.querySelectorAll('.fd-badge svg, .fd-badge-dot')]).filter(e => e.getClientRects().length).length;
+  return {heads: heads.map(h => h.textContent), cells: rows.every(r => r.querySelectorAll('.fd-badge').length === 2), worst: off.length ? Math.round(Math.max(...off)) : 0, marks, numbers: rows.flatMap(r => [...r.querySelectorAll('.fd-badge:not(.is-none)')].map(b => b.textContent.trim())).every(t => /^[0-9]+$/.test(t))}; }"""
+# The bar's controls: are they all in one line, is any cut off by the card, and is the words box as wide as the card.
+BAR_ROW = """() => { const cap = document.querySelector('.fd-capture'), c = cap.getBoundingClientRect();
+  const ctl = [...cap.querySelectorAll('.fd-capture-top button, .fd-capture-foot button')].filter(e => e.offsetParent);
+  const rects = ctl.map(e => e.getBoundingClientRect()), mid = rects.map(r => (r.top + r.bottom) / 2);
+  const box = document.querySelector('#fd-text'), t = box.getBoundingClientRect(), cs = getComputedStyle(box);
+  return {width: Math.round(c.width), height: Math.round(c.height), foot: Math.round(c.height + parseFloat(getComputedStyle(cap).marginBottom)), n: ctl.length, spread: mid.length ? Math.round(Math.max(...mid) - Math.min(...mid)) : 0,
+    cut: rects.filter(r => r.left < c.left - 0.5 || r.right > c.right + 0.5).length, over: Math.max(...['.fd-capture-top', '.fd-capture-foot'].map(q => { const e = cap.querySelector(q); return e.scrollWidth - e.clientWidth; })),
+    use: !!cap.querySelector('#fd-use') && !!cap.querySelector('#fd-use').offsetParent, text: {w: Math.round(t.width), card: Math.round(c.width) - 2, bg: cs.backgroundColor, shadow: cs.boxShadow}}; }"""
+# The phone bar: the rows its visible controls and words stand in, and which buttons show.
+PHONE_BAR = """() => { const cap = document.querySelector('.fd-capture'), c = cap.getBoundingClientRect();
+  const vis = [...cap.querySelectorAll('button, .fd-rich')].filter(e => e.offsetParent && e.getClientRects().length);
+  const mids = vis.map(e => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }).sort((a, b) => a - b);
+  let rows = 0, last = -99; for (const m of mids) { if (m - last > 14) rows += 1; last = m; }
+  return {rows, height: Math.round(c.height), buttons: vis.filter(e => e.tagName === 'BUTTON').map(e => e.id || e.getAttribute('aria-label'))}; }"""
+# Where a tooltip from a bar control stands, against the bar's other controls.
+TIP_OVER = """() => { const b = document.querySelector('.fd-capture [data-tip]:hover'); if (!b) return null; const cs = getComputedStyle(b, '::after'); if (cs.content === 'none') return null;
+  const r = b.getBoundingClientRect(), h = parseFloat(cs.height), w = parseFloat(cs.width), bottom = r.bottom - parseFloat(cs.bottom), top = bottom - h;
+  const left = cs.left !== 'auto' ? r.left + parseFloat(cs.left) : r.right - parseFloat(cs.right) - w;
+  const hit = [...document.querySelectorAll('.fd-capture button')].filter(o => o !== b && o.offsetParent && o.getClientRects().length).filter(o => { const q = o.getBoundingClientRect(); return q.left < left + w && q.right > left && q.top < bottom && q.bottom > top; });
+  return {tip: b.dataset.tip.slice(0, 30), hit: hit.map(o => o.id || o.getAttribute('aria-label')), bottom: Math.round(bottom), barTop: Math.round(document.querySelector('.fd-capture').getBoundingClientRect().top)}; }"""
+# The resting bar of the first Jet age build was 99px tall, measured on that build.
+OLD_BAR_HEIGHT = 99
+ONE_SHAPE = """() => { const px = s => { const e = document.querySelector(s); if (!e || !e.offsetParent) return null; const c = getComputedStyle(e); return [c.borderTopLeftRadius, Math.round(e.getBoundingClientRect().height)]; };
+  return {kinds: px('.fd-capture #fd-kind'), when: px('.fd-capture .fd-when'), place: px('.fd-capture #fd-place'), lane: px('.fd-capture #fd-lane'), send: px('.fd-capture #fd-send'), text: px('.fd-capture #fd-text'), tool: px('.fd-capture .fd-tool')}; }"""
+
+
+def readable(page):
+    """Whether every piece of text on the page keeps its contrast, and the ones that do not."""
+    bad = page.evaluate(CONTRAST)
+    return not bad, bad[:6]
+
+
+def jet_look(url, browser):
+    """The Jet age theme: who gets it, its six palettes, the writing bar, Now or Backlog, the backlog group, and the open card's neighbours."""
+    # A new visitor gets Jet age in plum, and a browser that had picked another theme keeps its pick.
+    ctx, page, mode, errors = open_page(browser, url, look=None, data=JET)
+    got = page.evaluate("[document.documentElement.dataset.look, document.documentElement.dataset.palette]")
+    row("a new visitor gets the Jet age theme in plum", got == ["jet", "plum"], got)
+    ctx.close()
+    for pick in ("bento", "deck", "strips"):
+        ctx, page, mode, errors = open_page(browser, url, look=pick, data=JET)
+        row(f"a browser that picked {pick} keeps it", page.evaluate("document.documentElement.dataset.look") == pick, page.evaluate("document.documentElement.dataset.look"))
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, look="jet", data=JET, init="try{localStorage.setItem('fd-palette','harbour')}catch(e){}" + EARLY)
+    early = page.evaluate("window.__early")
+    row("the colours and theme are set before the page script runs, from this browser's storage", early == ["jet", "harbour"], early)
+    ctx.close()
+
+    # Every palette in both modes: text stays readable, nothing overflows, and orange and green mean the same in all of them.
+    seen = {"dark": {}, "light": {}}
+    for scheme in ("dark", "light"):
+        for pal in PALETTES:
+            ctx, page, mode, errors = open_page(browser, url, look="jet", scheme=scheme, data=JET, init=f"try{{localStorage.setItem('fd-palette','{pal}')}}catch(e){{}}")
+            page.wait_for_timeout(300)
+            bad = page.evaluate(CONTRAST)
+            over = page.evaluate(OVERFLOW)
+            row(f"the {pal} palette keeps text at 4.5 to 1 and overflows nothing ({scheme})", not bad and over["page"] <= 0 and not over["controls"], (bad[:6], over))
+            hues = page.evaluate(OKLAB)
+            seen[scheme][pal] = (hues["orange"], hues["green"])
+            row(f"in the {pal} palette orange and green stay apart from the accent ({scheme})", not hues["near"], hues["near"])
+            if pal == "mono":
+                greys = page.evaluate("(() => { const paint = v => { const d = document.createElement('i'); d.style.background = v; document.body.append(d); const c = getComputedStyle(d).backgroundColor; d.remove(); return c; }; return ['--brand', '--accent', '--bar', '--bg', '--surface', '--text', '--border'].map(n => paint('var(' + n + ')')); })()")
+                def grey(c):
+                    nums = [float(x) for x in re.findall(r"[0-9.]+", c)[:3]]
+                    return nums[1] <= 0.004 if c.startswith("oklch") else max(nums) - min(nums) <= 4
+                row(f"the mono palette is black and white, with no accent hue ({scheme})", all(grey(g) for g in greys), greys)
+            shot(page, f"list-{pal}-{scheme}", full=False, clean=True)
+            ctx.close()
+        row(f"orange and green are the same colours in every palette ({scheme})", len(set(seen[scheme].values())) == 1, seen[scheme])
+
+    # The Colours setting: six swatches, each with a dark and a light, kept in this browser, and said to belong to Jet age.
+    ctx, page, mode, errors = open_page(browser, url, look="jet", data=JET)
+    page.locator("#fd-settings-btn").click()
+    page.wait_for_selector(".fd-palette")
+    names = page.locator(".fd-palette .fd-palette-word").all_inner_texts()
+    swatches = page.evaluate("[...document.querySelectorAll('.fd-palette')].map(b => [b.querySelectorAll('.fd-swatch i').length, new Set([...b.querySelectorAll('.fd-swatch i')].map(i => getComputedStyle(i).backgroundColor)).size])")
+    row("Settings offers six colour choices, each drawn as a swatch of three colours", len(names) == 6 and all(s == [3, 3] for s in swatches), (names, swatches))
+    row("the swatch cards are one height and each note is one line", page.evaluate(SWATCH_CARDS) == dict(heights=1, oneline=True), page.evaluate(SWATCH_CARDS))
+    row("the Colours setting says the other themes keep their own", "other themes keep their own" in page.locator("[data-setting='palette']").inner_text())
+    page.locator(".fd-palette[data-palette-pick='slate']").click()
+    row("picking a colour applies it at once and keeps it in this browser", page.evaluate("[document.documentElement.dataset.palette, localStorage.getItem('fd-palette')]") == ["slate", "slate"])
+    shot(page, "settings-colours-dark", full=False, clean=True)
+    page.keyboard.press("Escape")
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    row("a chosen colour is still there after a reload", page.evaluate("document.documentElement.dataset.palette") == "slate")
+    page.locator("#fd-settings-btn").click()
+    page.locator("[data-look-pick='bento']").click()
+    note = page.locator("[data-palette-note]").inner_text()
+    row("under another theme the Colours setting says it is not used", "Not used" in note, note)
+    ctx.close()
+
+    # The first screen at 1440 by 900: the card waiting on you and at least eight answers.
+    ctx, page, mode, errors = open_page(browser, url, height=900, look="jet", data=JET)
+    first = page.evaluate(FIRST_SCREEN)
+    row("the first screen at 1440 by 900 shows the waiting card and at least eight answers", first["you"] and first["seen"] >= 8, first)
+    cols = page.evaluate(RAIL_COLUMNS)
+    row("the places list has two column heads, New and Open, with plain numbers under them", cols["heads"] == ["New", "Open"] and cols["cells"] and cols["worst"] <= 3 and cols["numbers"], cols)
+    row("a place row has no dot, arrow or plane beside its counts, and keeps the live-agent mark by its name", cols["marks"] == 0 and page.locator(f".fd-placecard[data-place='{A}'] .fd-placecard-name .fd-livedot").count() == 1, cols)
+    dots = page.evaluate("(() => { const all = [...document.querySelectorAll('#fd-view .fd-strip.in-new .fd-unseen')]; return [all.length, all.filter(e => e.getBoundingClientRect().width > 2).length]; })()")
+    row("a new answer has no dot on its line", dots[0] > 0 and dots[1] == 0, dots)
+    ctx.close()
+
+    # The writing bar: Now and Backlog send what they say, the bar is one piece, and writing moves nothing already on screen.
+    ctx, page, mode, errors = open_page(browser, url, look="jet", data=JET)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Escape")
+    rest = page.evaluate(BAR_SPOTS)
+    page.locator("#fd-text").click()
+    page.keyboard.type("x")
+    one = page.evaluate(BAR_SPOTS)
+    page.keyboard.type("\ny\nz\nw\nv")
+    many = page.evaluate(BAR_SPOTS)
+    still = lambda a, b: [n for (n, l, t, bt), (n2, l2, t2, bt2) in zip(a["bar"], b["bar"]) if n != "fd-text" and (l, t) != (l2, t2)] + ([] if a["list"] == b["list"] and a["bottom"] == b["bottom"] else ["list or bar edge"])
+    moved = still(rest, one) + still(rest, many)
+    grew = next(t for n, l, t, b in many["bar"] if n == "fd-text") < next(t for n, l, t, b in rest["bar"] if n == "fd-text")
+    row("starting to write moves nothing already on screen, and the words grow upward", not moved and len(rest["bar"]) == len(many["bar"]) and grew, (moved, rest["bar"], many["bar"]))
+    shot(page, "writing-dark", full=False, clean=True)
+    one_shape = page.evaluate(ONE_SHAPE)
+    radii = {v[0] for k, v in one_shape.items() if v and k != "tool"}
+    heights = {v[1] for k, v in one_shape.items() if v and k in ("kinds", "when", "place", "lane", "send", "tool")}
+    row("the bar has one corner radius and one row height", len(radii) == 1 and len(heights) == 1, one_shape)
+    page.locator("#fd-text").fill("")
+    send = page.locator("#fd-send-word")
+    row("Now sends a card to an agent and the button says Send", send.inner_text() == "Send" and page.locator("#fd-when [data-when='now']").get_attribute("aria-checked") == "true")
+    page.keyboard.type("Check the nightly backup")
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(250)
+    sent_card = lambda: (posts_to(mode, "cards") or [("cards", {})])[-1][1]
+    now_body = sent_card()
+    row("Now sends a card that is neither a draft nor in the backlog", now_body.get("text") == "Check the nightly backup" and now_body.get("draft") is False and "backlog" not in now_body, now_body)
+    page.locator("#fd-when [data-when='backlog']").click()
+    page.keyboard.type("Look at the old export script when there is time")
+    shot(page, "backlog-chosen-dark", full=False, clean=True)
+    row("Backlog changes the button to Add to Backlog", send.inner_text() == "Add to Backlog", send.inner_text())
+    page.locator("#fd-send").click()
+    page.wait_for_timeout(250)
+    later = sent_card()
+    row("Backlog sends a card marked as backlog, unsigned and not a draft", later.get("backlog") is True and later.get("draft") is False and "sig" not in later and later.get("text", "").startswith("Look at the old export"), later)
+    row("Now or Backlog stays where it was left after a card goes", page.locator("#fd-when [data-when='backlog']").get_attribute("aria-checked") == "true" and "added to Backlog" in page.locator("#fd-sent").inner_text(), page.locator("#fd-sent").inner_text())
+    page.reload()
+    page.wait_for_selector(".fd-row")
+    row("Now or Backlog is still where it was left after a reload", page.locator("#fd-when [data-when='backlog']").get_attribute("aria-checked") == "true")
+    page.locator("#fd-text").fill("first idea\n---\nsecond idea")
+    row("several cards written for the backlog say so on the button", page.locator("#fd-send-word").inner_text() == "Add 2 to Backlog", page.locator("#fd-send-word").inner_text())
+    page.keyboard.press("Meta+Enter")
+    page.wait_for_timeout(400)
+    both = [b for p, b in posts_to(mode, "cards")[-2:]]
+    row("Cmd Enter sends each of several cards to the backlog", [b.get("text") for b in both] == ["first idea", "second idea"] and all(b.get("backlog") is True for b in both), both)
+    page.locator("#fd-text").fill("keep this for editing")
+    page.locator("#fd-draft").click()
+    page.wait_for_timeout(250)
+    draft = sent_card()
+    row("Save draft stays a draft, whichever of Now or Backlog is chosen", draft.get("draft") is True and "backlog" not in draft, draft)
+    row("no script errors in the writing bar", not errors, errors)
+    ctx.close()
+
+    # The Backlog group: its cards, Send now, and moving an open card there and back.
+    ctx, page, mode, errors = open_page(browser, url, look="jet", data=JET)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Escape")
+    group = page.locator("#fd-view .fd-group[data-group='backlog']")
+    row("the list has a Backlog group after With agents, holding the parked cards", group.count() == 1 and group.locator(".fd-strip").count() == 3 and "agents,backlog" in page.evaluate("[...document.querySelectorAll('#fd-view .fd-group')].map(g => g.dataset.group).join()"), page.evaluate("[...document.querySelectorAll('#fd-view .fd-group')].map(g => g.dataset.group).join()"))
+    row("each backlog card says Backlog and carries Send now", all("Backlog" in t for t in group.locator(".fd-strip-state").all_inner_texts()) and group.locator("[data-act='send-now']").count() == 3, group.locator(".fd-strip-state").all_inner_texts())
+    group.locator("[data-act='send-now']").first.click()
+    page.wait_for_timeout(300)
+    sent = [p for p, b in mode["posts"] if p.endswith("/send")]
+    row("Send now on a backlog card sends that card", sent and sent[-1].startswith("cards/bk"), sent)
+    page.locator(".fd-row[data-sel='card:bk2']").click()
+    page.wait_for_selector("#fd-card-when")
+    row("an open backlog card shows Backlog chosen", page.locator("#fd-card-when [data-when='backlog']").get_attribute("aria-checked") == "true")
+    page.locator("#fd-card-when [data-when='now']").click()
+    page.wait_for_timeout(300)
+    row("choosing Now on an open backlog card sends it", [p for p, b in mode["posts"] if p == "cards/bk2/send"] != [])
+    page.locator(".fd-row[data-sel='card:f4']").click()
+    page.wait_for_selector("#fd-card-when")
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("b")
+    page.wait_for_timeout(300)
+    row("b moves the open held card to the backlog", [p for p, b in mode["posts"] if p == "cards/f4/backlog"] != [] and "Backlog" in page.locator("#fd-sent").inner_text(), page.locator("#fd-sent").inner_text())
+    page.locator(".fd-row[data-sel='card:f3']").click()
+    page.wait_for_timeout(300)
+    row("a card an agent holds has no Now or Backlog choice", page.locator("#fd-card-when").count() == 0)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("?")
+    row("the keys sheet lists b for Now or Backlog", "Now and Backlog" in page.locator("#fd-detail").inner_text())
+    row("no script errors in the backlog", not errors, errors)
+    ctx.close()
+
+    # An open card holds that card and nothing else, so a short one leaves the space empty.
+    ctx, page, mode, errors = open_page(browser, url, height=900, look="jet", data=JET_RICH)
+    page.locator(".fd-row[data-sel='card:n3']").click()
+    page.wait_for_timeout(300)
+    row("an open answer does not also say Answered, or list other cards", "Answered" not in page.locator("#fd-detail").inner_text() and page.locator("#fd-detail [data-sel], #fd-detail [data-neighbour]").count() == 0, page.locator("#fd-detail").inner_text()[:200])
+    shot(page, "open-card-dark", full=False, clean=True)
+    ctx.close()
+
+    # A line of the list holds the place, the answer, the question and the age. Anything more is noise.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.mouse.move(5, 500)
+        page.wait_for_timeout(200)
+        busy = page.evaluate(LINE_MARKS)
+        row(f"a line of the list holds the place, the answer, the question and the age, and no other mark ({scheme})", busy["lines"] >= 8 and not busy["extra"], busy)
+        ctx.close()
+
+    # Every view, the sheets and the pickers, in both modes: readable and inside the window.
+    for scheme in ("dark", "light"):
+        for view in ("table", "board", "recent", "journal"):
+            ctx, page, mode, errors = open_page(browser, url, look="jet", scheme=scheme, data=JET, view=view)
+            page.wait_for_timeout(300)
+            bad = page.evaluate(CONTRAST)
+            over = page.evaluate(OVERFLOW)
+            row(f"the {view} view in Jet age is readable and inside the window ({scheme})", not bad and over["page"] <= 0 and not over["controls"], (bad[:5], over))
+            if view in ("table", "board"):
+                shot(page, f"{view}-{scheme}", full=False, clean=True)
+            ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, look="jet", data=JET)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("?")
+    page.wait_for_timeout(200)
+    row("the keys sheet in Jet age is readable", *readable(page))
+    page.keyboard.press("?")
+    page.locator("#fd-place").click()
+    page.wait_for_selector(".fd-picker:not([hidden])")
+    row("the place picker in Jet age is readable", *readable(page))
+    page.keyboard.press("Escape")
+    page.locator("#fd-lane").click()
+    page.wait_for_selector(".fd-menu:not([hidden])")
+    row("a menu in Jet age is readable", *readable(page))
+    page.keyboard.press("Escape")
+    page.locator("#fd-text").fill("a toast follows")
+    page.locator("#fd-send").click()
+    page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+    row("a toast in Jet age is readable", *readable(page))
+    page.locator(".fd-row[data-sel='card:dr1']").click()
+    page.wait_for_timeout(300)
+    row("a draft card opens in Jet age and is readable", *readable(page))
+    page.locator(".fd-row[data-sel='card:f5']").click()
+    page.wait_for_timeout(300)
+    row("a held card opens in Jet age and is readable", *readable(page))
+    row("no script errors across Jet age", not errors, errors)
+    ctx.close()
+
+    # No sideways scroll at four widths, in the list, with a card open and while writing.
+    for width in (390, 768, 1024, 1440):
+        phone = width == 390
+        ctx, page, mode, errors = open_page(browser, url, width=width, height=844 if phone else 900, look="jet", data=JET, phone=phone)
+        spots = []
+        spots.append(page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"))
+        if phone:
+            page.locator(".fd-row[data-sel='card:n3']").first.tap()
+        else:
+            page.locator(".fd-row[data-sel='card:n3']").first.click()
+        page.wait_for_timeout(400)
+        spots.append(page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"))
+        over = page.evaluate(OVERFLOW)
+        page.keyboard.press("Escape")
+        page.locator("#fd-text").click()
+        page.keyboard.type("A card written while the window is this wide, with enough words to need a second line of its own.")
+        spots.append(page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"))
+        row(f"no sideways scroll at {width}: list, open card and writing, and no control cut off", all(s <= 0 for s in spots) and not over["controls"] and not over["detail"], (spots, over))
+        ctx.close()
+
+    # Phone frames, dark and light, in the default colours.
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, width=390, height=844, scheme=scheme, look="jet", data=JET, phone=True)
+        page.evaluate("document.activeElement && document.activeElement.blur()")
+        shot(page, f"phone-list-{scheme}", full=False, clean=True)
+        five = page.evaluate(FIRST_SCREEN)
+        resting = page.evaluate(PHONE_BAR)
+        row(f"five answers fit the first screen at 390 by 844 ({scheme})", five["seen"] >= 5 and five["you"], five)
+        row(f"on a phone the resting bar is one line, the words and Send ({scheme})", resting["rows"] == 1 and resting["buttons"] == ["fd-send"] and resting["height"] <= 64, resting)
+        page.locator("#fd-text").tap()
+        page.keyboard.type("Phone backup, next steps")
+        page.wait_for_timeout(250)
+        writing = page.evaluate(PHONE_BAR)
+        row(f"on a phone writing opens at most three rows: the words, the controls, and the tools with Send ({scheme})", writing["rows"] <= 3 and {"Attach", "Preview", "fd-draft", "fd-send", "fd-kind", "fd-place"} <= set(writing["buttons"]), writing)
+        shot(page, f"phone-writing-{scheme}", full=False, clean=True)
+        page.locator("#fd-send").tap()
+        page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+        page.wait_for_timeout(350)
+        where = page.evaluate("(() => { const t = document.getElementById('fd-sent').getBoundingClientRect(), b = document.querySelector('.fd-capture').getBoundingClientRect(); return {toast: [Math.round(t.top), Math.round(t.bottom)], bar: [Math.round(b.top), Math.round(b.bottom)]}; })()")
+        row(f"on a phone a toast stands above the bar ({scheme})", where["toast"][1] <= where["bar"][0], where)
+        page.locator("#fd-text").tap()
+        page.keyboard.type("Phone backup, next steps")
+        page.wait_for_timeout(350)  # Send fades from greyed out to ready
+        bad = page.evaluate(CONTRAST)
+        row(f"the phone list and writing bar keep text readable ({scheme})", not bad, bad[:5])
+        page.locator("#fd-text").fill("")
+        page.evaluate("document.activeElement.blur()")
+        page.locator(".fd-row[data-sel='card:n3']").first.tap()
+        page.wait_for_timeout(500)
+        shot(page, f"phone-open-card-{scheme}", full=False, clean=True)
+        row(f"the phone open card keeps text readable ({scheme})", *readable(page))
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, width=390, height=844, look="jet", data=JET, phone=True)
+    page.locator("#fd-settings-btn").tap()
+    page.wait_for_selector(".fd-palette")
+    page.wait_for_timeout(250)
+    row("on a phone the swatch cards are one height and each note is one line", page.evaluate(SWATCH_CARDS) == dict(heights=1, oneline=True), page.evaluate(SWATCH_CARDS))
+    shot(page, "phone-settings-colours-dark", full=False, clean=True)
+    ctx.close()
+    for scheme in ("light",):
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.wait_for_timeout(300)
+        page.locator("#fd-text").click()
+        page.keyboard.type("Phone backup, next steps\n- Pick folders to back up")
+        shot(page, f"writing-{scheme}", full=False, clean=True)
+        page.locator("#fd-when [data-when='backlog']").click()
+        shot(page, f"backlog-chosen-{scheme}", full=False, clean=True)
+        page.locator("#fd-text").fill("")
+        page.evaluate("document.activeElement.blur()")
+        page.locator(".fd-row[data-sel='card:n3']").first.click()
+        page.wait_for_timeout(500)
+        shot(page, f"open-card-{scheme}", full=False, clean=True)
+        page.locator("#fd-detail [data-draft='detail']").click()
+        page.keyboard.type("Thanks. Please make the two required ones the only ones the job fails on.")
+        shot(page, f"reply-writing-{scheme}", full=False, clean=True)
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, height=900, look="jet", data=JET)
+    page.locator(".fd-row[data-sel='card:n3']").first.click()
+    page.wait_for_selector("#fd-detail [data-draft='detail']")
+    page.locator("#fd-detail [data-draft='detail']").click()
+    page.keyboard.type("Thanks. Please make the two required ones the only ones the job fails on.")
+    shot(page, "reply-writing-dark", full=False, clean=True)
+    PAINT = "(() => { const p = document.createElement('i'); p.style.background = 'var(--brand)'; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; })()"
+    brand = page.evaluate(PAINT)
+    CARD = "(sel) => { const c = getComputedStyle(document.querySelector(sel)); return [c.borderTopLeftRadius, c.borderTopWidth, c.borderTopColor, c.boxShadow, c.backgroundColor]; }"
+    reply = page.evaluate(CARD, "#fd-detail .fd-reply-box")
+    page.locator("#fd-text").focus()
+    bar = page.evaluate(CARD, ".fd-capture")
+    row("the writing bar and the reply box are one piece: one radius, border, surface and focus ring round the whole card", reply[:3] == bar[:3] == [bar[0], bar[1], brand] and reply[4] == bar[4] and brand in bar[3] and brand in reply[3], (reply, bar, brand))
+    ctx.close()
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.locator("#fd-settings-btn").click()
+        page.wait_for_selector(".fd-palette")
+        page.wait_for_timeout(250)
+        shot(page, f"settings-colours-{scheme}", full=False, clean=True)
+        row(f"Settings with the colour choices keeps text readable ({scheme})", not page.evaluate(CONTRAST), page.evaluate(CONTRAST)[:5])
+        ctx.close()
+
+
+
+def jet_bar(url, browser):
+    """The writing bar as one card: words as wide as the card, one line of controls at every width, and nothing covering a control."""
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("Escape")
+        rest = page.evaluate(BAR_ROW)
+        shot(page, f"bar-resting-{scheme}", full=False, clean=True)
+        page.locator("#fd-text").click()
+        page.keyboard.type("Back up the phone photos first\n- pick the folders\n- check the free space\n- start the copy\n- check the copy")
+        five = page.evaluate(BAR_ROW)
+        shot(page, f"bar-five-lines-{scheme}", full=False, clean=True)
+        if scheme == "dark":
+            row("the words box is as wide as the card, on the plain surface with no box of its own", abs(rest["text"]["w"] - rest["text"]["card"]) <= 2 and rest["text"]["bg"] == "rgba(0, 0, 0, 0)" and rest["text"]["shadow"] == "none", rest)
+            row("five lines of words stay as wide as the card, and the controls stay in one line", abs(five["text"]["w"] - five["text"]["card"]) <= 2 and five["spread"] <= 6 and five["height"] > rest["height"], (rest, five))
+            row("the resting bar is one card no taller than the bar it replaced", rest["foot"] <= OLD_BAR_HEIGHT, (rest["foot"], OLD_BAR_HEIGHT))
+            page.locator("#fd-text").fill("")
+            over = []
+            hovered = page.locator(".fd-capture button[data-tip]")
+            for i in range(hovered.count()):
+                hovered.nth(i).hover()
+                page.wait_for_timeout(60)
+                got = page.evaluate(TIP_OVER)
+                if got and got["hit"]:
+                    over.append(got)
+            row("a tooltip from the bar never covers one of its controls", not over and hovered.count() >= 8, (over, hovered.count()))
+            page.locator("#fd-kind").click()
+            page.wait_for_selector(".fd-menu:not([hidden])")
+            words = page.locator(".fd-menu [role^='menuitem']").count()
+            page.locator(".fd-menu [data-pick='ask']").click()
+            page.locator("#fd-text").fill("Does the build pass")
+            page.locator("#fd-send").click()
+            page.wait_for_timeout(300)
+            body = (posts_to(mode, "cards") or [("cards", {})])[-1][1]
+            row("one kind button opens the five kinds, and the kind picked is what is sent", words == 5 and body.get("verb") == "ask" and "Question" in page.locator("#fd-kind").inner_text(), (words, body))
+            page.locator("#fd-text").fill("A toast follows this one")
+            page.locator("#fd-send").click()
+            page.wait_for_function("document.getElementById('fd-sent').textContent !== ''")
+            page.wait_for_timeout(350)
+            where = page.evaluate("(() => { const t = document.getElementById('fd-sent').getBoundingClientRect(), b = document.querySelector('.fd-capture').getBoundingClientRect(); return {toast: [Math.round(t.top), Math.round(t.bottom)], bar: [Math.round(b.top), Math.round(b.bottom)]}; })()")
+            row("a toast stands above the bar and covers none of it", where["toast"][1] <= where["bar"][0], where)
+        ctx.close()
+        # With the card pane open the bar is about 715px wide, and the Use chip shows when the list is on another place.
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.locator(f".fd-placecard[data-place='{C_}']").click()
+        page.locator(".fd-row[data-sel='card:n2']").first.click()
+        page.wait_for_selector("#fd-detail")
+        page.wait_for_timeout(300)
+        page.locator("#fd-text").fill("Look at the retry logic")
+        narrow = page.evaluate(BAR_ROW)
+        shot(page, f"bar-narrow-use-chip-{scheme}", full=False, clean=True)
+        if scheme == "dark":
+            row("the bar is one line at about 715px with the Use chip showing", 690 <= narrow["width"] <= 740 and narrow["use"] and narrow["spread"] <= 6 and narrow["cut"] == 0 and narrow["over"] <= 0, narrow)
+        ctx.close()
+    bad = []
+    for width in (1024, 1280, 1440):
+        for pane in (False, True):
+            ctx, page, mode, errors = open_page(browser, url, width=width, height=900, look="jet", data=JET)
+            page.locator(f".fd-placecard[data-place='{C_}']").click()
+            if pane:
+                page.locator(".fd-row[data-sel='card:n2']").first.click()
+                page.wait_for_selector("#fd-detail")
+                page.wait_for_timeout(300)
+            page.locator("#fd-when [data-when='backlog']").dispatch_event("click")
+            page.locator("#fd-text").fill("a\n---\nb\n---\nc")
+            got = page.evaluate(BAR_ROW)
+            if not (got["use"] and got["spread"] <= 6 and got["cut"] == 0 and got["over"] <= 0):
+                bad.append((width, pane, got))
+            ctx.close()
+    row("the bar is one line at 1024, 1280 and 1440, with and without the card open, the Use chip and the longest Send", not bad, bad)
+
+
+def jet_locked(url, browser):
+    """Over the tailnet, locked: the lock bar stands where the writing bar goes and nothing that changes the desk can be pressed."""
+    for scheme in ("dark", "light"):
+        ctx = browser.new_context(viewport=dict(width=1440, height=900), color_scheme=scheme)
+        ctx.add_init_script("try{localStorage.setItem('fd-look','jet');localStorage.setItem('fd-size','sm');localStorage.setItem('fd-view','\"list\"')}catch(e){}")
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        mode = dict(data=JET, posts=[])
+        serve(page, mode)
+        page.route(url, lambda route: route.fulfill(response=(got := route.fetch()), body=re.sub(r'(<meta name="fd-build" content=")[^"]*', lambda m: m.group(1) + BUILD, got.text()).replace("</head>", '<meta name="fd-where" content="tailnet"></head>')))
+        page.goto(url)
+        page.wait_for_selector(".fd-row")
+        page.wait_for_timeout(400)
+        row(f"locked: the lock bar stands where the writing bar goes ({scheme})", page.locator(".fd-lock").is_visible() and not page.locator(".fd-capture").is_visible() and "Open with fingerprint" in page.locator(".fd-lock").inner_text(), page.locator(".fd-lock").inner_text())
+        row(f"locked: what changes the desk is out of reach ({scheme})", page.evaluate("[...document.querySelectorAll('#fd-view .fd-strip-act, #fd-view .fd-quicks, #fd-detail .fd-detail-tools .fd-when')].every(e => e.inert)"))
+        row(f"locked: the lock bar and the list keep text readable ({scheme})", *readable(page))
+        shot(page, f"locked-{scheme}", full=False, clean=True)
+        row(f"no script errors while locked ({scheme})", not errors, errors)
+        ctx.close()
+
+
+def jet_notes(url, browser):
+    jet_look(url, browser)
+    jet_bar(url, browser)
+    jet_locked(url, browser)
+
+
+PHOTO = """<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#8ec5e8"/><circle cx="240" cy="55" r="26" fill="#ffd27a"/><path d="M0 200 L90 90 L150 150 L210 70 L320 200Z" fill="#39626b"/></svg>"""
+
+
+def rich_notes(url, browser):
+    """The writing box shows markdown as it is written, holds pictures, and still hands over plain text."""
+    value = "document.querySelector('#fd-text').value"
+    for scheme in ("dark", "light"):
+        ctx, page, mode, errors = open_page(browser, url, height=900, scheme=scheme, look="jet", data=JET)
+        page.route("**/api/files/*", lambda route: route.fulfill(content_type="image/svg+xml", body=PHOTO))
+        box = page.locator("#fd-text")
+        box.click()
+        page.keyboard.type("## Phone backup")
+        page.keyboard.press("Enter")
+        page.keyboard.type("Copy **everything** to `raspi`, then *check* it.")
+        page.keyboard.press("Enter")
+        page.keyboard.type("- pick the folders")
+        page.keyboard.press("Enter")
+        page.keyboard.type("- check the space")
+        page.keyboard.press("Enter")
+        listed = page.evaluate(value)
+        page.keyboard.press("Enter")
+        want = "## Phone backup\nCopy **everything** to `raspi`, then *check* it.\n- pick the folders\n- check the space"
+        row(f"what is typed is what the box holds, and Enter carries a list on ({scheme})", listed == want + "\n- ", listed)
+        row(f"Enter on an empty list item ends the list ({scheme})", page.evaluate(value) == want + "\n", page.evaluate(value))
+        look = page.evaluate("""() => { const q = (s) => getComputedStyle(document.querySelector('#fd-text ' + s)); return { head: parseFloat(q('.is-head').fontSize) > parseFloat(getComputedStyle(document.querySelector('#fd-text')).fontSize), bold: Number(q('.fd-r-bold').fontWeight) >= 600, em: q('.fd-r-em').fontStyle, code: q('.fd-r-code').fontFamily }; }""")
+        row(f"a heading, bold, italic and code look like it while they are written ({scheme})", look["head"] and look["bold"] and look["em"] == "italic" and "mono" in look["code"].lower(), look)
+        page.locator(".fd-capture input[type=file]").set_input_files(dict(name="shelf.png", mimeType="image/png", buffer=PIXEL))
+        page.wait_for_selector("#fd-text .fd-r-file.is-image img")
+        page.wait_for_timeout(100)
+        row(f"a picture shows in the words as itself, with no long code ({scheme})", "fd-file:" not in box.inner_text() and "fd-file:" in page.evaluate(value) and page.locator("#fd-text .fd-r-file img").bounding_box()["height"] >= 40, box.inner_text())
+        page.keyboard.type("after")
+        shot(page, f"rich-writing-{scheme}", full=False, clean=True)
+        row(f"typing carries on after a picture ({scheme})", page.evaluate(value).endswith(") after"), page.evaluate(value)[-30:])
+        if scheme == "light":
+            row("no script errors while writing (light)", not errors, errors)
+            ctx.close()
+            continue
+        for _ in range(6):
+            page.keyboard.press("Backspace")
+        held = page.evaluate(value)
+        page.keyboard.press("Backspace")
+        row("one press of Delete takes the whole picture", held.endswith(")") and page.evaluate(value) == want + "\n", (held[-30:], page.evaluate(value)[-30:]))
+        page.keyboard.press("Meta+z")
+        row("Undo brings the picture back", page.evaluate(value) == held, page.evaluate(value)[-30:])
+        page.keyboard.press("Meta+Shift+z")
+        row("Redo takes it out again", page.evaluate(value) == want + "\n", page.evaluate(value)[-30:])
+        box.fill("one two three")
+        page.keyboard.press("Home")
+        page.keyboard.press("Alt+Shift+ArrowRight")
+        page.keyboard.press("Meta+b")
+        bold = page.evaluate(value)
+        page.keyboard.press("Meta+b")
+        row("Cmd B makes the picked words bold, and takes it off again", bold == "**one** two three" and page.evaluate(value) == "one two three", (bold, page.evaluate(value)))
+        paste = """([kind, data]) => { const d = new DataTransfer(); if (kind === 'file') d.items.add(new File([data], 'pasted.png', {type: 'image/png'})); else d.setData('text/plain', data); document.querySelector('#fd-text').dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }"""
+        page.evaluate(paste, ["text", "https://example.com/a"])
+        row("a link pasted over picked words links them", page.evaluate(value) == "[one](https://example.com/a) two three", page.evaluate(value))
+        box.fill("")
+        page.evaluate(paste, ["text", "first\r\n  second\n\n<b>third</b> & more\n"])
+        row("pasted text keeps its lines and stays text", page.evaluate(value) == "first\n  second\n\n<b>third</b> & more\n" and page.locator("#fd-text b").count() == 0, page.evaluate(value))
+        page.keyboard.type("x")
+        row("typing after a last empty line lands on that line", page.evaluate(value).endswith("more\nx"), page.evaluate(value)[-12:])
+        box.fill("")
+        page.evaluate(paste, ["file", "not really a picture"])
+        page.wait_for_selector("#fd-text .fd-r-file")
+        row("a pasted picture is uploaded and placed", len(posts_to(mode, "files")) == 2 and "fd-file:" in page.evaluate(value), posts_to(mode, "files"))
+        box.fill("a **b** c\n- d")
+        page.keyboard.press("Meta+ArrowLeft")
+        page.keyboard.press("ArrowUp")
+        page.keyboard.press("Meta+ArrowRight")
+        page.keyboard.type("1")
+        row("the arrows move through drawn lines, and typing lands at the caret", page.evaluate(value) == "a **b** c1\n- d", page.evaluate(value))
+        page.locator("#fd-search").focus()
+        page.locator("#fd-text").focus()
+        page.keyboard.type("2")
+        row("coming back to the box puts the caret where it was", page.evaluate(value) == "a **b** c12\n- d", page.evaluate(value))
+        cdp = ctx.new_cdp_session(page)
+        box.fill("say ")
+        for part in ("に", "にほ", "にほん"):
+            cdp.send("Input.imeSetComposition", dict(text=part, selectionStart=len(part), selectionEnd=len(part)))
+        cdp.send("Input.insertText", dict(text="日本"))
+        page.keyboard.type("!")
+        row("a word written through an input method goes in once", page.evaluate(value) == "say 日本!", page.evaluate(value))
+        box.fill("**Ship** it")
+        page.locator("#fd-send").click()
+        page.wait_for_function(value + " === ''")
+        row("the card that is sent is the plain markdown", posts_to(mode, "cards")[-1][1]["text"] == "**Ship** it" and page.evaluate("document.activeElement.id") == "fd-text", posts_to(mode, "cards")[-1:])
+        row("the empty box shows its prompt again", page.evaluate("getComputedStyle(document.querySelector('#fd-text'), '::before').content").startswith('"Write a'))
+        row("no script errors while writing (dark)", not errors, errors)
+        ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, height=900, look="jet", data=JET)
+    strip = page.locator("#fd-view .fd-strip:has([data-act='send-now'])").first
+    strip.click()
+    page.wait_for_timeout(300)
+    row("a backlog strip shows one send button, and nothing lies over it", strip.locator(".fd-quicks").is_hidden() and page.evaluate("""() => { const b = document.querySelector("#fd-view [data-act='send-now']"); b.scrollIntoView({block: 'center'}); const r = b.getBoundingClientRect(); return [0.1, 0.5, 0.9].every(f => b.contains(document.elementFromPoint(r.left + r.width * f, r.top + r.height / 2))); }"""))
+    row("an open backlog card says Backlog once, and its five kinds fit", page.locator("#fd-detail").inner_text().count("Backlog") == 1 and page.evaluate("(() => { const k = document.querySelector('#fd-detail .fd-kinds'), p = k.parentElement.getBoundingClientRect(); return k.scrollWidth <= k.clientWidth + 1 && [...k.children].every(b => b.getBoundingClientRect().right <= p.right); })()"), page.locator("#fd-detail").inner_text()[:200])
+    shot(page, "backlog-open-dark", full=False, clean=True)
+    ctx.close()
+    ctx, page, mode, errors = open_page(browser, url, width=390, height=844, phone=True, look="jet", data=JET)
+    page.route("**/api/files/*", lambda route: route.fulfill(content_type="image/svg+xml", body=PHOTO))
+    page.locator("#fd-text").tap()
+    page.keyboard.type("## Shelf")
+    page.keyboard.press("Enter")
+    page.locator(".fd-capture input[type=file]").set_input_files(dict(name="a very long photo name from the phone.png", mimeType="image/png", buffer=PIXEL))
+    page.wait_for_selector("#fd-text .fd-r-file.is-image")
+    page.keyboard.type("is it level?")
+    row("on a phone the picture fits the box and nothing scrolls sideways", page.evaluate("document.querySelector('#fd-text').scrollWidth <= document.querySelector('#fd-text').clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth"))
+    shot(page, "rich-phone-dark", full=False)
+    ctx.close()
+
+
 if __name__ == "__main__":
     server = subprocess.Popen(["bun", "run", str(ROOT / "tests" / "serve-web.ts")], stdout=subprocess.PIPE, text=True, cwd=ROOT)
     try:
@@ -4067,7 +4737,7 @@ if __name__ == "__main__":
                     raise
                 b = p.chromium.launch(executable_path=str(shells[-1]))
             try:
-                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes, trust=trust_notes)
+                parts = dict(main=main, owner=owner_notes, review=review_notes, read=read_notes, redesign=redesign_notes, edges=edge_notes, drafts=draft_tab_notes, themes=theme_notes, trust=trust_notes, jet=jet_notes, rich=rich_notes)
                 for name, part in parts.items():
                     if ONLY in (None, name):
                         part(base + "/", b)

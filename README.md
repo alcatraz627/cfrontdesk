@@ -33,9 +33,12 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Built and tested | Closing or withdrawing a card takes back its open ask, so the agent is not reminded about it |
 | Built and tested | Drafts you can save, rewrite and send later |
 | Built and tested | Web dashboard: list, table, board, recent and journal views of the same cards, a keyboard map, drafts, and places you can filter by |
+| Built and tested | Jet age, a fourth theme and the default for a browser that has not picked one. Each group is one sheet and each card is one line on it: its place, the answer, the question and its age, with nothing that repeats the heading. Orange is a card waiting on you and green is a new answer, in every colour choice. Settings, Colours offers six (Plum, Slate, Harbour, Dusk, Sand and Mono), each with a dark and a light, kept in this browser. In Jet age the writing bar is one card, like the reply box: the words across its full width, and under them one row of controls that folds to icons as the bar narrows. The list of places gives New and Open as two columns of numbers. Bento, Dense deck and Place strips keep their own colours |
+| Built and tested | Now or Backlog for each card. The writing bar has the choice and its Send button says which. An open card that no agent holds moves between the two, by button or with `b`. The list has a Backlog group, and Send now on a card sends it |
 | Built and tested | A journal per place: what is in progress, queued, waiting on you and done this week, derived from commits, goal rows and cards. Nobody writes it, and every line shows its source |
 | Built and tested | A short number on every card, written `FD-12`. Writing a number in a card or reply links the two cards, and each shows the other |
 | Built and tested | Threads shown as markdown: headings, lists, code, tables, quotes and links. Nothing a card or reply holds is ever run as HTML |
+| Built and tested | Writing shows its markdown as you type: headings, bold, italic, code, lists, links and card numbers. A picture you attach or paste appears in the words. Enter carries a list on, and ⌘B, ⌘I and ⌘E mark what you picked. What is sent is still plain markdown. The box is `web/rich.js`, and it is used for new cards, replies and drafts |
 | Built and tested | Files both ways. You attach by button, paste or drop. A file an agent names in a reply is copied in and shown under that reply, but only when it sits inside the card's project folder |
 | Built and tested | Search over card text and agent replies |
 | Built and tested | A read-only view of the broker for a phone, at `/api/ipc/*`. Each request must be signed with an owner key |
@@ -49,7 +52,28 @@ Frontdesk is version 0.1.0 and runs on one machine. `bin/gcc-frontdesk` is the l
 | Needs claude-ipc | Showing a signed card to the session as the owner's own message. That check lives in claude-ipc; until it is deployed there, a signed task card still draws the "unproven owner claim" note |
 | Elsewhere | The phone app screen that writes and signs cards is built in the csync app, not here |
 
-Frontdesk has no login. It listens on `127.0.0.1`, answers only to its own host name, and refuses state changes that come from another site. Keep it on localhost or a private network.
+On the Mac itself Frontdesk has no login. It listens on `127.0.0.1`, answers only to its own host name, and refuses state changes that come from another site. Any program running on the Mac can use it. A proxy on the Mac that passes requests on under the desk's own host name is answered the same way, so that proxy decides who gets in.
+
+## The fingerprint check for other devices
+
+Off by default. It is on only with `FRONTDESK_FINGERPRINT=1` and valid values for both `FRONTDESK_TAILNET_HOST` and `FRONTDESK_TAILNET_LOGIN`. If any of the three is missing or wrong, the desk answers as if the check did not exist, and it refuses the tailnet address. With it on, [`tailscale serve`](https://tailscale.com/kb/1242/tailscale-serve) gives the desk an HTTPS address on your tailnet.
+
+- Reading needs your Tailscale login. Any other login gets a 403.
+- Changing anything also needs a passkey check with your fingerprint, face or device PIN. It lasts 12 hours. Settings, Devices, Lock ends it sooner.
+- To add a device, open Settings, Devices on the Mac and press Add a device. Type the 8-digit code on the other device within five minutes. Removing a device there locks it at once.
+- Pairing with the Mac password, opening Mac files and the broker view do not work over the tailnet. Cards sent from there are unsigned, so agents see them as they see any unsigned card.
+
+Set all three variables and restart the desk before you run `tailscale serve`. Turn `tailscale serve` off before you unset them. With the check off the desk cannot tell a tailnet device that claims a local host name from the Mac itself. Use a port that nothing else on the Mac's tailnet address uses:
+
+```bash
+export FRONTDESK_FINGERPRINT=1
+export FRONTDESK_TAILNET_HOST=your-mac.your-tailnet.ts.net:8444
+export FRONTDESK_TAILNET_LOGIN=you@example.com
+tailscale serve --bg --https=8444 http://127.0.0.1:8750
+tailscale serve --https=8444 off
+```
+
+The check covers only that address. A proxy that rewrites the host name to `127.0.0.1`, such as the csync agent, is still taken as local and meets no fingerprint check.
 
 ## Using the desk as an agent
 
@@ -87,6 +111,10 @@ Everything is read once at start-up.
 |---|---|---|
 | `FRONTDESK_PORT` | none | Port to listen on. Required by `src/main.ts`. Tests use port 0, which asks the system for a free one |
 | `FRONTDESK_HOST` | `127.0.0.1` | Address to listen on |
+| `FRONTDESK_PAGES` | empty | Other addresses you open the desk at, separated by commas, such as `http://my-mac:5127`. A page there can send and change cards when a proxy on this machine carries it. The proxy decides which devices get in, so list an address only when it checks them |
+| `FRONTDESK_FINGERPRINT` | off | `1` turns on the fingerprint check and the tailnet address it guards. It needs the two settings below |
+| `FRONTDESK_TAILNET_HOST` | none | The desk's tailnet name and port as a browser shows them, such as `mac.example.ts.net:8444`, with no `https://` |
+| `FRONTDESK_TAILNET_LOGIN` | none | The one Tailscale login the desk answers at that address |
 | `FRONTDESK_HOME` | `~/.frontdesk` | Folder for the card database |
 | `FRONTDESK_DB` | `$FRONTDESK_HOME/frontdesk.sqlite` | Full path of the SQLite file |
 | `FRONTDESK_TICK_MS` | `3000` | How often the loop looks for work when nothing has nudged it |
@@ -117,6 +145,7 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `POST /api/cards/:id/send` | Send a draft |
 | `POST /api/cards/:id/close` | Mark a card done, or withdraw it. Any ask it still has open at the broker is cancelled |
 | `GET /api/recent` | The latest things that happened across all cards, newest first |
+| `POST /api/cards/:id/backlog` | Park a card that no agent has: it waits, unsent, until `send`. A new card can start there with `backlog: true`. Cards carry `backlog` |
 | `GET /api/waiting` | What needs you: `replies` (answered cards with their threads), `asks` (questions agents sent you that are still open) and `unsorted` (cards with no project or session) |
 | `POST /api/inbound/:msgId/reply` | Answer a question an agent asked you. Body: `{ text }` |
 | `GET /api/projects` | Project folders with their live sessions and open and held counts, plus all live sessions |
@@ -129,12 +158,16 @@ Every route answers JSON. Anything that changes state is a `POST` and must carry
 | `POST /api/files` | Store a file. The body is the raw bytes, with `content-type` and `x-filename` headers. Returns `{ file, markdown }`, where `markdown` is the text to put in a card. Up to 20 MB |
 | `GET /api/files/:sha` | The file. A picture comes inline, anything else as a download |
 | `GET /api/ipc/peers`, `asks`, `projects`, `history`, `message/:id`, `inbox/:alias` | A read-only look at the broker. Needs the header `x-fd-auth: <key>.<unix seconds>.<signature>`, signed over `fd-request-v1\nGET\n<path and query>\n<unix seconds>` |
+| `GET /api/unlock` | On the Mac, `{ host, devices }`. Over the tailnet, `{ until, devices }`, where `until` is when this device locks again, or null, and `devices` is a count. This and the routes below exist only with the fingerprint check on |
+| `POST /api/unlock/code`, `/api/unlock/remove` | Only from the page on the Mac: a code for adding a device, and removing one by `{ id }` |
+| `POST /api/unlock/add/start`, `add/finish`, `start`, `finish`, `lock` | Only over the tailnet: the two steps of adding a device, the two steps of a passkey check, and locking again |
 | `GET /api/health` | `{ ok, broker, brokerError, held, version }`, where `broker` is `up` or `down` |
 
 Errors come back as `{ "error": { "code", "message" } }`. | Status | When |
 |---|---|
 | 400 | Bad input |
-| 403 | A missing header, a foreign host name, or a write from another site |
+| 401 | Over the tailnet, a change while locked, or a passkey or code that does not check out |
+| 403 | A missing header, a foreign host name, a write from another site, or over the tailnet another login or a Mac-only route |
 | 404 | An unknown card, place or route |
 | 409 | A move the state machine refuses, a reused nonce, or an expired signed card |
 | 422 | A signature that does not verify |
@@ -204,7 +237,7 @@ A loop runs every `FRONTDESK_TICK_MS`, and once straight away whenever a card is
 
 A pass never stops the service. If the broker cannot be reached the pass records that and the next one tries again, and one card that fails does not hold up the rest.
 
-A follow-up on an answered card sends it back to routed, in the same conversation. All state lives in the SQLite store, so restarting the service loses no card. The store is the only writer of that database, and `src/ipc.ts` is the only file that knows claude-ipc exists.
+A follow-up on an answered card sends it back to routed, in the same conversation. All state lives in the SQLite store, so restarting the service loses no card. The store is the only writer of the cards in that database. `src/unlock.ts` keeps its devices and sessions in two tables of its own there. And `src/ipc.ts` is the only file that knows claude-ipc exists.
 
 Frontdesk speaks as the owner's own mailbox. It registers that mailbox as a service, never as a session, so it does not appear as a worker and does not send heartbeats.
 
@@ -214,9 +247,11 @@ There are three layers. Every run uses temp folders and a scratch broker, so non
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Service | `bun test` | Tests against a real scratch claude-ipc broker: posting, routing, replies, follow-ups, drafts, holds, lost sessions, withdrawn asks, agent questions, guards. Also the journal on a real repository, the clerk and goal link with stand-in commands, signed cards with a generated key, the puller against a stand-in Pi, and the stop hook |
+| Service | `bun test` | Tests against a real scratch claude-ipc broker: posting, routing, replies, follow-ups, drafts, holds, lost sessions, withdrawn asks, agent questions, guards. Also the journal on a real repository, the clerk and goal link with stand-in commands, signed cards with a generated key, the puller against a stand-in Pi, the stop hook, and the tailnet checks with a stand-in passkey |
 | Dashboard against stand-ins | `uv run --with playwright python3 tests/ui-check.py [screenshot folder]` | The page with a stand-in API, so no card reaches any agent. Drives all five views by keyboard and pointer, and induces replies, held cards, drafts, a broken broker, an empty desk and failed loads and sends, at desktop and phone widths in both themes |
 | Dashboard end to end | `uv run --with playwright python3 tests/ui-live.py [screenshot folder]` | The page, the real service, a scratch broker and a pretend agent that answers every question |
+
+`tests/ui-check.py` runs the older rows on the Bento theme, which they were written for. Its `jet` part (`tests/ui-check.py <folder> jet`) checks Jet age: the default for a new browser, every colour choice in both modes at 4.5 to 1 text contrast, Now and Backlog requests, that writing moves nothing already on screen, no sideways scroll at 390, 768, 1024 and 1440, and the locked state, and that the writing bar stays one line from 390 to 1440 wide. Its `rich` part checks the writing box: typing, lists, pictures, undo, pasting, and writing through an input method.
 
 The two browser checks need [uv](https://docs.astral.sh/uv/) and a Playwright browser. Both exit 0 when every row passes.
 
