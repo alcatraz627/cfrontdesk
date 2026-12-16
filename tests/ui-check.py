@@ -4127,7 +4127,7 @@ OKLAB = """() => {
     return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]; };
   const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const paint = v => { const d = document.createElement('i'); d.style.background = v; document.body.append(d); const c = getComputedStyle(d).backgroundColor; d.remove(); return c; };
-  const orange = getComputedStyle(document.querySelector('#fd-view .g-you')).backgroundColor, green = getComputedStyle(document.querySelector('#fd-view .g-new > .fd-ghead .fd-count')).color;
+  const orange = getComputedStyle(document.querySelector('#fd-view .g-you')).backgroundColor, green = getComputedStyle(document.querySelector('#fd-view .g-new > .fd-ghead .fd-count')).backgroundColor;
   const out = {orange, green, near: []};
   for (const name of ['--brand', '--accent', '--bar']) { const c = paint('var(' + name + ')');
     for (const [what, ref] of [['orange', orange], ['green', green]]) { const d = dist(lab(rgb(c)), lab(rgb(ref))); if (d < 0.1) out.near.push(name + ' ' + c + ' is ' + d.toFixed(3) + ' from ' + what); } }
@@ -4137,12 +4137,13 @@ BAR_SPOTS = """() => ({
   bar: [...document.querySelectorAll('.fd-capture button, .fd-capture .fd-when, .fd-capture #fd-text')].filter(e => e.offsetParent).map(e => { const r = e.getBoundingClientRect(); return [(e.id || e.dataset.when || e.getAttribute('aria-label') || e.className).toString().slice(0, 30), Math.round(r.left), Math.round(r.top), Math.round(r.bottom)]; }),
   list: [...document.querySelectorAll('#fd-view .g-you, #fd-view .fd-strip')].slice(0, 6).map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }),
   top: Math.round(document.querySelector('.fd-capture').getBoundingClientRect().top), bottom: Math.round(document.querySelector('.fd-capture').getBoundingClientRect().bottom)})"""
-# What a line of the list draws beyond its four parts: a picture, a filled or outlined box, a shadow, or a fifth piece of text.
+# What a line of the list draws beyond its paper, its coloured edge and its four parts: a picture, another filled or outlined box, another shadow, or a fifth piece of text.
 LINE_MARKS = """() => { const lines = [...document.querySelectorAll('#fd-view .fd-strip.in-new')].filter(e => !e.classList.contains('is-sel')), extra = [];
   const seen = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none'; };
   for (const line of lines) { const at = line.dataset.sel, stamp = line.querySelector('.fd-tile');
     const parts = [line, ...line.querySelectorAll('*')].filter(e => seen(e) && !(stamp && stamp.contains(e)));
     for (const e of parts) { const c = getComputedStyle(e);
+      if (e === line || e.matches('.fd-strip-paper, .fd-holder')) continue;
       if (e.tagName === 'svg') extra.push(at + ' picture');
       if (c.backgroundColor !== 'rgba(0, 0, 0, 0)') extra.push(at + ' filled ' + e.className);
       if (c.boxShadow !== 'none') extra.push(at + ' shadow ' + e.className);
@@ -4356,7 +4357,8 @@ def jet_look(url, browser):
     ctx, page, mode, errors = open_page(browser, url, height=900, look="jet", data=JET_RICH)
     page.locator(".fd-row[data-sel='card:n3']").click()
     page.wait_for_timeout(300)
-    row("an open answer does not also say Answered, or list other cards", "Answered" not in page.locator("#fd-detail").inner_text() and page.locator("#fd-detail [data-sel], #fd-detail [data-neighbour]").count() == 0, page.locator("#fd-detail").inner_text()[:200])
+    beside = page.evaluate("[...document.querySelectorAll('#fd-detail [data-neighbour]')].filter(e => e.offsetParent).map(e => e.dataset.neighbour)")
+    row("an open answer does not also say Answered, and lists other cards without itself", "Answered" not in page.locator("#fd-detail").inner_text() and beside and "card:n3" not in beside, (beside, page.locator("#fd-detail").inner_text()[:200]))
     shot(page, "open-card-dark", full=False, clean=True)
     ctx.close()
 

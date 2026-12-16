@@ -477,6 +477,26 @@ function DevicesControl() {
 const HUES = [220, 245, 270, 295, 320];
 const hashOf = (path) => { let n = 0; for (const ch of path) n = (n * 31 + ch.charCodeAt(0)) >>> 0; return n; };
 function hueOf(path) { return HUES[hashOf(path) % HUES.length]; }
+// A place's stamp takes one of eight shapes, the one its name hashes to. Going through the places in name order,
+// a place whose shape is taken moves on to the next free one, so up to eight places never share a shape and the same
+// place keeps its shape from one visit to the next.
+const STAMP_SHAPES = 8;
+let stampMap = { from: null, shapes: new Map() };
+function stampShape(path) {
+  const places = (state.data && state.data.projects) || [];
+  if (stampMap.from !== places) {
+    const used = new Set();
+    stampMap = { from: places, shapes: new Map() };
+    for (const p of [...places].map((x) => x.path).sort()) {
+      let s = hashOf(p) % STAMP_SHAPES;
+      while (used.has(s) && used.size < STAMP_SHAPES) s = (s + 1) % STAMP_SHAPES;
+      used.add(s);
+      if (used.size === STAMP_SHAPES) used.clear();
+      stampMap.shapes.set(p, s);
+    }
+  }
+  return stampMap.shapes.has(path) ? stampMap.shapes.get(path) : hashOf(path) % STAMP_SHAPES;
+}
 // A folder under the owner's home reads with ~ in place of the home path.
 const homePath = (path) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
 
@@ -492,7 +512,7 @@ function stampLetters(path) {
 function tile(path, cls) {
   if (!path) return html`<span class=${'fd-tile fd-tile-none ' + (cls || '')} aria-hidden="true">${icon('inbox')}</span>`;
   const letters = stampLetters(path);
-  return html`<span class=${'fd-tile ' + (cls || '')} style=${'--h:' + hueOf(path)} aria-hidden="true">${letters}</span>`;
+  return html`<span class=${'fd-tile ' + (cls || '')} style=${'--h:' + hueOf(path)} data-shape=${stampShape(path)} aria-hidden="true">${letters}</span>`;
 }
 const face = (alias) => html`<span class="fd-face" aria-hidden="true">${alias.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toLowerCase()}</span>`;
 // A named button with an icon, and its key shown beside the word when it has one.
@@ -1587,24 +1607,46 @@ function Strip({ it, solo }) {
   const answer = !!it.reply && (g === 'new' || g === 'read');
   const main = plain(answer ? it.reply.body : it.text);
   const mine = answer ? plain(it.text) : '';
-  const lead = g === 'new' || g === 'read' || g === 'done' || g === 'backlog' ? null
-    : g === 'drafts' ? stagePip(it)
+  const lead = g === 'done' ? null
+    : g === 'new' || g === 'read' ? null
+    : g === 'drafts' || g === 'backlog' ? stagePip(it)
     : g === 'held' ? (it.stage === 'waiting' ? null : stagePip(it))
-    : it.withWho ? html`<span class="fd-with">${it.withWho}</span>` : stagePip(it);
-  const where = it.project ? baseName(it.project) : 'Unsorted';
-  // The place's stamp, two lines and an age: what came back (or what was asked), and under it the question it answers.
-  return html`<article ref=${ref} ...${rowProps(it, 'fd-row fd-strip in-' + g + (warn ? ' is-warn' : '') + (solo ? ' is-solo' : ''))}>
-    ${solo ? null : html`<span class="fd-strip-stamp" style=${hueStyle(it.project)} role="img" aria-label=${where} title=${where}>${tile(it.project, 'is-small')}</span>`}
-    <div class="fd-strip-main">
-      <p class="fd-l1">${unseenDot(it)}${g === 'new' && it.unread ? verdict(main) : main}</p>
-      ${days || lead || mine ? html`<p class="fd-l2">${days ? html`<span class="fd-stall" data-stall="1">${'No answer for ' + days + ' days'}</span>` : lead ? html`<span class="fd-strip-state">${lead}</span>` : null}${mine ? html`<span class="fd-strip-mine">${mine}</span>` : null}</p>` : null}
+    : it.withWho ? html`<span class="fd-with">${face(it.withWho)}${it.withWho}</span>` : stagePip(it);
+  const stamp = solo ? null : tile(it.project, 'is-small');
+  return html`<article ref=${ref} ...${rowProps(it, 'fd-row fd-strip in-' + g + (warn ? ' is-warn' : '') + (solo ? ' is-solo' : ''))} style=${hueStyle(it.project)}>
+    <span class="fd-holder" aria-hidden="true"></span>
+    <div class="fd-strip-paper">
+      <span class="fd-strip-stamp" title=${it.project ? baseName(it.project) : 'Unsorted'}>${stamp}</span>
+      <div class="fd-strip-id">
+        <span class="fd-strip-ref">${unseenDot(it)}${refFor(card)}</span>
+        ${it.kind.icon === 'task' ? null : html`<span class="fd-strip-kind" aria-hidden="true">${icon(it.kind.icon)}</span>`}
+        <span class="fd-strip-state">${days ? html`<span class="fd-stall" data-stall="1">${icon('clock')}${'No answer'}</span>` : lead}</span>
+        <span class="fd-time">${ageParts(stripTs(it)).short}</span>
+      </div>
+      <div class="fd-strip-main">
+        <p class=${'fd-l1 fd-clip' + (mine ? '' : ' is-tall')}>${g === 'new' && it.unread ? verdict(main) : main}</p>
+        ${mine ? html`<p class="fd-l2"><span>${mine}</span></p>` : null}
+      </div>
+      <div class="fd-strip-act">${g === 'backlog' ? html`<button type="button" class="kit-btn fd-pill is-main" data-act="send-now" onClick=${(e) => { e.stopPropagation(); sendDraft(it); }}>${icon('send')}<span>Send now</span></button>` : null}</div>
+      <div class="fd-quicks">${rowActions(it)}</div>
     </div>
-    <span class="fd-time">${ageParts(stripTs(it)).short}</span>
-    ${g === 'backlog' ? html`<div class="fd-strip-act"><button type="button" class="kit-btn fd-pill" data-act="send-now" onClick=${(e) => { e.stopPropagation(); sendDraft(it); }}>${icon('send')}<span>Send now</span></button></div>` : null}
-    <div class="fd-quicks">${rowActions(it)}</div>
   </article>`;
 }
-const strips = (list, solo) => html`<div class="fd-strips">${list.map((it) => html`<${Strip} key=${it.key} it=${it} solo=${solo}/>`)}</div>`;
+// Strips on the timetable: runs of the same age share one printed age. A solo list (a place's held cards) has no ages.
+function strips(list, solo) {
+  if (solo) return list.map((it) => html`<${Strip} key=${it.key} it=${it} solo=${true}/>`);
+  const runs = [];
+  for (const it of list) {
+    const t = ageParts(stripTs(it));
+    const k = t.n + ' ' + t.unit;
+    const last = runs[runs.length - 1];
+    if (last && last.k === k) last.items.push(it); else runs.push({ k, t, items: [it] });
+  }
+  return html`<div class="fd-rack">${runs.map((r) => html`<div class="fd-run" key=${r.k + ':' + r.items[0].key}>
+    <div class="fd-runwhen" title=${r.t.n === 'Now' ? 'Now' : r.t.n + ' ' + r.t.unit + ' ago'}><div><b class=${r.t.n === 'Now' ? 'is-word' : null}>${r.t.n}</b><small>${r.t.unit}</small></div></div>
+    <div class="fd-runrows">${r.items.map((it) => html`<${Strip} key=${it.key} it=${it}/>`)}</div>
+  </div>`)}</div>`;
+}
 
 // The list's folded parts show this many rows until "N more" is pressed.
 const FOLD = 6;
@@ -2001,6 +2043,7 @@ function Rail() {
   const place = (p) => entry(p.path, tile(p.path), p.slug, live(p), counts((it) => it.project === p.path), hueStyle(p.path));
   return [
     html`<div class="fd-rail-head" key="head"><h2>Places</h2><button type="button" class="kit-btn kit-icon-only fd-manage" aria-label="Add, rename or merge places" data-tip="Add, rename or merge places" aria-pressed=${String(state.showPlaces)} onClick=${manage}>${icon('pencil')}</button></div>`,
+    ...(jetLook() && d ? dial() : []),
     ...(jetLook() && d ? [html`<p class="fd-railcols" key="cols" aria-hidden="true"><span>New</span><span>Open</span></p>`] : []),
     entry(null, html`<span class="fd-tile fd-tile-none" aria-hidden="true">${icon('all')}</span>`, 'Everything', null, counts(() => true), hueStyle(null)),
     ...(!d ? [html`<p class="fd-empty fd-loading" key="loading"><span class="kit-spin" role="img" aria-label="Loading"></span>Loading</p>`] : [
@@ -2010,6 +2053,48 @@ function Rail() {
       ...(state.showQuiet || !foldQuiet() ? quiet.map(place) : []),
       d.projects.length ? null : html`<div class="fd-empty" key="none"><span>No places yet.</span>${addPlace('rail')}</div>`,
     ]),
+  ];
+}
+// The route dial: the tower in the middle, a route to each place, every open card a dot set out by its age, and the
+// agents at work in a place as jets on its route. It is a picture of the same counts the list below gives in words,
+// so it is hidden from a screen reader, and a press on a route shows that place as pressing its row does.
+function dial() {
+  const { busy, quiet } = railOrder();
+  const places = [...busy, ...quiet].slice(0, 12);
+  if (!places.length) return [];
+  const R = 78;
+  const step = 360 / places.length;
+  const pol = (r, deg) => { const t = deg * Math.PI / 180; return [+(r * Math.cos(t)).toFixed(1), +(r * Math.sin(t)).toFixed(1)]; };
+  const open = now.items.filter((it) => it.stage !== 'done');
+  const routes = places.map((p, i) => {
+    const mid = -90 + i * step;
+    const [x1, y1] = pol(R, mid - step / 2);
+    const [x2, y2] = pol(R, mid + step / 2);
+    const [ex, ey] = pol(R, mid);
+    const [sx, sy] = pol(R + 17, mid);
+    const mine = open.filter((it) => it.project === p.path);
+    const dots = mine.map((it, k) => {
+      const frac = 0.26 + 0.64 * Math.log(1 + Math.max(0, Date.now() / 1000 - it.ts) / 3600) / Math.log(1 + 24 * 30);
+      const [x, y] = pol(R * Math.min(0.92, frac), mid + (mine.length > 1 ? (((k * 5) % mine.length) / (mine.length - 1) - 0.5) * 16 : 0));
+      const you = groupOf(it) === 'you';
+      return html`<g key=${it.key}>${you ? html`<circle class="d-halo" cx=${x} cy=${y} r="7"/>` : null}<circle class=${'d-dot' + (you ? ' is-you' : isNew(it) ? ' is-new' : '')} cx=${x} cy=${y} r=${you ? 3.8 : isNew(it) ? 3 : 1.8}/></g>`;
+    });
+    const jets = p.live.map((s, k) => { const [x, y] = pol(R * (0.78 - k * 0.2), mid); return html`<path key=${s.alias} class="d-jet" transform=${'translate(' + x + ' ' + y + ') rotate(' + (mid + 90) + ') scale(0.7)'} d="M0-10C1.6-10 2-7 2-4L11 3V5.5L2 3V8L5 10.5V12L0 11-5 12V10.5L-2 8V3L-11 5.5V3L-2-4C-2-7-1.6-10 0-10Z"/>`; });
+    return html`<g class=${'d-sec' + (state.filter === p.path ? ' is-on' : '')} key=${p.path} data-sec=${p.path} onClick=${() => pickPlace(p.path)}>
+      <path class="d-hit" d=${'M0 0L' + x1 + ' ' + y1 + 'A' + R + ' ' + R + ' 0 0 1 ' + x2 + ' ' + y2 + 'Z'}/>
+      <path class="d-route" d=${'M0 0L' + ex + ' ' + ey}/>
+      <g style=${'--h:' + hueOf(p.path)}><circle class="d-stamp" cx=${sx} cy=${sy} r="9" style=${'fill: oklch(var(--stamp-l) 0.085 ' + hueOf(p.path) + ')'}/><text class="d-letters" x=${sx} y=${sy + 2.6} text-anchor="middle" style=${'fill: oklch(var(--stamp-ink-l) 0.09 ' + hueOf(p.path) + ')'}>${stampLetters(p.path)}</text></g>
+      ${dots}${jets}
+    </g>`;
+  });
+  return [
+    html`<div class="fd-dial" key="dial" aria-hidden="true"><svg viewBox="-112 -112 224 224">
+      <circle class="d-rim" r=${R + 4}/><circle class="d-sea" r=${R}/>
+      <circle class="d-ring" r="26"/><circle class="d-ring" r="52"/>
+      ${routes}
+      <circle r="10" class="d-tower"/><path d="M-4-6h8l-1.6 4h-4.8zM-1.6-1h3.2l.8 6h-4.8z" style="fill: var(--bar)"/>
+    </svg></div>`,
+    html`<p class="fd-dial-key" key="dialkey" aria-hidden="true"><span><i></i>Open</span><span class="is-new"><i></i>New</span><span class="is-you"><i></i>Waiting</span></p>`,
   ];
 }
 // The places the rail lists: those with open cards, new answers first, then by how much is open.
@@ -2457,7 +2542,7 @@ function detailBody(it) {
   // A card never sent can still be rewritten: a draft, an unsorted card, or one held for want of a live agent. Its
   // Place chip and Save change the place with the words, as on main; there is no second way to send it elsewhere.
   const unsent = it.stage === 'draft' || ((it.stage === 'unsorted' || it.stage === 'waiting') && card.attempts === 0);
-  if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`];
+  if (unsent) return [...head, html`<${Editor} it=${it}/>`, html`<${ProposalPanel} card=${card}/>`, html`<${Neighbours} it=${it}/>`];
   const thread = (state.threads[card.id] || []).filter((e) => e.kind !== 'notice');
   // Until the full thread arrives, show what the list already knows: the card and its latest answer.
   const said = thread.length ? thread : [{ kind: 'sent', from: 'user', body: card.text }, ...(it.reply ? [it.reply] : [])];
@@ -2510,11 +2595,39 @@ function detailBody(it) {
     // A held card has nobody to write to, so the way out is another place.
     held ? html`<div class="fd-actions">${button('Send to another place', 'move', elsewhere, { cls: 'fd-send', act: 'send-elsewhere' })}</div>` : null,
     html`<${ProposalPanel} card=${card}/>`,
+    html`<${Neighbours} it=${it}/>`,
     // The follow-up box and the card's actions stay pinned at the bottom of a long thread.
     open ? html`<div class="fd-detail-foot">
       ${card.routedTo && !held ? html`<${ReplyBox} box="followup" id=${card.id} placeholder="Write a follow-up" label="Send" send=${(text) => sendFollowUp(card, text)}/>` : null}
       ${it.stage !== 'answered' ? html`<div class="fd-actions">${button(armed ? 'Confirm withdraw' : 'Withdraw', 'close', () => withdraw(it), { cls: armed ? 'is-armed' : '', key: 'x' })}</div>` : null}
     </div>` : null];
+}
+// Other open cards from the same place, listed in the room a short thread leaves in the open card. The box takes only
+// the spare height (it has none when the thread needs the room), and the rows that do not fit are hidden whole.
+function Neighbours({ it }) {
+  if (!jetLook() || it.type !== 'card' || !it.project) return null;
+  const rank = (x) => needsYou(x) ? 0 : 1;
+  const all = now.items.filter((x) => x.type === 'card' && x.project === it.project && x.key !== it.key && x.stage !== 'done');
+  if (!all.length) return null;
+  const list = [...all].sort((a, b) => rank(a) - rank(b) || b.ts - a.ts).slice(0, 12);
+  const name = (((state.data && state.data.projects) || []).find((p) => p.path === it.project) || { slug: baseName(it.project) }).slug;
+  return html`<section class="fd-neighbours" aria-label=${'Also in ' + name}>
+    <p class="fd-label">${'Also in ' + name}<span class="fd-count">${String(all.length)}</span></p>
+    ${list.map((x) => html`<button type="button" class=${'fd-nrow in-' + groupOf(x)} key=${x.key} data-neighbour=${x.key} onClick=${() => select(x.key)}><span class="fd-nrow-mark" aria-hidden="true"></span><span class="fd-ref">${refWord(x.card)}</span><span class="fd-nrow-text">${plain(x.text)}</span><span class="fd-time">${ageParts(x.ts).short}</span></button>`)}
+  </section>`;
+}
+function fitNeighbours() {
+  const box = document.querySelector('#fd-detail .fd-neighbours');
+  if (!box) return;
+  const rows = [...box.querySelectorAll('.fd-nrow')];
+  box.hidden = false;
+  rows.forEach((r) => { r.hidden = false; });
+  const head = box.querySelector('.fd-label').offsetHeight + 8;
+  const per = rows.length ? rows[0].offsetHeight + 1 : 30;
+  const fit = Math.max(0, Math.floor((box.clientHeight - head - 6) / per));
+  rows.forEach((r, i) => { r.hidden = i >= fit; });
+  // With no room for two rows the whole list steps aside, and takes none of the pane's gaps with it.
+  box.hidden = fit < 2;
 }
 // What the pane beside the list shows: the keys, the place manager, or the picked card. Each one is keyed,
 // so moving to another card starts its pane fresh while a poll only updates what changed.
@@ -2590,6 +2703,7 @@ function paint() {
   }
   fitBar();
   markClipped(document);
+  fitNeighbours();
 }
 
 // One jet crosses the header when a card leaves (climbing) or one is finished (landing). Nothing moves when motion is off.
@@ -3374,7 +3488,7 @@ document.addEventListener('click', (e) => {
   const link = e.target instanceof Element ? e.target.closest('a[data-ref]') : null;
   if (link) { e.preventDefault(); openRef(Number(link.dataset.ref)); }
 });
-window.addEventListener('resize', () => { markClipped(document); });
+window.addEventListener('resize', () => { markClipped(document); fitNeighbours(); });
 
 syncSize();
 drawAll();

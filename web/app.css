@@ -951,6 +951,12 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-look-draw { display: block; width: 100%; height: auto; }
 .fd-look-word { font-weight: 650; }
 .fd-look-help { font-size: var(--fd-micro); line-height: 1.4; color: var(--text-2); }
+.d-desk { fill: var(--bg); }
+.d-cap { fill: var(--surface); stroke: var(--brand); stroke-width: 1; }
+.d-cell { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+.d-sub { fill: var(--surface-2); }
+.d-tint { fill: color-mix(in srgb, var(--brand) 18%, var(--surface)); stroke: color-mix(in srgb, var(--brand) 45%, var(--border)); stroke-width: 1; }
+.d-hero { fill: color-mix(in srgb, var(--brand) 50%, var(--surface)); }
 @media (max-width: 820px) {
   .fd-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - 32px); }
   .fd-settings-side { border-right: 0; border-bottom: 1px solid var(--border); }
@@ -1124,16 +1130,16 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 [data-palette="mono"]    { --gh: 0;   --gc: 0;    --lg: 0;     --ah: 0;   --ac: 0;    --bd: 0.15; --bs: -0.2; }
 /* The numbers become colours, for night (d) and morning (l). The swatches in Settings read these as well. */
 [data-palette] {
-  --k-ground-d: oklch(calc(0.19 + var(--lg, 0)) calc(0.016 * var(--gc, 1)) var(--gh, 340));
-  --k-panel-d: oklch(calc(0.255 + var(--lg, 0)) calc(0.02 * var(--gc, 1)) var(--gh, 340));
+  --k-ground-d: oklch(calc(0.19 + var(--lg, 0)) calc(0.04 * var(--gc, 1)) var(--gh, 340));
+  --k-panel-d: oklch(calc(0.255 + var(--lg, 0)) calc(0.045 * var(--gc, 1)) var(--gh, 340));
   --k-ink-d: oklch(0.96 calc(0.022 * var(--gc, 1)) var(--gh, 340));
   --k-brand-d: oklch(calc(0.8 + var(--bd, 0)) calc(0.105 * var(--ac, 1)) var(--ah, 350));
   --k-brandink-d: oklch(0.2 calc(0.04 * var(--ac, 1)) var(--ah, 350));
   --k-bar-d: oklch(0.4 calc(0.125 * var(--ac, 1)) var(--ah, 350));
   --k-barink-d: oklch(0.97 calc(0.02 * var(--ac, 1)) var(--ah, 350));
-  --k-ground-l: oklch(calc(0.945 + var(--lg, 0) / 2) calc(0.012 * var(--gc, 1)) var(--gh, 340));
-  --k-panel-l: oklch(0.982 calc(0.006 * var(--gc, 1)) var(--gh, 340));
-  --k-ink-l: oklch(0.22 calc(0.03 * var(--gc, 1)) var(--gh, 340));
+  --k-ground-l: oklch(calc(0.9 + var(--lg, 0) / 2) calc(0.05 * var(--gc, 1)) var(--gh, 340));
+  --k-panel-l: oklch(0.975 calc(0.016 * var(--gc, 1)) var(--gh, 340));
+  --k-ink-l: oklch(0.22 calc(0.05 * var(--gc, 1)) var(--gh, 340));
   --k-brand-l: oklch(calc(0.43 + var(--bs, 0)) calc(0.15 * var(--ac, 1)) var(--ah, 350));
   --k-brandink-l: oklch(0.98 calc(0.012 * var(--ac, 1)) var(--ah, 350));
   --k-bar-l: oklch(calc(0.45 + var(--bs, 0)) calc(0.15 * var(--ac, 1)) var(--ah, 350));
@@ -1175,9 +1181,8 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
   --h-held: oklch(0.5 0.125 27);
   --h-drafts: oklch(0.5 0.02 330);
   --h-done: oklch(0.42 0.015 330);
-  --paper: color-mix(in oklch, var(--k-panel-d) 95%, var(--k-ink-d));
+  --paper: color-mix(in oklch, var(--k-panel-d) 86%, var(--k-ink-d));
   --paper-edge: color-mix(in oklch, var(--k-ink-d) 12%, var(--k-panel-d));
-  --line: color-mix(in oklch, var(--k-ink-d) 9%, transparent);
   --stamp-l: 0.84;
   --stamp-ink-l: 0.26;
   --desk-dot: transparent;
@@ -1221,7 +1226,6 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
   --h-done: oklch(0.62 0.02 330);
   --paper: oklch(1 0 0);
   --paper-edge: color-mix(in oklch, var(--k-ink-l) 8%, var(--k-ground-l));
-  --line: color-mix(in oklch, var(--k-ink-l) 9%, transparent);
   --stamp-l: 0.9;
   --stamp-ink-l: 0.3;
   --sub: color-mix(in oklch, var(--k-panel-l) 60%, var(--k-ground-l));
@@ -1234,7 +1238,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] h2 { font-family: var(--plate); }
 
 /* ---- The header: the one place the colour is printed in a band. ---- */
-:root[data-look="jet"] .kit-bar { color: var(--bar-ink); background-color: var(--bar); background-image: repeating-conic-gradient(from 1.5deg at 33px 160%, rgb(255 255 255 / 0.035) 0 4deg, transparent 4deg 8deg); border-bottom: 0; box-shadow: 0 3px 0 color-mix(in srgb, var(--bar) 55%, black), 0 6px 14px oklch(0 0 0 / 0.28); }
+:root[data-look="jet"] .kit-bar { color: var(--bar-ink); background-color: var(--bar); background-image: repeating-conic-gradient(from 1.5deg at 33px 160%, rgb(255 255 255 / 0.055) 0 4deg, transparent 4deg 8deg); border-bottom: 0; box-shadow: 0 3px 0 color-mix(in srgb, var(--bar) 55%, black), 0 6px 14px oklch(0 0 0 / 0.28); }
 :root[data-look="jet"] .kit-title { font: 700 calc(22px * var(--t))/1 var(--plate); letter-spacing: -0.012em; color: var(--bar-ink); }
 :root[data-look="jet"] .kit-bar .kit-i { color: inherit; }
 :root[data-look="jet"] .fd-views { background: oklch(0 0 0 / 0.22); box-shadow: none; }
@@ -1257,10 +1261,19 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-jet { display: none; }
 :root[data-look="jet"] .fd-jet { display: block; position: absolute; left: 0; top: 10px; width: 66px; height: 22px; opacity: 0; pointer-events: none; }
 
-/* ---- Place stamps: the place's two letters on its colour. ---- */
-:root[data-look="jet"] .fd-tile { width: calc(30px * var(--c)); height: calc(30px * var(--c)); border-radius: 30%; font: 700 calc(11.5px * var(--c))/1 var(--plate); letter-spacing: 0.02em; color: oklch(var(--stamp-ink-l) 0.09 var(--h)); background: oklch(var(--stamp-l) 0.06 var(--h)); background-image: none; box-shadow: none; }
+/* ---- Place stamps: a postage mark built from the place's two letters and colour, in one of eight shapes. ---- */
+:root[data-look="jet"] .fd-tile { width: calc(30px * var(--c)); height: calc(30px * var(--c)); border-radius: 0; font: 700 calc(11.5px * var(--c))/1 var(--plate); letter-spacing: 0.02em; color: oklch(var(--stamp-ink-l) 0.09 var(--h)); background: oklch(var(--stamp-l) 0.085 var(--h)); background-image: none; box-shadow: none; }
 :root[data-look="jet"] .fd-tile.is-small { width: calc(22px * var(--c)); height: calc(22px * var(--c)); font-size: calc(9px * var(--c)); }
 :root[data-look="jet"] .fd-tile-none { color: var(--text-2); background: var(--surface-2); }
+:root[data-look="jet"] .fd-tile[data-shape="0"] { border-radius: 30%; }
+:root[data-look="jet"] .fd-tile[data-shape="1"] { border-radius: 50%; }
+:root[data-look="jet"] .fd-tile[data-shape="2"] { clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0 50%); }
+:root[data-look="jet"] .fd-tile[data-shape="3"] { clip-path: polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%); }
+:root[data-look="jet"] .fd-tile[data-shape="4"] { border-radius: 50% 50% 12% 12%; }
+:root[data-look="jet"] .fd-tile[data-shape="5"] { clip-path: polygon(0 0, 100% 0, 100% 64%, 50% 100%, 0 64%); padding-bottom: 12%; }
+:root[data-look="jet"] .fd-tile[data-shape="6"] { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); font-size: calc(9.5px * var(--c)); }
+:root[data-look="jet"] .fd-tile.is-small[data-shape="6"] { font-size: calc(7.5px * var(--c)); letter-spacing: 0; }
+:root[data-look="jet"] .fd-tile[data-shape="7"] { clip-path: polygon(16% 0, 100% 0, 100% 84%, 84% 100%, 0 100%, 0 16%); }
 :root[data-look="jet"] .fd-tile .kit-i { color: inherit; }
 
 /* ---- Places and the route dial. ---- */
@@ -1268,8 +1281,10 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-rail-head h2 { font: 700 calc(13px * var(--t))/1 var(--plate); color: var(--text-2); }
 :root[data-look="jet"] .fd-placecard { margin: 0; min-height: max(calc(38px * var(--c)), var(--control)); padding: 3px 8px 3px 6px; gap: 0 9px; background: none; border: 0; border-radius: 8px; box-shadow: none; }
 :root[data-look="jet"] .fd-placecard:hover { background: color-mix(in oklch, var(--text) 7%, transparent); border: 0; }
-:root[data-look="jet"] .fd-placecard[aria-pressed="true"] { background: color-mix(in oklch, var(--brand) 16%, transparent); box-shadow: none; }
+:root[data-look="jet"] .fd-placecard[aria-pressed="true"] { background: color-mix(in oklch, var(--text) 11%, transparent); box-shadow: inset 0 0 0 2px var(--ring); }
 :root[data-look="jet"] .fd-placecard + .fd-placecard { position: relative; }
+:root[data-look="jet"] .fd-placecard + .fd-placecard::before { content: ""; position: absolute; left: 44px; right: 8px; top: -1px; height: 1px; background: var(--border); }
+:root[data-look="jet"] .fd-placecard[aria-pressed="true"]::before, :root[data-look="jet"] .fd-placecard[aria-pressed="true"] + .fd-placecard::before { opacity: 0; }
 :root[data-look="jet"] .fd-placecard > .fd-tile { width: calc(28px * var(--c)); height: calc(28px * var(--c)); }
 :root[data-look="jet"] .fd-placecard-name { font-size: calc(13.5px * var(--t)); font-weight: 600; }
 :root[data-look="jet"] .fd-badges { grid-column: 2; gap: 2px 10px; }
@@ -1280,7 +1295,32 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-agent-dot { background: var(--wait-text); }
 :root[data-look="jet"] .fd-agent-dot.is-live { background: var(--new-text); }
 :root[data-look="jet"] .fd-quietplaces { border-color: var(--border); }
-@media (max-width: 820px) { :root[data-look="jet"] .fd-rail { background: none; border-bottom-color: var(--border); } :root[data-look="jet"] .fd-placecard + .fd-placecard::before { display: none; } :root[data-look="jet"] .fd-placecard { border: 1px solid var(--border); background: var(--surface); } :root[data-look="jet"] .fd-placecard[aria-pressed="true"] { border-color: var(--text); box-shadow: none; } }
+.fd-dial { display: none; }
+:root[data-look="jet"] .fd-dial { display: block; width: min(100%, calc(176px * var(--c))); margin: 2px auto 6px; aspect-ratio: 1; }
+:root[data-look="jet"] .fd-dial svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.fd-dial .d-sea { fill: color-mix(in srgb, var(--bar) 75%, var(--bg)); }
+.fd-dial .d-land { fill: color-mix(in srgb, var(--bar) 50%, var(--surface)); }
+.fd-dial .d-rim { fill: none; stroke: color-mix(in oklch, var(--text) 55%, transparent); stroke-width: 1.4; }
+.fd-dial .d-ring { fill: none; stroke: color-mix(in oklch, var(--text) 30%, transparent); stroke-width: 0.7; }
+.fd-dial .d-route { fill: none; stroke: color-mix(in oklch, var(--text) 62%, transparent); stroke-width: 1; }
+.fd-dial .d-sec { cursor: pointer; }
+.fd-dial .d-hit { fill: transparent; }
+.fd-dial .d-sec:hover .d-hit { fill: color-mix(in oklch, var(--text) 12%, transparent); }
+.fd-dial .d-sec.is-on .d-hit { fill: color-mix(in oklch, var(--text) 20%, transparent); }
+.fd-dial .d-sec.is-on .d-route { stroke: var(--text); stroke-width: 2; }
+.fd-dial .d-dot { fill: color-mix(in oklch, var(--text) 60%, transparent); }
+.fd-dial .d-dot.is-new { fill: var(--new-text); }
+.fd-dial .d-dot.is-you { fill: var(--wait); }
+.fd-dial .d-halo { fill: none; stroke: var(--wait); stroke-width: 1.4; }
+.fd-dial .d-jet { fill: var(--text); stroke: var(--bar); stroke-width: 1; }
+.fd-dial .d-tower { fill: var(--text); }
+.fd-dial-key { display: none; }
+:root[data-look="jet"] .fd-dial-key { display: flex; justify-content: center; gap: 12px; margin: 0 0 8px; font-size: var(--fd-micro); color: var(--text-2); }
+.fd-dial-key span { display: inline-flex; align-items: center; gap: 5px; }
+.fd-dial-key i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+.fd-dial-key .is-new i { background: var(--new-text); }
+.fd-dial-key .is-you i { background: var(--wait); }
+@media (max-width: 820px) { :root[data-look="jet"] .fd-dial, :root[data-look="jet"] .fd-dial-key { display: none; } :root[data-look="jet"] .fd-rail { background: none; border-bottom-color: var(--border); } :root[data-look="jet"] .fd-placecard + .fd-placecard::before { display: none; } :root[data-look="jet"] .fd-placecard { border: 1px solid var(--border); background: var(--surface); } :root[data-look="jet"] .fd-placecard[aria-pressed="true"] { border-color: var(--text); box-shadow: none; } }
 
 /* ---- The list: groups in the order of need, each a timetable of strips. ---- */
 :root[data-look="jet"] #fd-view { container: fdview / inline-size; }
@@ -1289,14 +1329,13 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-main { padding-top: 10px; gap: 10px; }
 :root[data-look="jet"] .fd-ghead { gap: 9px; min-height: 28px; padding: 0 2px; font: 700 calc(17px * var(--t))/1.1 var(--plate); letter-spacing: -0.005em; }
 :root[data-look="jet"] .fd-gicon { display: none; }
-:root[data-look="jet"] .fd-ghead::after { content: ""; order: 5; flex: 1 1 24px; }
-:root[data-look="jet"] .fd-ghead .fd-count { order: 1; min-width: 0; padding: 0; font: 600 calc(14px * var(--t))/1 var(--kit-sans); color: var(--dim); background: none; border: 0; }
+:root[data-look="jet"] .fd-ghead::after { content: ""; order: 5; flex: 1 1 24px; align-self: center; height: 3px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+:root[data-look="jet"] .fd-ghead .fd-count { order: 1; min-width: 23px; padding: 0 7px; font: 700 calc(12.5px * var(--t))/calc(21px * var(--t)) var(--kit-sans); text-align: center; color: var(--text); background: var(--surface-2); border: 0; border-radius: 999px; }
 :root[data-look="jet"] .fd-ghead .fd-gact, :root[data-look="jet"] .fd-ghead .fd-group-toggle { order: 6; margin-left: 0; }
-:root[data-look="jet"] .fd-gact { color: var(--text-2); background: none; border: 0; box-shadow: none; }
-:root[data-look="jet"] .fd-gact:hover { color: var(--text); background: var(--surface-2); }
-:root[data-look="jet"] .fd-gact:not(.is-armed) .kit-i { display: none; }
+:root[data-look="jet"] .fd-gact { color: var(--text); background: var(--surface-2); border: 0; box-shadow: none; }
 :root[data-look="jet"] .fd-gact.is-armed { color: var(--err-line); background: var(--err-soft); }
-:root[data-look="jet"] #fd-view .g-new > .fd-ghead .fd-count { color: var(--new-text); font-weight: 700; background: none; border: 0; }
+:root[data-look="jet"] #fd-view .g-you > .fd-ghead .fd-count { color: var(--wait-ink); background: var(--wait); border: 0; }
+:root[data-look="jet"] #fd-view .g-new > .fd-ghead .fd-count { color: #fff; background: var(--new); border: 0; }
 :root[data-look="jet"] .fd-group > .fd-empty, :root[data-look="jet"] .fd-lane .fd-empty { color: var(--text-2); }
 :root[data-look="jet"] .fd-gbody { gap: 6px; }
 :root[data-look="jet"] .fd-answers { display: block; }
@@ -1304,18 +1343,18 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 /* The card waiting on you is the one flat poster on the page: orange, with dark ink. */
 :root[data-look="jet"] .g-you { padding: 6px 10px 10px !important; background: var(--wait) !important; color: var(--wait-ink); border-radius: 10px !important; box-shadow: var(--shadow-md) !important; }
 :root[data-look="jet"] .g-you > .fd-ghead { color: var(--wait-ink); }
-:root[data-look="jet"] #fd-view .g-you > .fd-ghead .fd-count { color: var(--wait-ink); background: none; border: 0; }
-:root[data-look="jet"] #fd-view .g-you .fd-tilecard { background: none; border: 0; border-radius: 8px; box-shadow: none; color: var(--wait-ink); }
-:root[data-look="jet"] #fd-view .g-you .fd-tilecard + .fd-tilecard { border-top: 1px solid color-mix(in srgb, var(--wait-ink) 22%, transparent); border-radius: 0; }
-:root[data-look="jet"] #fd-view .g-you .fd-tilecard:hover { background: oklch(1 0 0 / 0.12); }
-:root[data-look="jet"] #fd-view .g-you .fd-tilecard.is-sel { background: oklch(1 0 0 / 0.22); box-shadow: none; }
+:root[data-look="jet"] .g-you > .fd-ghead::after { border-color: color-mix(in srgb, var(--wait-ink) 40%, transparent); }
+:root[data-look="jet"] #fd-view .g-you > .fd-ghead .fd-count { color: var(--wait); background: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard { background: color-mix(in srgb, var(--wait) 70%, white); border: 0; border-radius: 8px; box-shadow: 0 1px 0 oklch(1 0 0 / 0.35) inset, 0 2px 0 var(--wait-deep); color: var(--wait-ink); }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard:hover { background: color-mix(in srgb, var(--wait) 62%, white); }
+:root[data-look="jet"] #fd-view .g-you .fd-tilecard.is-sel { box-shadow: 0 0 0 2px var(--wait), 0 0 0 4px var(--wait-ink); }
 :root[data-look="jet"] #fd-view .g-you .fd-cardhead { background: none; border: 0; color: var(--wait-ink); padding-bottom: 0; }
 :root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-agent, :root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-pip { color: var(--wait-ink); }
 :root[data-look="jet"] #fd-view .g-you .fd-cardhead .fd-time, :root[data-look="jet"] #fd-view .g-you .fd-verb, :root[data-look="jet"] #fd-view .g-you .fd-book, :root[data-look="jet"] #fd-view .g-you .fd-ref, :root[data-look="jet"] #fd-view .g-you .fd-snippet-who, :root[data-look="jet"] #fd-view .g-you .fd-kindmark { color: var(--wait-ink); }
 :root[data-look="jet"] #fd-view .g-you .fd-unseen { background: var(--wait-ink); }
 :root[data-look="jet"] #fd-view .g-you .fd-ask-q, :root[data-look="jet"] #fd-view .g-you .fd-said { font: 700 calc(19px * var(--t))/1.25 var(--plate); color: var(--wait-ink); letter-spacing: -0.008em; }
 :root[data-look="jet"] #fd-view .g-you .fd-snippet { background: oklch(1 0 0 / 0.35); color: var(--wait-ink); }
-:root[data-look="jet"] #fd-view .g-you .fd-pill { color: oklch(0.97 0.02 28); background: var(--wait-ink); border: 0; box-shadow: none; }
+:root[data-look="jet"] #fd-view .g-you .fd-pill { color: oklch(0.97 0.02 28); background: var(--wait-ink); border: 0; box-shadow: 0 2px 0 oklch(0 0 0 / 0.4); }
 :root[data-look="jet"] #fd-view .g-you .fd-pill:hover { background: color-mix(in srgb, var(--wait-ink) 82%, white); }
 :root[data-look="jet"] #fd-view .g-you .fd-pill.is-no { color: var(--wait-ink); background: oklch(1 0 0 / 0.55); }
 :root[data-look="jet"] #fd-view .g-you .fd-quicks { background: oklch(1 0 0 / 0.6); border-color: transparent; }
@@ -1338,44 +1377,78 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-snippet[data-gate="1"] .fd-snippet-who { color: var(--wait-text); }
 :root[data-look="jet"] .fd-unseen { background: var(--new-text); }
 
+/* The timetable. An age is printed once, with a rule beside every strip of that age. */
+.fd-rack { display: grid; gap: 6px; padding-top: 2px; }
+.fd-run { display: grid; grid-template-columns: 46px minmax(0, 1fr); min-width: 0; }
+.fd-runwhen { position: relative; padding-right: 10px; }
+.fd-runwhen::after { content: ""; position: absolute; right: 5px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; background: var(--text-2); opacity: 0.5; }
+.fd-runwhen > div { position: sticky; top: calc(var(--fd-bar) + 8px); padding: 5px 5px 0 0; text-align: right; }
+.fd-runwhen b { display: block; font: 700 calc(22px * var(--t))/20px var(--plate); letter-spacing: -0.02em; color: var(--text); }
+.fd-runwhen small { display: block; font-size: var(--fd-micro); line-height: 13px; color: var(--text-2); }
+.fd-runrows { display: grid; gap: 4px; min-width: 0; }
+.fd-deck.fd-rackwrap, .fd-gbody.fd-rackwrap { display: block; }
 
-/* A group is one sheet and its cards are lines on it. A line holds the place, the answer, the question and the age.
-   Nothing repeats what the group's heading already says, so a colour on a line always means something is wrong. */
-.fd-strips { display: grid; min-width: 0; background: var(--paper); border-radius: 12px; box-shadow: var(--shadow-sm); }
-:root[data-look="jet"] #fd-view .fd-strip { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: calc(52px * var(--c)); margin: 0; padding: 7px 14px; background: none; border: 0; border-radius: 0; box-shadow: none; cursor: pointer; }
-:root[data-look="jet"] #fd-view .fd-strip + .fd-strip { border-top: 1px solid var(--line); }
-:root[data-look="jet"] #fd-view .fd-strip:first-child { border-radius: 12px 12px 0 0; }
-:root[data-look="jet"] #fd-view .fd-strip:last-child { border-radius: 0 0 12px 12px; }
-:root[data-look="jet"] #fd-view .fd-strip:only-child { border-radius: 12px; }
-:root[data-look="jet"] #fd-view .fd-strip:hover { background: color-mix(in oklch, var(--text) 4%, transparent); }
-:root[data-look="jet"] #fd-view .fd-strip.is-sel { background: color-mix(in oklch, var(--brand) 14%, transparent); }
-:root[data-look="jet"] #fd-view .fd-strip:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.fd-strip-stamp { flex: none; display: grid; }
-.fd-strip-main { flex: 1; min-width: 0; }
-.fd-strip .fd-l1, .fd-strip .fd-l2 { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--kit-sans); }
-.fd-strip .fd-l1 { font-size: calc(14px * var(--t)); line-height: calc(20px * var(--t)); color: var(--text); }
-.fd-strip .fd-l1 b { font-weight: 650; }
-.fd-strip .fd-l2 { font-size: calc(12.5px * var(--t)); line-height: calc(18px * var(--t)); color: var(--dim); }
-.fd-strip .fd-l2 > * + *::before { content: "\00B7"; margin: 0 6px; color: var(--dim); font-weight: 400; }
-.fd-strip .fd-l2 > * { display: inline; }
-.fd-strip .fd-l2 .fd-pip { display: inline; font-size: inherit; font-weight: 400; color: inherit; }
-.fd-strip .fd-l2 .fd-pip .kit-i { display: none; }
-.fd-strip.is-warn .fd-l2 .fd-pip.is-warn, .fd-strip .fd-l2 .fd-stall { margin: 0; font-size: inherit; color: var(--wait-text); }
-.fd-strip .fd-unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); }
-:root[data-look="jet"] #fd-view .fd-strip .fd-time { flex: none; margin: 0; font-size: calc(12.5px * var(--t)); color: var(--dim); font-variant-numeric: tabular-nums; }
+/* A strip: a card in a holder, its colour is what it is. The words get the width. */
+:root[data-look="jet"] #fd-view .fd-strip { position: relative; display: grid; grid-template-columns: calc(26px * var(--c)) minmax(0, 1fr); gap: 0; padding: 0; min-width: 0; background: var(--hold); border: 0; border-radius: 6px; box-shadow: var(--shadow-sm); cursor: pointer; overflow: hidden; }
+:root[data-look="jet"] #fd-view .fd-strip > * { grid-column: auto; }
+:root[data-look="jet"] #fd-view .fd-strip:hover { background: var(--hold); box-shadow: var(--shadow-md); }
+:root[data-look="jet"] #fd-view .fd-strip.is-sel { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ring), var(--shadow-md); z-index: 2; }
+:root[data-look="jet"] .fd-strip.in-new { --hold: var(--h-new); }
+:root[data-look="jet"] .fd-strip.in-read { --hold: var(--h-read); }
+:root[data-look="jet"] .fd-strip.in-agents { --hold: var(--h-agents); }
+:root[data-look="jet"] .fd-strip.in-backlog { --hold: var(--h-backlog); }
+:root[data-look="jet"] .fd-strip.in-held { --hold: var(--h-held); }
+:root[data-look="jet"] .fd-strip.in-drafts { --hold: var(--h-drafts); }
+:root[data-look="jet"] .fd-strip.in-done { --hold: var(--h-done); }
+:root[data-look="jet"] .fd-strip.in-sort { --hold: var(--h-sort); }
+.fd-holder { display: grid; place-items: center; color: #fff; }
+.fd-holder .kit-i { width: calc(16px * var(--t)); height: calc(16px * var(--t)); }
+.fd-strip-paper { position: relative; display: grid; grid-template-columns: calc(34px * var(--c)) calc(120px * var(--c)) minmax(0, 1fr) auto; align-items: stretch; min-width: 0; background: var(--paper); border-radius: 0 6px 6px 0; box-shadow: -2px 0 3px oklch(0 0 0 / 0.16); }
+.fd-strip-stamp { display: grid; place-items: center; padding-left: 4px; }
+.fd-strip-id { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 4px 6px 4px 6px; font-size: calc(12.5px * var(--t)); line-height: 17px; color: var(--text-2); }
+.fd-strip-id > * { min-width: 0; }
+.fd-strip-ref { display: flex; align-items: center; gap: 5px; }
+.fd-strip-ref .fd-ref { padding: 0; color: var(--text); font-size: calc(12.5px * var(--t)); }
+.fd-strip-ref .fd-refbtn { margin-left: -5px; }
+.fd-strip-ref .fd-unseen { grid-column: auto; grid-row: auto; width: 8px; height: 8px; flex: none; }
+.fd-strip-pn { font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; }
+.fd-strip-state { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; font-size: calc(12px * var(--t)); }
+.fd-strip-state .fd-pip, .fd-strip-state .fd-with { min-width: 0; font-weight: 400; }
+.fd-strip-id > .fd-time { display: none; margin: 0; }
+.fd-strip-main { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; padding: 3px 8px 3px 10px; border-left: 1px solid var(--border); }
+.fd-strip .fd-l1 { max-height: calc(36px * var(--t)); margin: 0; overflow: hidden; font: 400 calc(13.5px * var(--t))/calc(18px * var(--t)) var(--kit-sans); color: var(--text); overflow-wrap: anywhere; }
+.fd-strip .fd-l1 b { font-weight: 700; }
+.fd-strip .fd-l1.is-tall { max-height: calc(54px * var(--t)); }
+.fd-strip.is-unread .fd-l1 { font-weight: 400; }
+.fd-strip .fd-l2 { display: flex; gap: 6px; height: calc(16px * var(--t)); margin: 0; overflow: hidden; white-space: nowrap; font-size: calc(12px * var(--t)); line-height: calc(16px * var(--t)); color: var(--text-2); }
+.fd-strip .fd-l2 b { flex: none; font-weight: 600; }
+.fd-strip .fd-l2 > span { min-width: 0; flex: 1; overflow: hidden; }
+.fd-strip-act { display: flex; align-items: center; padding: 0 6px 0 2px; }
 .fd-strip-act .fd-pill { white-space: nowrap; }
-.fd-strip .fd-quicks { top: 50%; right: 10px; transform: translateY(-50%); }
-:root[data-look="jet"] .fd-strip.is-sel:not(:hover) .fd-quicks, .fd-strip:has(.fd-strip-act) .fd-quicks { display: none !important; }
-:root[data-look="jet"] .fd-strip.is-sel:not(:hover) .fd-time { visibility: visible !important; }
-@container fdview (max-width: 620px) {
-  :root[data-look="jet"] #fd-view .fd-strip { gap: 10px; padding: 8px 12px; align-items: flex-start; }
-  .fd-strip-stamp { padding-top: 1px; }
-  .fd-strip .fd-l1 { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-}
+.fd-strip .fd-quicks { top: 4px; right: 4px; }
+/* A strip that already has its own button needs no second one on top of it. */
+.fd-strip:has(.fd-strip-act button) .fd-quicks { display: none !important; }
 /* Five kinds fit the open card's width when only the picked one keeps its picture. */
 :root[data-look="jet"] #fd-detail .fd-kind:not([aria-checked="true"]) .kit-i { display: none; }
+.fd-strip.in-done .fd-strip-paper { opacity: 0.88; }
+.fd-strip .fd-stall { margin-left: 0; }
+.fd-heldplace .fd-strip-paper { grid-template-columns: calc(34px * var(--c)) calc(104px * var(--c)) minmax(0, 1fr) auto; }
+@container fdview (max-width: 620px) {
+  .fd-run { grid-template-columns: minmax(0, 1fr); }
+  .fd-runwhen { display: none; }
+  .fd-strip-paper { grid-template-columns: calc(32px * var(--c)) minmax(0, 1fr) auto; grid-template-rows: auto auto; }
+  .fd-strip-stamp { grid-area: 1 / 1; align-self: start; padding-top: 5px; }
+  .fd-strip-id { grid-area: 1 / 2; flex-direction: row; align-items: center; gap: 8px; min-height: 30px; padding: 4px 6px 0 4px; }
+  .fd-strip-pn { flex: 0 1 auto; }
+  .fd-strip-state { flex: 1 1 0; }
+  .fd-strip-id > .fd-time { display: inline; margin-left: auto; }
+  .fd-strip-main { grid-area: 2 / 1 / 3 / 3; padding: 0 8px 6px 9px; border: 0; }
+  .fd-strip-act { grid-area: 1 / 3 / 3 / 4; }
+  .fd-strip .fd-l1.is-tall { max-height: calc(54px * var(--t)); }
+}
 :root[data-look="jet"] .fd-heldgrid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 :root[data-look="jet"] .fd-heldplace { padding: 8px 10px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-sm); }
+:root[data-look="jet"] #fd-view .fd-heldplace .fd-strip { margin-top: 2px; }
 :root[data-look="jet"] .fd-heldhead { color: var(--text); font: 700 calc(14px * var(--t))/1.2 var(--plate); }
 :root[data-look="jet"] .fd-nolive { color: var(--err-line); background: var(--err-soft); }
 :root[data-look="jet"] .g-held .fd-gicon { display: none; }
@@ -1416,7 +1489,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] { --row: calc(34px * var(--c)); --rad: 10px; }
 @media (pointer: coarse) { :root[data-look="jet"] { --row: 46px; } }
 :root[data-look="jet"] .fd-capture { position: sticky; bottom: 8px; z-index: 5; order: 9; container: fdbar / inline-size; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "suggest suggest" "preview preview" "text text" "ctl tools"; gap: 0; align-items: center; margin: auto 0 8px; padding: 0; background: var(--paper); background-image: none; border: 1px solid var(--border); border-radius: var(--rad); box-shadow: 0 0 0 8px var(--bg), var(--shadow-md); }
-:root[data-look="jet"] .fd-capture:focus-within { border-color: color-mix(in oklch, var(--brand) 60%, var(--border)); }
+:root[data-look="jet"] .fd-capture:focus-within { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), 0 0 0 8px var(--bg), var(--shadow-md); }
 /* The list slides under the bar. Its edge fades out. */
 :root[data-look="jet"] .fd-capture::before { content: ""; position: absolute; left: -8px; right: -8px; bottom: calc(100% + 8px); height: 18px; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
 :root[data-look="jet"] .fd-capture > #fd-text { grid-area: text; width: 100%; min-width: 0; min-height: calc(1.5em + 16px); margin: 0; padding: 10px 14px 6px; background: none; border-radius: var(--rad) var(--rad) 0 0; box-shadow: none; }
@@ -1490,7 +1563,7 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 
 /* The reply box is the same piece, smaller. */
 :root[data-look="jet"] .fd-reply-box { margin: 0; background: var(--paper); border: 1px solid var(--border); border-radius: var(--rad); box-shadow: var(--shadow-sm); }
-:root[data-look="jet"] .fd-reply-box:focus-within { border-color: color-mix(in oklch, var(--brand) 60%, var(--border)); }
+:root[data-look="jet"] .fd-reply-box:focus-within { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--shadow-sm); }
 :root[data-look="jet"] .fd-reply-box .fd-draft { padding: 8px 12px; font-size: var(--fd-text); }
 :root[data-look="jet"] .fd-reply-foot { padding: 4px 6px 6px; background: none; border-top: 0; }
 :root[data-look="jet"] .fd-reply-box .fd-tool { width: var(--row); min-height: var(--row); padding: 0; border-radius: var(--rad); }
@@ -1504,11 +1577,10 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-detail { background: var(--surface); border-color: var(--border); }
 @media (min-width: 1181px) { :root[data-look="jet"] .fd-detail { margin: 0; top: var(--fd-bar); height: calc(100vh - var(--fd-bar)); border-width: 0 0 0 1px; border-radius: 0; box-shadow: none; } }
 :root[data-look="jet"] .fd-detail-head h2, :root[data-look="jet"] .fd-detail-title { font-family: var(--plate); }
-:root[data-look="jet"] .fd-pane-acts .kit-btn { border-radius: var(--rad); background: none; }
-:root[data-look="jet"] .fd-pane-acts kbd { display: none; }
+:root[data-look="jet"] .fd-pane-acts .kit-btn { border-radius: var(--rad); background: var(--surface-2); }
 :root[data-look="jet"] .fd-pane-acts .kit-btn.fd-act-done { color: var(--brand-content); background: var(--brand); box-shadow: var(--shadow-sm); }
 :root[data-look="jet"] .fd-pane-acts .kit-btn:hover { background: color-mix(in srgb, var(--brand) 16%, var(--surface-2)); }
-:root[data-look="jet"] #fd-detail .fd-newest.fd-back { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 4px 2px 8px; }
+:root[data-look="jet"] #fd-detail .fd-newest.fd-back { background: color-mix(in srgb, var(--new) 14%, var(--paper)); border: 1px solid color-mix(in srgb, var(--new) 45%, var(--border)); border-radius: 10px; box-shadow: var(--shadow-md); }
 :root[data-look="jet"] .fd-back { background: var(--paper); border-color: var(--border); }
 :root[data-look="jet"] .fd-turn-you, :root[data-look="jet"] .fd-earlier-item { background: var(--paper); border: 1px solid var(--border); border-radius: 10px; }
 :root[data-look="jet"] .fd-statechip.is-you { color: #fff; background: var(--new); }
@@ -1519,6 +1591,26 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 :root[data-look="jet"] .fd-proposal { background: var(--paper); border-color: var(--border); }
 :root[data-look="jet"] .fd-chip[aria-checked="true"], :root[data-look="jet"] .fd-chip[aria-pressed="true"] { border-color: var(--brand); }
 
+/* Other cards from the same place, in the room a short thread leaves. They give way when the thread needs it. */
+.fd-neighbours { display: none; }
+:root[data-look="jet"] .fd-detail > .fd-neighbours { display: block; flex: 1 1 0; min-height: 0; overflow: hidden; padding-top: 6px; border-top: 1px solid var(--border); }
+:root[data-look="jet"] .fd-detail > .fd-neighbours.is-bare { border-top-color: transparent; }
+:root[data-look="jet"] .fd-detail > .fd-neighbours.is-bare > .fd-label { visibility: hidden; }
+.fd-neighbours > .fd-label { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; font-size: var(--fd-small); color: var(--text-2); }
+.fd-nrow { display: flex; align-items: center; gap: 8px; width: 100%; min-height: calc(28px * var(--c)); padding: 2px 6px 2px 4px; font: inherit; font-size: var(--fd-small); color: var(--text); text-align: left; background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.fd-nrow[hidden] { display: none; }
+.fd-nrow:hover { background: var(--surface-2); }
+.fd-nrow:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.fd-nrow-mark { flex: none; width: 8px; height: 16px; border-radius: 3px; background: var(--h-agents); }
+.fd-nrow.in-you .fd-nrow-mark { background: var(--wait); }
+.fd-nrow.in-new .fd-nrow-mark { background: var(--new-text); }
+.fd-nrow.in-read .fd-nrow-mark { background: var(--h-read); }
+.fd-nrow.in-sort .fd-nrow-mark, .fd-nrow.in-drafts .fd-nrow-mark { background: var(--h-sort); }
+.fd-nrow.in-backlog .fd-nrow-mark { background: var(--h-backlog); }
+.fd-nrow.in-held .fd-nrow-mark { background: var(--h-held); }
+.fd-nrow .fd-ref { flex: none; padding: 0; color: var(--text); cursor: inherit; }
+.fd-nrow-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-2); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.fd-nrow .fd-time { flex: none; margin: 0; }
 
 /* ---- Settings: the choice of colours and the Jet age drawing. ---- */
 .fd-palettes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -1577,12 +1669,29 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 
 /* ---- Jet age, finishing rules. ---- */
 .fd-looks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fd-dial .d-letters { font: 700 7px var(--plate, var(--kit-sans)); letter-spacing: 0; }
 :root[data-look="jet"] .fd-deck { display: block; }
 :root[data-look="jet"] .fd-deck > .fd-morerows { margin-top: 6px; }
+.fd-strip .fd-strip-id > .fd-time { display: none; }
+:root[data-look="jet"] .fd-strip.is-solo .fd-strip-paper { grid-template-columns: 0 calc(104px * var(--c)) minmax(0, 1fr) auto; }
+:root[data-look="jet"] .fd-strip.is-solo .fd-strip-id { position: relative; padding-left: 10px; }
+:root[data-look="jet"] .fd-strip.is-solo .fd-strip-id > .fd-time { display: block; position: absolute; top: 4px; right: 4px; }
+:root[data-look="jet"] .fd-strip.is-solo .fd-strip-ref { padding-right: 30px; }
+@container fdview (max-width: 620px) {
+  .fd-strip .fd-strip-id > .fd-time { display: inline; position: static; margin-left: auto; }
+  :root[data-look="jet"] .fd-strip.is-solo .fd-strip-paper { grid-template-columns: 0 minmax(0, 1fr) auto; }
+  :root[data-look="jet"] .fd-strip.is-solo .fd-strip-id { padding-left: 8px; }
+  :root[data-look="jet"] .fd-strip.is-solo .fd-strip-ref { padding-right: 0; }
+}
 
 /* ---- Jet age, second pass. ---- */
+:root[data-look="jet"] .fd-strip { --hold: var(--h-agents); }
 :root[data-look="jet"] .fd-placecard { grid-template-columns: auto minmax(0, 1fr) auto; }
 :root[data-look="jet"] .fd-badges { grid-column: 3; grid-row: 1; flex-wrap: nowrap; margin: 0; }
+:root[data-look="jet"] .fd-placecard + .fd-placecard::before { left: 42px; }
+:root[data-look="jet"] .fd-strip-ref .fd-refbtn { margin-left: 0; }
+:root[data-look="jet"] .fd-runrows { gap: 3px; }
+:root[data-look="jet"] .fd-rack { gap: 5px; }
 :root[data-look="jet"] #fd-view .g-you .fd-tilecard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 :root[data-look="jet"] #fd-view .g-you .fd-tilecard > * { grid-column: 1 / -1; }
 :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-ask-q { grid-column: 1; grid-row: 2; margin: 2px 14px 12px; }
@@ -1597,15 +1706,21 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
 .fd-look-help { font-size: calc(11px * var(--t)); }
 
 /* ---- Jet age, third pass: one strong fill in the bar (Send); a chosen kind or when is a raised pill with the accent ring. ---- */
-:root[data-look="jet"] .fd-kind[aria-checked="true"], :root[data-look="jet"] .fd-when-opt[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--brand) 24%, var(--surface-2)); box-shadow: none; }
+:root[data-look="jet"] .fd-kind[aria-checked="true"], :root[data-look="jet"] .fd-when-opt[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--brand) 24%, var(--surface-2)); box-shadow: inset 0 0 0 1.5px var(--brand); }
 :root[data-look="jet"] .fd-kind[aria-checked="true"]:hover { background: color-mix(in srgb, var(--brand) 30%, var(--surface-2)); }
+:root[data-look="jet"] .fd-detail > .fd-neighbours[hidden] { display: none; }
 :root[data-look="jet"] #fd-view .g-you .fd-ask-q { max-height: none; }
 
+/* A strip's colour is what the card is. Trouble (pulled back, blocked, quiet for days) shows in its words, never in orange, which is kept for a card waiting on you. */
+.fd-runwhen b.is-word { font-size: calc(15px * var(--t)); line-height: 20px; letter-spacing: 0; }
+:root[data-look="jet"] .fd-strip.is-warn .fd-pip.is-warn, :root[data-look="jet"] .fd-strip .fd-stall { color: var(--wait-text); }
 
 /* Locked over the tailnet, the lock bar stands where the writing bar goes. */
 :root[data-look="jet"] .fd-capture[data-locked] { display: none; }
 
 /* ---- Jet age, round two. ---- */
+/* A new answer is said once, by its green holder. The unread mark stays for a screen reader. */
+:root[data-look="jet"] .fd-strip .fd-unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); }
 /* The places list gives its two counts in columns under their heads. */
 .fd-railcols { display: none; }
 :root[data-look="jet"] .fd-railcols { display: grid; grid-template-columns: 2.4em 2.4em; justify-content: end; gap: 0 8px; margin: 2px 0 2px; padding: 0 8px; font: 600 var(--fd-micro)/1 var(--kit-sans); color: var(--text-2); text-align: right; }
@@ -1638,8 +1753,58 @@ body { background: radial-gradient(var(--desk-dot) 1px, transparent 1.2px) 0 0 /
   :root[data-look="jet"] #fd-view .g-you .fd-tilecard > .fd-tile-acts { margin-bottom: 10px; }
   :root[data-look="jet"] #fd-view .g-you .fd-pill { min-height: 38px; }
 }
+@container fdview (max-width: 620px) {
+  .fd-strip-id { min-height: 26px; padding-top: 2px; }
+  .fd-strip-stamp { padding-top: 3px; }
+  .fd-strip-main { padding-bottom: 4px; }
+}
 @media (max-width: 820px) {
   :root[data-look="jet"] .fd-main { padding-top: 4px; }
+  :root[data-look="jet"] .fd-rack, :root[data-look="jet"] .fd-runrows { gap: 2px; }
   :root[data-look="jet"] .g-you { padding-bottom: 6px !important; }
   :root[data-look="jet"] .fd-capture #fd-text { min-height: 36px; padding-block: 7px; }
 }
+
+
+/* ---- Calm: everything a row says, it says once. The end is the part of the list, the stamp the place, the margin
+   the age; the number, the model and the kind wait in the open card. ---- */
+:root[data-look="jet"] #fd-view .fd-strip { grid-template-columns: calc(9px * var(--c)) minmax(0, 1fr); }
+:root[data-look="jet"] .fd-strip .fd-strip-paper, :root[data-look="jet"] .fd-heldplace .fd-strip-paper { grid-template-columns: calc(46px * var(--c)) minmax(0, 1fr) auto auto; min-height: calc(52px * var(--c)); background: linear-gradient(var(--paper), var(--paper-edge) 260%) var(--paper); }
+:root[data-look="jet"] .fd-strip .fd-strip-stamp { grid-area: 1 / 1; padding: 0; }
+:root[data-look="jet"] .fd-strip .fd-strip-stamp .fd-tile.is-small { width: calc(28px * var(--c)); height: calc(28px * var(--c)); font-size: calc(11px * var(--c)); }
+:root[data-look="jet"] .fd-strip .fd-strip-main { grid-area: 1 / 2; gap: 2px; padding: 6px 12px 6px 2px; border: 0; }
+:root[data-look="jet"] .fd-strip .fd-strip-id { grid-area: 1 / 3; flex-direction: row; align-items: center; gap: 7px; padding: 0 12px 0 0; color: var(--text-2); }
+@container fdview (min-width: 561px) { :root[data-look="jet"] .fd-strip:not(.is-solo) .fd-strip-id:not(:has(.fd-strip-kind, .fd-strip-state > *)) { display: none; } }
+:root[data-look="jet"] .fd-strip .fd-strip-act { grid-area: 1 / 4; }
+:root[data-look="jet"] .fd-strip .fd-strip-ref { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:root[data-look="jet"] .fd-strip .fd-strip-kind .kit-i { width: calc(15px * var(--t)); height: calc(15px * var(--t)); }
+:root[data-look="jet"] .fd-strip .fd-strip-state { font-size: calc(12.5px * var(--t)); }
+/* one line each, cut with dots, so no row ends in a fade */
+:root[data-look="jet"] .fd-strip .fd-l1 { display: block; max-height: none; white-space: nowrap; text-overflow: ellipsis; mask: none; -webkit-mask: none; font-size: calc(14px * var(--t)); line-height: calc(20px * var(--t)); }
+:root[data-look="jet"] .fd-strip .fd-l1.is-tall { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-height: none; }
+:root[data-look="jet"] .fd-strip .fd-l2 { display: block; height: auto; line-height: calc(17px * var(--t)); text-overflow: ellipsis; }
+:root[data-look="jet"] .fd-strip .fd-l2 > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+:root[data-look="jet"] .fd-rack { gap: 12px; }
+:root[data-look="jet"] .fd-runrows { gap: 5px; }
+:root[data-look="jet"] .fd-runwhen::after { display: none; }
+:root[data-look="jet"] .fd-runwhen > div { padding: 8px 4px 0 0; }
+/* the open card's row is lifted and outlined once; its buttons are in the card beside it */
+:root[data-look="jet"] #fd-view .fd-strip.is-sel { box-shadow: 0 0 0 2px var(--brand), var(--shadow-md); }
+:root[data-look="jet"] #fd-view .fd-strip.is-sel:not(:hover) .fd-quicks { display: none; }
+:root[data-look="jet"] .fd-ghead::after { height: 0; border: 0; }
+:root[data-look="jet"] .fd-ghead .fd-gact { margin-left: auto; background: none; }
+:root[data-look="jet"] .fd-placecard[aria-pressed="true"] { box-shadow: none; background: color-mix(in oklch, var(--bar) 20%, var(--surface)); }
+:root[data-look="jet"] .fd-placecard + .fd-placecard::before { display: none; }
+@container fdview (max-width: 560px) {
+  :root[data-look="jet"] .fd-strip .fd-strip-paper, :root[data-look="jet"] .fd-heldplace .fd-strip-paper { grid-template-rows: auto; }
+  :root[data-look="jet"] .fd-strip .fd-strip-stamp { align-self: center; }
+  :root[data-look="jet"] .fd-strip .fd-strip-id { min-height: 0; }
+  :root[data-look="jet"] .fd-strip .fd-strip-state { flex: none; }
+}
+
+/* a place's waiting cards sit under its name, so they carry no stamp; the age goes at the end of the row */
+:root[data-look="jet"] #fd-view .fd-strip.is-solo .fd-strip-paper { grid-template-columns: calc(12px * var(--c)) minmax(0, 1fr) auto auto; min-height: calc(44px * var(--c)); }
+:root[data-look="jet"] #fd-view .fd-strip.is-solo .fd-strip-id { position: static; padding: 0 12px 0 0; }
+:root[data-look="jet"] #fd-view .fd-strip.is-solo .fd-strip-id > .fd-time { display: block; position: static; margin: 0; }
+/* everything to sort is unsorted, so the cards do not each say it */
+:root[data-look="jet"] #fd-view .fd-tilecard.in-sort :is(.fd-agent, .fd-tile, .fd-ref, .fd-refbtn) { display: none; }
